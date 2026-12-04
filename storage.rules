@@ -8,7 +8,8 @@ service firebase.storage {
 
     function isActiveAdmin() {
       return request.auth != null
-        && firestore.get(/databases/ai-studio-5ebcf76e-59b5-4690-aeb9-9f28e6f8f4b6/documents/admins/$(request.auth.uid)).data.active == true;
+        && firestore.get(/databases/ai-studio-5ebcf76e-59b5-4690-aeb9-9f28e6f8f4b6/documents/admins/$(request.auth.uid)).data.active == true
+        && firestore.get(/databases/ai-studio-5ebcf76e-59b5-4690-aeb9-9f28e6f8f4b6/documents/admins/$(request.auth.uid)).data.role in ['super_admin', 'admin', 'manager'];
     }
 
     function isSafeImageUpload(fileName) {

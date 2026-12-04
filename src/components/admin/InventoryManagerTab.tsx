@@ -19,8 +19,10 @@ import { useApp } from '../../context/AppContext';
 import {
   CAKE_SICLES_IMAGE_URL,
   BENTO_CAKE_IMAGE_URL,
+  CHOCOLATE_TRUFFLE_CAKE_IMAGE_URL,
   CUSTOM_PARTY_CAKE_IMAGE_URL,
   getDishAuthenticDefaultImage,
+  getProductCategories,
 } from '../../data/catalog';
 import { db } from '../../lib/firebase';
 import {
@@ -157,11 +159,12 @@ export function InventoryManagerTab({ onAudit, onNotify }: InventoryManagerTabPr
     const foodEntries: UnifiedCatalogEntry[] = foodMenu.map((item) => {
       const catFallback = resolveCategoryImage(item.category);
       const authImg = getDishAuthenticDefaultImage(item.id, item.name, item.category);
+      const cats = getProductCategories(item);
       return {
         key: `food:${item.id}`,
         productType: 'food',
         item,
-        categoryLabel: item.category,
+        categoryLabel: cats.join(' · '),
         imageUrl: item.imageUrl || authImg || catFallback.src,
         derivativeUrl:
           item.imageDerivativeUrl || (!item.imageUrl ? catFallback.derivativeSrc : undefined),
@@ -175,6 +178,8 @@ export function InventoryManagerTab({ onAudit, onNotify }: InventoryManagerTabPr
           ? BENTO_CAKE_IMAGE_URL
           : cake.cakeType === 'sicle'
           ? CAKE_SICLES_IMAGE_URL
+          : cake.cakeType === 'truffle'
+          ? CHOCOLATE_TRUFFLE_CAKE_IMAGE_URL
           : CUSTOM_PARTY_CAKE_IMAGE_URL;
       return {
         key: `cake:${cake.id}`,
@@ -185,6 +190,8 @@ export function InventoryManagerTab({ onAudit, onNotify }: InventoryManagerTabPr
             ? 'Bento Cake'
             : cake.cakeType === 'sicle'
             ? 'Cake Sicles'
+            : cake.cakeType === 'truffle'
+            ? 'Chocolate Truffle Cake (Pre-Order)'
             : 'Party Cake'
         }`,
         imageUrl: cake.imageUrl || fallback,

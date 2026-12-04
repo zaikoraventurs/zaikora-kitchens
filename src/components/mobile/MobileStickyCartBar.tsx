@@ -40,7 +40,15 @@ export function MobileStickyCartBar() {
             <p className="text-xs font-bold tracking-wide font-mono tabular-nums text-white truncate">
               {itemsLabel} <span className="text-zinc-500 mx-1">|</span> {formatRupees(breakdown.effectiveSubtotal)}
             </p>
-            <p className="text-[11px] text-zinc-400 truncate">Ready for checkout</p>
+            <p
+              className={`text-[11px] truncate ${
+                settings.isAcceptingOrders ? 'text-zinc-400' : 'text-red-400 font-semibold'
+              }`}
+            >
+              {settings.isAcceptingOrders
+                ? 'Ready for checkout'
+                : 'Restaurant CLOSED · Ordering paused'}
+            </p>
           </div>
         </div>
 

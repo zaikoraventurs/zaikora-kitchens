@@ -4,6 +4,7 @@ import { Menu, ShoppingBag, User, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { BRAND_NAME, BRAND_TAGLINE } from '../data/catalog';
 import { BrandLogo } from './BrandLogo';
+import { RestaurantClosedBanner } from './RestaurantClosedBanner';
 import { MobileBottomNav } from './mobile/MobileBottomNav';
 import { MobileHeader } from './mobile/MobileHeader';
 import { MobileStickyCartBar } from './mobile/MobileStickyCartBar';
@@ -170,7 +171,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1">{children}</main>
+      <main className="flex-1">
+        {!isAdminRoute && <RestaurantClosedBanner />}
+        {children}
+      </main>
 
       {/* Footer */}
       <footer
@@ -222,7 +226,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <li>Deliveries within Brigade Eldorado.</li>
               <li>Outside Brigade Eldorado: apartment main gate delivery only.</li>
               <li>Self-collection at Brigade Eldorado Main Gate.</li>
-              <li className="text-zinc-300 font-medium pt-1">Standard preparation time: 60 minutes.</li>
+              <li className="text-zinc-300 font-medium pt-1">Freshly cooked to order — prep times vary by dish &amp; cake.</li>
             </ul>
           </div>
         </div>

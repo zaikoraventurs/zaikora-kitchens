@@ -109,9 +109,9 @@ export function HomePage() {
               <div className="pt-4 border-t border-zinc-800/90 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-zinc-400">
                 <span>Freshly prepared to order</span>
                 <span aria-hidden="true">·</span>
-                <span>{settings.defaultPrepMinutes} min preparation time</span>
+                <span>Individual dish prep times shown</span>
                 <span aria-hidden="true">·</span>
-                <span>Brigade Eldorado delivery & gate collection</span>
+                <span>Brigade Eldorado delivery &amp; gate collection</span>
               </div>
             </div>
           </div>
@@ -141,9 +141,9 @@ export function HomePage() {
           <div className="flex items-start gap-4">
             <Clock className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
             <div>
-              <h2 className="text-sm font-semibold text-zinc-900">60-Minute Fresh Preparation</h2>
+              <h2 className="text-sm font-semibold text-zinc-900">Freshly Prepared to Order</h2>
               <p className="text-sm text-zinc-600 mt-1">
-                Every dish is prepared fresh upon confirmation with live status updates until handover.
+                Individual dish preparation times appear on every item, with live status updates until handover.
               </p>
             </div>
           </div>
@@ -246,6 +246,12 @@ export function HomePage() {
                       <span>{item.quantityLabel}</span>
                     </div>
                     <h3 className="text-lg font-semibold text-zinc-900">{item.name}</h3>
+                    {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
+                      <p className="inline-flex items-center gap-1 mt-1 text-xs font-semibold text-amber-800">
+                        <Clock className="w-3.5 h-3.5 text-[#D97706]" />
+                        <span>Prep time: {item.prepTimeMinutes} minutes</span>
+                      </p>
+                    )}
                     {item.description && (
                       <p className="text-sm text-zinc-600 mt-1.5 line-clamp-2">{item.description}</p>
                     )}
@@ -262,10 +268,12 @@ export function HomePage() {
                   {!canOrder ? (
                     <span
                       className={`text-xs font-bold ${
-                        stockMeta.code === 'SOLD_OUT' ? 'text-red-600' : 'text-zinc-500'
+                        !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
+                          ? 'text-red-600'
+                          : 'text-zinc-500'
                       }`}
                     >
-                      {!settings.isAcceptingOrders ? 'Paused' : stockMeta.customerBadge}
+                      {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
                     </span>
                   ) : qty === 0 ? (
                     <button
@@ -277,6 +285,9 @@ export function HomePage() {
                           productType: 'food',
                           name: item.name,
                           quantityLabel: item.quantityLabel,
+                          ...(typeof item.prepTimeMinutes === 'number'
+                            ? { prepTimeMinutes: item.prepTimeMinutes }
+                            : {}),
                           originalPrice: item.originalPrice,
                           eligibleForAutoDiscount: true,
                           imageUrl: resolvedSrc,

@@ -34,7 +34,7 @@ import {
   normalizeCheckoutCharge,
 } from '../data/catalog';
 import { buildUnexpectedApiResponseError, parseApiResponse } from '../lib/api';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import {
   getCartQuantityForProduct,
   getInventoryStatusMeta,
@@ -44,10 +44,14 @@ import {
 } from '../lib/inventory';
 import {
   calculatePriceBreakdown,
+  formatDeliveryDateDisplay,
   formatRupees,
+  getISTDateString,
   sanitizeCouponCode,
   validateCouponForSubtotal,
+  validatePreOrderDeliveryDate,
 } from '../lib/pricing';
+import { calculateCartPrepTime } from '../lib/prepTime';
 import type {
   CheckoutChargeRecord,
   CommunityType,
@@ -60,7 +64,12 @@ declare global {
   interface Window {
     Razorpay?: new (options: Record<string, unknown>) => {
       open: () => void;
-      on: (event: string, cb: (res: { error?: { description?: string } }) => void) => void;
+      on: (
+        event: string,
+        cb: (res: {
+          error?: { description?: string; metadata?: { order_id?: string; payment_id?: string } };
+        }) => void
+      ) => void;
     };
   }
 }
@@ -69,6 +78,17 @@ function loadRazorpayScript(): Promise<boolean> {
   return new Promise((resolve) => {
     if (window.Razorpay) {
       resolve(true);
+      return;
+    }
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
+    );
+    if (existing) {
+      const onLoad = () => resolve(Boolean(window.Razorpay));
+      const onError = () => resolve(false);
+      existing.addEventListener('load', onLoad, { once: true });
+      existing.addEventListener('error', onError, { once: true });
+      setTimeout(() => resolve(Boolean(window.Razorpay)), 3500);
       return;
     }
     const script = document.createElement('script');
@@ -81,6 +101,55 @@ function loadRazorpayScript(): Promise<boolean> {
 }
 
 const CHECKOUT_IDEMPOTENCY_STORAGE_KEY = 'zaikora_checkout_idempotency_v1';
+const PENDING_PAYMENT_RECOVERY_KEY = 'zaikora_pending_payment_recovery_v1';
+
+interface PendingPaymentRecoveryRecord {
+  orderId: string;
+  razorpayOrderId: string;
+  amount: number;
+  createdAt: number;
+}
+
+function savePendingPaymentRecovery(record: PendingPaymentRecoveryRecord): void {
+  try {
+    window.sessionStorage.setItem(PENDING_PAYMENT_RECOVERY_KEY, JSON.stringify(record));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+function readPendingPaymentRecovery(): PendingPaymentRecoveryRecord | null {
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_PAYMENT_RECOVERY_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingPaymentRecoveryRecord>;
+    if (
+      typeof parsed.orderId === 'string' &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(parsed.orderId) &&
+      typeof parsed.razorpayOrderId === 'string' &&
+      parsed.razorpayOrderId &&
+      typeof parsed.createdAt === 'number'
+    ) {
+      return {
+        orderId: parsed.orderId,
+        razorpayOrderId: parsed.razorpayOrderId,
+        amount: Number(parsed.amount || 0),
+        createdAt: parsed.createdAt,
+      };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function clearPendingPaymentRecovery(): void {
+  try {
+    window.sessionStorage.removeItem(PENDING_PAYMENT_RECOVERY_KEY);
+  } catch {
+    // Ignore storage remove errors
+  }
+}
 
 function getOrCreateCheckoutIdempotencyKey(signature: string): string {
   try {
@@ -141,12 +210,14 @@ export function CheckoutPage() {
   const navigate = useNavigate();
   const {
     user,
+    authReady,
     verifiedPhone,
     isCustomerAuthenticated,
     customerProfile,
     addresses,
     cart,
     updateCartQuantity,
+    updateCartDeliveryDate,
     removeFromCart,
     appliedCoupon,
     setAppliedCoupon,
@@ -156,6 +227,7 @@ export function CheckoutPage() {
     foodMenu,
     cakeMenu,
     serverConfig,
+    refreshServerConfig,
     getApiAuthHeaders,
   } = useApp();
 
@@ -182,6 +254,10 @@ export function CheckoutPage() {
       setCouponInput(appliedCoupon.code);
     }
   }, [appliedCoupon?.code, couponInput]);
+
+  useEffect(() => {
+    void refreshServerConfig();
+  }, []);
 
   const [submitting, setSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
@@ -213,12 +289,91 @@ export function CheckoutPage() {
     }
   }, [addresses, selectedAddressId]);
 
+  const recoveryCheckedRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !user || !isCustomerAuthenticated || recoveryCheckedRef.current) {
+      return;
+    }
+    const pending = readPendingPaymentRecovery();
+    if (!pending) return;
+
+    if (Date.now() - pending.createdAt > 30 * 60 * 1000) {
+      clearPendingPaymentRecovery();
+      return;
+    }
+
+    recoveryCheckedRef.current = true;
+    let cancelled = false;
+    (async () => {
+      try {
+        const headers = await getApiAuthHeaders();
+        const res = await fetch('/api/payments/reconcile', {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({
+            orderId: pending.orderId,
+            razorpayOrderId: pending.razorpayOrderId,
+          }),
+        });
+        const parsed = await parseApiResponse<{
+          ok?: boolean;
+          reconciled?: boolean;
+          verified?: boolean;
+          status?: string;
+        }>(res);
+        if (cancelled || !parsed.isJson || !parsed.data) return;
+
+        if (res.ok && parsed.data.reconciled && parsed.data.verified) {
+          clearPendingPaymentRecovery();
+          clearStoredCheckoutIdempotencyKey();
+          clearCart();
+          navigate(`/track/${pending.orderId}`);
+          return;
+        }
+        if (
+          parsed.data.status === 'PAYMENT FAILED' ||
+          parsed.data.status === 'REJECTED' ||
+          parsed.data.status === 'REFUNDED' ||
+          parsed.data.status === 'Cancelled'
+        ) {
+          clearPendingPaymentRecovery();
+        }
+      } catch {
+        // Non-blocking auto-reconcile on mount
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isCustomerAuthenticated, getApiAuthHeaders, clearCart, navigate]);
+
   const breakdown = calculatePriceBreakdown(
     cart,
     appliedCoupon,
     fulfillmentType,
     settings,
     checkoutCharges
+  );
+
+  const prepEstimate = calculateCartPrepTime(
+    cart.map((c) => {
+      const live =
+        c.productType === 'cake'
+          ? cakeMenu.find((m) => m.id === c.productId)
+          : foodMenu.find((m) => m.id === c.productId);
+      return {
+        name: c.name,
+        quantity: c.quantity,
+        prepTimeMinutes: c.prepTimeMinutes ?? live?.prepTimeMinutes,
+      };
+    }),
+    {
+      method: settings.prepCalculationMethod,
+      bufferMinutes: settings.prepBufferMinutes,
+      fallbackMinutes: settings.defaultPrepMinutes,
+    }
   );
 
   const deliveryOnlyActiveCharges = checkoutCharges.filter(
@@ -310,6 +465,21 @@ export function CheckoutPage() {
           seen.add(pKey);
         }
       }
+      const isPreOrder = Boolean(
+        item.isPreOrderOnly || (isCake && 'isPreOrderOnly' in liveItem && liveItem.isPreOrderOnly)
+      );
+      if (isPreOrder) {
+        const minDays =
+          item.minAdvanceDays ||
+          (isCake && 'minAdvanceDays' in liveItem && liveItem.minAdvanceDays) ||
+          1;
+        const dateCheck = validatePreOrderDeliveryDate(item.scheduledDeliveryDate, minDays);
+        if (!dateCheck.valid) {
+          conflicts.push(
+            `"${item.name}"${item.selectedWeightLabel ? ` (${item.selectedWeightLabel})` : ''}: ${dateCheck.reason}`
+          );
+        }
+      }
     }
     return conflicts;
   }, [cart, cakeMenu, foodMenu, settings.isAcceptingOrders]);
@@ -322,7 +492,8 @@ export function CheckoutPage() {
     setCheckoutError('');
     setPaymentWarning(null);
 
-    if (!user || !isCustomerAuthenticated) {
+    const activeUser = auth.currentUser || user;
+    if (!activeUser || !isCustomerAuthenticated) {
       navigate('/login?redirect=/checkout');
       return;
     }
@@ -455,6 +626,12 @@ export function CheckoutPage() {
         // Fallback cleanly to active snapshot settings
       }
 
+      if (latestSettings.isAcceptingOrders === false) {
+        setCheckoutError('ZAIKORA KITCHENS is currently CLOSED and not accepting new orders.');
+        setSubmitting(false);
+        return;
+      }
+
       let latestCharges: CheckoutChargeRecord[] | undefined = checkoutCharges;
       try {
         const chargesRef = collection(db, 'checkout_charges');
@@ -491,7 +668,7 @@ export function CheckoutPage() {
 
       const authHeaders = await getApiAuthHeaders();
       const checkoutSignature = JSON.stringify({
-        uid: user.uid,
+        uid: activeUser.uid,
         fulfillmentType,
         deliveryAddressSummary,
         coupon: verifiedCoupon?.code || '',
@@ -508,7 +685,12 @@ export function CheckoutPage() {
           productId: c.productId,
           productType: c.productType,
           quantity: c.quantity,
-          selectedFlavour: c.selectedFlavour,
+          ...(c.selectedFlavour ? { selectedFlavour: c.selectedFlavour } : {}),
+          ...(c.selectedWeightLabel ? { selectedWeightLabel: c.selectedWeightLabel } : {}),
+          ...(typeof c.selectedWeightGrams === 'number'
+            ? { selectedWeightGrams: c.selectedWeightGrams }
+            : {}),
+          ...(c.scheduledDeliveryDate ? { scheduledDeliveryDate: c.scheduledDeliveryDate } : {}),
         })),
       };
 
@@ -577,7 +759,13 @@ export function CheckoutPage() {
       let skipFirestoreCreate = false;
       if (prep.parsed.data.idempotentReplay) {
         try {
-          const existingSnap = await getDoc(doc(db, 'orders', orderId));
+          const orderRef = doc(db, 'orders', orderId);
+          let existingSnap;
+          try {
+            existingSnap = await getDocFromServer(orderRef);
+          } catch {
+            existingSnap = await getDoc(orderRef);
+          }
           if (existingSnap.exists()) {
             const existingOrder = existingSnap.data() as {
               status?: string;
@@ -588,6 +776,7 @@ export function CheckoutPage() {
               existingOrder.paymentStatus === 'successful' ||
               existingOrder.paymentStatus === 'verified'
             ) {
+              clearPendingPaymentRecovery();
               clearStoredCheckoutIdempotencyKey();
               clearCart();
               navigate(`/track/${orderId}`);
@@ -597,9 +786,36 @@ export function CheckoutPage() {
               existingOrder.paymentStatus === 'pending' &&
               existingOrder.status === 'PAYMENT PENDING'
             ) {
-              skipFirestoreCreate = true;
-              if (existingOrder.paymentId) {
-                paymentId = existingOrder.paymentId;
+              let existingItemsSnap;
+              try {
+                existingItemsSnap = await getDocsFromServer(collection(db, 'orders', orderId, 'items'));
+              } catch {
+                existingItemsSnap = await getDocs(collection(db, 'orders', orderId, 'items'));
+              }
+              if (!existingItemsSnap.empty) {
+                skipFirestoreCreate = true;
+                if (existingOrder.paymentId) {
+                  paymentId = existingOrder.paymentId;
+                }
+              } else {
+                // Draft order has no items -> rotate idempotency key for a clean order
+                clearStoredCheckoutIdempotencyKey();
+                idempotencyKey = getOrCreateCheckoutIdempotencyKey(`${checkoutSignature}:${Date.now()}`);
+                const freshPrep = await callPrepare(idempotencyKey);
+                if (
+                  freshPrep.res.ok &&
+                  freshPrep.parsed.data?.ok &&
+                  freshPrep.parsed.data.orderId &&
+                  freshPrep.parsed.data.paymentId
+                ) {
+                  orderId = freshPrep.parsed.data.orderId;
+                  paymentId = freshPrep.parsed.data.paymentId;
+                  reviewMeta = {
+                    reviewFlagged: Boolean(freshPrep.parsed.data.reviewFlagged),
+                    reviewFlagReason: freshPrep.parsed.data.reviewFlagReason || '',
+                    suspiciousScore: Number(freshPrep.parsed.data.suspiciousScore || 0),
+                  };
+                }
               }
             } else {
               // Prior attempt ended in PAYMENT FAILED or closed state -> rotate idempotency key cleanly
@@ -623,135 +839,172 @@ export function CheckoutPage() {
             }
           }
         } catch {
-          // Proceed carefully if lookup failed
+          // Proceed cleanly with server-side creation
         }
       }
 
       const nowStamp = Date.now();
-      const customerEmail = (customerProfile?.email || user.email || '').trim().slice(0, 160);
+      const customerEmail = (customerProfile?.email || activeUser.email || '').trim().slice(0, 160);
 
-      // 2. Atomic Firestore Draft Creation (PAYMENT PENDING, awaiting payment + kitchen approval)
-      if (!skipFirestoreCreate) {
-        const batch = writeBatch(db);
-        const itemsPreview = cart
-          .map((c) => `${c.quantity}x ${c.name}${c.selectedFlavour ? ` (${c.selectedFlavour})` : ''}`)
-          .join(', ')
-          .slice(0, 295);
-
-        const orderDocData: Record<string, unknown> = {
-          orderId,
-          customerId: user.uid,
-          customerName: cleanName.slice(0, 100),
-          customerPhone: cleanPhone.slice(0, 20),
-          idempotencyKey,
-          fulfillmentType,
-          deliveryCommunity,
-          deliveryAddressSummary,
-          deliveryRuleAcknowledged: true,
-          displayedSubtotal: finalBreakdown.displayedSubtotal,
-          autoDiscountTotal: finalBreakdown.autoDiscountTotal,
-          couponDiscount: finalBreakdown.couponDiscount,
-          deliveryCharge: finalBreakdown.deliveryCharge,
-          handlingCharge: finalBreakdown.handlingCharge,
-          additionalChargesTotal: finalBreakdown.additionalChargesTotal,
-          appliedCharges: finalBreakdown.appliedCharges,
-          finalAmount: finalBreakdown.finalAmount,
-          totalItemCount: finalBreakdown.totalItemsCount,
-          itemsPreview,
-          paymentStatus: 'pending',
-          paymentId,
-          status: 'PAYMENT PENDING',
-          estimatedPrepMinutes: settings.defaultPrepMinutes,
-          adminAccepted: false,
-          adminRejected: false,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-        if (customerEmail) {
-          orderDocData.customerEmail = customerEmail;
-        }
-        if (verifiedCoupon && finalBreakdown.couponDiscount > 0) {
-          orderDocData.couponCode = verifiedCoupon.code;
-        }
-        if (reviewMeta.reviewFlagged) {
-          orderDocData.reviewFlagged = true;
-          if (reviewMeta.reviewFlagReason) {
-            orderDocData.reviewFlagReason = reviewMeta.reviewFlagReason.slice(0, 300);
-          }
-          orderDocData.suspiciousScore = Math.min(100, Math.max(0, Math.round(reviewMeta.suspiciousScore)));
-        }
-
-        batch.set(doc(db, 'orders', orderId), orderDocData);
-
-        cart.forEach((item, index) => {
-          const itemDocId = `item_${index + 1}_${nowStamp}`;
-          const autoUnit = item.eligibleForAutoDiscount ? settings.autoDiscountPerItem : 0;
-          const displayedUnit = item.originalPrice + autoUnit;
-          const itemData: Record<string, unknown> = {
-            id: itemDocId,
+      // 2. Server-side validation, Razorpay Order Creation, and Atomic Firestore Draft Commit
+      // Coupons are NOT incremented here; server increments coupons.usedCount ONLY after verified payment.
+      const createOrderPayload = skipFirestoreCreate
+        ? {
             orderId,
-            customerId: user.uid,
-            productId: item.productId,
-            productType: item.productType,
-            name: item.name.slice(0, 120),
-            quantityLabel: item.quantityLabel.slice(0, 60),
-            quantity: item.quantity,
-            originalPrice: item.originalPrice,
-            displayedPrice: displayedUnit,
-            autoDiscountPerUnit: autoUnit,
-            lineTotal: item.originalPrice * item.quantity,
-          };
-          if (item.selectedFlavour) {
-            itemData.selectedFlavour = item.selectedFlavour.slice(0, 40);
+            amountInRupees: finalBreakdown.finalAmount,
+            idempotencyKey,
           }
-          batch.set(doc(db, 'orders', orderId, 'items', itemDocId), itemData);
-        });
+        : {
+            orderId,
+            paymentId,
+            idempotencyKey,
+            fulfillmentType,
+            deliveryCommunity,
+            deliveryAddressSummary,
+            customerName: cleanName.slice(0, 100),
+            customerPhone: cleanPhone.slice(0, 20),
+            ...(customerEmail ? { customerEmail } : {}),
+            ...(verifiedCoupon && finalBreakdown.couponDiscount > 0
+              ? { couponCode: verifiedCoupon.code }
+              : {}),
+            ...(reviewMeta.reviewFlagged
+              ? {
+                  reviewFlagged: true,
+                  reviewFlagReason: reviewMeta.reviewFlagReason.slice(0, 300),
+                  suspiciousScore: Math.min(100, Math.max(0, Math.round(reviewMeta.suspiciousScore))),
+                }
+              : {}),
+            amountInRupees: finalBreakdown.finalAmount,
+            items: cart.map((c) => {
+              const live =
+                c.productType === 'cake'
+                  ? cakeMenu.find((m) => m.id === c.productId)
+                  : foodMenu.find((m) => m.id === c.productId);
+              const resolvedPrep = c.prepTimeMinutes ?? live?.prepTimeMinutes;
+              return {
+                productId: c.productId,
+                productType: c.productType,
+                quantity: c.quantity,
+                ...(c.selectedFlavour ? { selectedFlavour: c.selectedFlavour } : {}),
+                ...(c.selectedWeightLabel ? { selectedWeightLabel: c.selectedWeightLabel } : {}),
+                ...(typeof c.selectedWeightGrams === 'number'
+                  ? { selectedWeightGrams: c.selectedWeightGrams }
+                  : {}),
+                ...(c.scheduledDeliveryDate ? { scheduledDeliveryDate: c.scheduledDeliveryDate } : {}),
+                ...(typeof resolvedPrep === 'number' && resolvedPrep > 0
+                  ? { prepTimeMinutes: Math.round(resolvedPrep) }
+                  : {}),
+                originalPrice: c.originalPrice,
+              };
+            }),
+          };
 
-        const placedHistoryId = `hist_pending_pay_${nowStamp}`;
-        batch.set(doc(db, 'orders', orderId, 'status_history', placedHistoryId), {
-          id: placedHistoryId,
-          orderId,
-          customerId: user.uid,
-          status: 'PAYMENT PENDING',
-          note: 'Order draft recorded. Awaiting full Razorpay payment completion.',
-          updatedBy: user.uid,
-          createdAt: serverTimestamp(),
-        });
+      const rzpOrderRes = await fetch('/api/create-order', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authHeaders,
+        body: JSON.stringify(createOrderPayload),
+      });
 
-        if (verifiedCoupon && finalBreakdown.couponDiscount > 0) {
-          batch.update(doc(db, 'coupons', verifiedCoupon.code), {
-            usedCount: increment(1),
-            updatedAt: serverTimestamp(),
-          });
+      const rzpParsed = await parseApiResponse<{
+        ok?: boolean;
+        configured?: boolean;
+        order_id?: string;
+        razorpayOrderId?: string;
+        zaikoraOrderId?: string;
+        amount?: number;
+        currency?: string;
+        keyId?: string;
+        stockConflict?: boolean;
+        restaurantClosed?: boolean;
+        error?: string;
+      }>(rzpOrderRes);
+      const rzpOrderData = rzpParsed.data;
+
+      if (!rzpParsed.isJson || !rzpOrderData) {
+        if (!skipFirestoreCreate) {
+          clearStoredCheckoutIdempotencyKey();
         }
+        setCheckoutError(
+          buildUnexpectedApiResponseError(
+            rzpOrderRes,
+            'Payment server returned an unexpected response'
+          )
+        );
+        setSubmitting(false);
+        return;
+      }
 
+      if (!rzpOrderRes.ok || !rzpOrderData.razorpayOrderId || !rzpOrderData.keyId) {
+        if (!skipFirestoreCreate) {
+          clearStoredCheckoutIdempotencyKey();
+        }
+        if (rzpOrderRes.status === 409 || rzpOrderData.stockConflict) {
+          setCheckoutError(
+            rzpOrderData.error ||
+              'One or more items in your order just ran out of stock. Please review your cart.'
+          );
+          setSubmitting(false);
+          return;
+        }
+        if (rzpOrderData.restaurantClosed || rzpOrderRes.status === 400 || rzpOrderRes.status === 401 || rzpOrderRes.status === 403) {
+          setCheckoutError(
+            rzpOrderData.error ||
+              'Unable to initiate checkout right now. Please verify your cart and account.'
+          );
+          setSubmitting(false);
+          return;
+        }
+        if (skipFirestoreCreate) {
+          setPaymentWarning({
+            orderId,
+            message:
+              rzpOrderData.error ||
+              'Unable to create a Razorpay payment session right now. Your order remains in PAYMENT PENDING state and was NOT confirmed.',
+          });
+        } else {
+          setCheckoutError(
+            rzpOrderData.error ||
+              'Payment gateway is temporarily unavailable. Your cart has been preserved — please try again.'
+          );
+        }
+        setSubmitting(false);
+        return;
+      }
+
+      if (rzpOrderData.zaikoraOrderId) {
+        orderId = rzpOrderData.zaikoraOrderId;
+      }
+
+      // Best-effort non-blocking address bookmark & customer phone orderCount sync
+      if (!skipFirestoreCreate) {
         if (
           fulfillmentType === 'delivery' &&
           (selectedAddressId === 'new' || addresses.length === 0) &&
           saveAddressForFuture
         ) {
           const newAddrId = `addr_${nowStamp}`;
-          batch.set(doc(db, 'customers', user.uid, 'addresses', newAddrId), {
-            id: newAddrId,
-            customerId: user.uid,
-            label: community === 'brigade_eldorado' ? 'Brigade Eldorado' : 'Main Gate Delivery',
-            recipientName: cleanName.slice(0, 100),
-            phone: cleanPhone.slice(0, 20),
-            community,
-            apartmentName: apartmentName.trim().slice(0, 120),
-            blockOrTower: blockOrTower.trim().slice(0, 60),
-            flatNumber: flatNumber.trim().slice(0, 40),
-            landmark: landmark.trim().slice(0, 120),
-            isDefault: addresses.length === 0,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        try {
-          await batch.commit();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `orders/${orderId}`);
+          try {
+            const addrBatch = writeBatch(db);
+            addrBatch.set(doc(db, 'customers', activeUser.uid, 'addresses', newAddrId), {
+              id: newAddrId,
+              customerId: activeUser.uid,
+              label: community === 'brigade_eldorado' ? 'Brigade Eldorado' : 'Main Gate Delivery',
+              recipientName: cleanName.slice(0, 100),
+              phone: cleanPhone.slice(0, 20),
+              community,
+              apartmentName: apartmentName.trim().slice(0, 120),
+              blockOrTower: blockOrTower.trim().slice(0, 60),
+              flatNumber: flatNumber.trim().slice(0, 40),
+              landmark: landmark.trim().slice(0, 120),
+              isDefault: addresses.length === 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            await addrBatch.commit();
+          } catch {
+            // Best-effort address bookmark save; never block payment modal
+          }
         }
 
         const phoneId = cleanPhone.replace(/\D/g, '');
@@ -763,7 +1016,7 @@ export function CheckoutPage() {
               const paBatch = writeBatch(db);
               paBatch.update(phoneRef, {
                 name: cleanName.slice(0, 100),
-                lastUid: user.uid,
+                lastUid: activeUser.uid,
                 orderCount: increment(1),
                 updatedAt: serverTimestamp(),
               });
@@ -773,82 +1026,9 @@ export function CheckoutPage() {
             // Non-blocking counter update
           }
         }
-
-        try {
-          const payBatch = writeBatch(db);
-          payBatch.set(doc(db, 'payments', paymentId), {
-            paymentId,
-            orderId,
-            customerId: user.uid,
-            amount: finalBreakdown.finalAmount,
-            currency: 'INR',
-            status: 'pending',
-            signatureVerified: false,
-            verifiedByServer: false,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          await payBatch.commit();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `payments/${paymentId}`);
-        }
       }
 
-      // 3. Create Razorpay Order on Server (never confirms order)
-      const rzpOrderRes = await fetch('/api/payments/create-order', {
-        method: 'POST',
-        credentials: 'include',
-        headers: authHeaders,
-        body: JSON.stringify({
-          orderId,
-          amountInRupees: finalBreakdown.finalAmount,
-          idempotencyKey,
-        }),
-      });
-
-      const rzpParsed = await parseApiResponse<{
-        configured?: boolean;
-        razorpayOrderId?: string;
-        amount?: number;
-        currency?: string;
-        keyId?: string;
-        stockConflict?: boolean;
-        error?: string;
-      }>(rzpOrderRes);
-      const rzpOrderData = rzpParsed.data;
-
-      if (!rzpParsed.isJson || !rzpOrderData) {
-        setPaymentWarning({
-          orderId,
-          message: buildUnexpectedApiResponseError(
-            rzpOrderRes,
-            'Payment server returned an unexpected response'
-          ),
-        });
-        setSubmitting(false);
-        return;
-      }
-
-      if (!rzpOrderRes.ok || !rzpOrderData.razorpayOrderId || !rzpOrderData.keyId) {
-        if (rzpOrderRes.status === 409 || rzpOrderData.stockConflict) {
-          setCheckoutError(
-            rzpOrderData.error ||
-              'One or more items in your order just ran out of stock. Please review your cart.'
-          );
-          setSubmitting(false);
-          return;
-        }
-        setPaymentWarning({
-          orderId,
-          message:
-            rzpOrderData.error ||
-            'Razorpay server credentials are not configured yet. Your order remains in PAYMENT PENDING state and was NOT confirmed.',
-        });
-        setSubmitting(false);
-        return;
-      }
-
-      // 4. Open real Razorpay Checkout modal
+      // 3. Open real Razorpay Standard Checkout modal
       const loaded = await loadRazorpayScript();
       if (!loaded || !window.Razorpay) {
         setCheckoutError('Unable to load Razorpay Checkout script. Please check your network.');
@@ -876,7 +1056,66 @@ export function CheckoutPage() {
         } catch {
           // Best-effort status sync
         }
+        clearPendingPaymentRecovery();
         clearStoredCheckoutIdempotencyKey();
+      };
+
+      const verifyWithRetry = async (responsePayload: {
+        razorpay_order_id: string;
+        razorpay_payment_id: string;
+        razorpay_signature: string;
+      }) => {
+        const backoffs = [0, 1000, 2000];
+        let lastRes: Response | null = null;
+        let lastParsed: ReturnType<typeof parseApiResponse<{
+          verified?: boolean;
+          status?: string;
+          stockConflict?: boolean;
+          refundInitiated?: boolean;
+          refundId?: string | null;
+          message?: string;
+          error?: string;
+        }>> extends Promise<infer U>
+          ? U | null
+          : never = null;
+        let lastNetError: unknown = null;
+
+        for (let attempt = 0; attempt < backoffs.length; attempt++) {
+          if (backoffs[attempt] > 0) {
+            await new Promise((resolve) => setTimeout(resolve, backoffs[attempt]));
+          }
+          try {
+            const res = await fetch('/api/verify-payment', {
+              method: 'POST',
+              credentials: 'include',
+              headers: authHeaders,
+              body: JSON.stringify({
+                ...responsePayload,
+                orderId,
+              }),
+            });
+            const parsed = await parseApiResponse<{
+              verified?: boolean;
+              status?: string;
+              stockConflict?: boolean;
+              refundInitiated?: boolean;
+              refundId?: string | null;
+              message?: string;
+              error?: string;
+            }>(res);
+            lastRes = res;
+            lastParsed = parsed;
+            lastNetError = null;
+
+            const isTransient = res.status >= 500 || !parsed.isJson;
+            if (!isTransient) {
+              return { res, parsed, networkError: null };
+            }
+          } catch (err) {
+            lastNetError = err;
+          }
+        }
+        return { res: lastRes, parsed: lastParsed, networkError: lastNetError };
       };
 
       const rzp = new window.Razorpay({
@@ -900,56 +1139,56 @@ export function CheckoutPage() {
           razorpay_signature: string;
         }) => {
           try {
-            const verifyRes = await fetch('/api/payments/verify', {
-              method: 'POST',
-              credentials: 'include',
-              headers: authHeaders,
-              body: JSON.stringify({
-                ...response,
-                orderId,
-              }),
-            });
-            const verifyParsed = await parseApiResponse<{
-              verified?: boolean;
-              status?: string;
-              stockConflict?: boolean;
-              refundInitiated?: boolean;
-              refundId?: string | null;
-              message?: string;
-              error?: string;
-            }>(verifyRes);
-            const verifyData = verifyParsed.data || {
-              verified: false,
-              error: buildUnexpectedApiResponseError(
-                verifyRes,
-                'Payment verification endpoint returned an unexpected response'
-              ),
-            };
+            const { res: verifyRes, parsed: verifyParsed, networkError } = await verifyWithRetry(response);
 
+            if (networkError || !verifyRes || !verifyParsed?.isJson || !verifyParsed.data || verifyRes.status >= 500) {
+              // NEVER falsely mark captured payment as failed during transient 5xx/network hiccups!
+              setPaymentWarning({
+                orderId,
+                message: `Payment was received by Razorpay (${response.razorpay_payment_id}), but confirmation timed out. Open Track Order below — our server will automatically verify and confirm your order without charging again.`,
+              });
+              setSubmitting(false);
+              return;
+            }
+
+            const verifyData = verifyParsed.data;
             if (!verifyRes.ok || !verifyData.verified) {
               const failReason = verifyData.error || 'Payment signature verification failed.';
-              if (verifyData.stockConflict) {
+              if (verifyData.stockConflict || verifyRes.status === 409) {
+                clearPendingPaymentRecovery();
                 clearStoredCheckoutIdempotencyKey();
                 setCheckoutError(failReason);
                 setSubmitting(false);
                 return;
               }
-              await markOrderPaymentFailed(
-                failReason,
-                response.razorpay_order_id,
-                response.razorpay_payment_id
-              );
-              setCheckoutError(failReason);
+              if (verifyRes.status === 400 || verifyRes.status === 401 || verifyRes.status === 403) {
+                await markOrderPaymentFailed(
+                  failReason,
+                  response.razorpay_order_id,
+                  response.razorpay_payment_id
+                );
+                setCheckoutError(failReason);
+                setSubmitting(false);
+                return;
+              }
+              setPaymentWarning({
+                orderId,
+                message: `${failReason} If funds were debited (${response.razorpay_payment_id}), please check Track Order to reconcile payment status.`,
+              });
               setSubmitting(false);
               return;
             }
 
             // Server verified payment & updated Firestore to PENDING ADMIN APPROVAL
+            clearPendingPaymentRecovery();
             clearStoredCheckoutIdempotencyKey();
             clearCart();
             navigate(`/track/${orderId}`);
-          } catch (err) {
-            setCheckoutError(err instanceof Error ? err.message : 'Payment confirmation error.');
+          } catch {
+            setPaymentWarning({
+              orderId,
+              message: `Payment was submitted to Razorpay (${response.razorpay_payment_id}). Please open Track Order to verify final confirmation.`,
+            });
             setSubmitting(false);
           }
         },
@@ -959,7 +1198,7 @@ export function CheckoutPage() {
             setPaymentWarning({
               orderId,
               message:
-                'Razorpay checkout was closed before payment completed. Your order remains in PAYMENT PENDING state and has not been sent to the kitchen.',
+                'Razorpay checkout was closed before confirmation completed. Your order remains in PAYMENT PENDING state — if you already completed payment (for example via UPI), click Track Order Status to verify automatically.',
             });
           },
         },
@@ -967,14 +1206,23 @@ export function CheckoutPage() {
 
       rzp.on('payment.failed', async (failRes) => {
         const reason = failRes.error?.description || 'Payment failed at Razorpay gateway.';
-        await markOrderPaymentFailed(reason, rzpOrderData.razorpayOrderId);
+        const failedOrderId = failRes.error?.metadata?.order_id || rzpOrderData.razorpayOrderId;
+        const failedPaymentId = failRes.error?.metadata?.payment_id;
+        await markOrderPaymentFailed(reason, failedOrderId, failedPaymentId);
         setCheckoutError(reason);
         setSubmitting(false);
       });
 
+      savePendingPaymentRecovery({
+        orderId,
+        razorpayOrderId: rzpOrderData.razorpayOrderId,
+        amount: finalBreakdown.finalAmount,
+        createdAt: Date.now(),
+      });
+
       rzp.open();
     } catch (err) {
-      setCheckoutError(err instanceof Error ? err.message : 'Checkout failed.');
+      setCheckoutError(err instanceof Error ? err.message : 'Unable to start checkout right now.');
       setSubmitting(false);
     }
   };
@@ -1075,7 +1323,12 @@ export function CheckoutPage() {
 
       <StockNoticeBanner />
 
-      {!isCustomerAuthenticated ? (
+      {!authReady ? (
+        <div className="bg-white border border-zinc-200 rounded-2xl p-8 max-w-xl mx-auto text-center space-y-3">
+          <div className="w-8 h-8 border-2 border-[#E88D14] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-sm text-zinc-600">Checking your checkout session...</p>
+        </div>
+      ) : !isCustomerAuthenticated ? (
         <div className="bg-white border border-zinc-200 rounded-2xl p-8 max-w-xl mx-auto text-center space-y-4">
           <ShieldCheck className="w-10 h-10 text-[#D97706] mx-auto" />
           <h2 className="text-xl font-bold text-zinc-900">Customer Account Required</h2>
@@ -1153,14 +1406,81 @@ export function CheckoutPage() {
                   return (
                     <div key={item.cartKey} className="py-3 flex items-center justify-between gap-4">
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-zinc-900">{item.name}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-semibold text-zinc-900">{item.name}</p>
+                          {(item.isPreOrderOnly ||
+                            (isCake && liveItem && 'isPreOrderOnly' in liveItem && liveItem.isPreOrderOnly)) && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold uppercase tracking-wide">
+                              Pre-Order
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-zinc-500">
-                          {item.quantityLabel}
+                          {item.selectedWeightLabel || item.quantityLabel}
                           {item.selectedFlavour ? ` · Flavour: ${item.selectedFlavour}` : ''}
                         </p>
                         <p className="text-xs font-mono tabular-nums text-zinc-500">
                           {formatRupees(item.originalPrice)} / unit
                         </p>
+                        {(() => {
+                          const resolvedPrep = item.prepTimeMinutes ?? liveItem?.prepTimeMinutes;
+                          return resolvedPrep ? (
+                            <p className="text-[11px] font-medium text-amber-800 mt-0.5">
+                              Preparation time: {resolvedPrep} minutes
+                            </p>
+                          ) : null;
+                        })()}
+                        {(() => {
+                          const livePreOrder =
+                            isCake && liveItem && 'isPreOrderOnly' in liveItem
+                              ? liveItem
+                              : undefined;
+                          const isPreOrder = Boolean(
+                            item.isPreOrderOnly || livePreOrder?.isPreOrderOnly
+                          );
+                          if (!isPreOrder) return null;
+                          const minDays =
+                            item.minAdvanceDays || livePreOrder?.minAdvanceDays || 1;
+                          const minAllowedDate = getISTDateString(minDays);
+                          const dateCheck = validatePreOrderDeliveryDate(
+                            item.scheduledDeliveryDate,
+                            minDays
+                          );
+                          return (
+                            <div className="mt-1.5 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[11px] font-semibold text-zinc-700">
+                                  Delivery Date:
+                                </span>
+                                <input
+                                  type="date"
+                                  min={minAllowedDate}
+                                  disabled={!settings.isAcceptingOrders}
+                                  value={item.scheduledDeliveryDate || ''}
+                                  onChange={(e) =>
+                                    updateCartDeliveryDate(item.cartKey, e.target.value)
+                                  }
+                                  aria-label={`Delivery date for ${item.name}`}
+                                  className={`px-2 py-1 border rounded-md text-xs font-mono bg-white ${
+                                    dateCheck.valid
+                                      ? 'border-zinc-300 text-zinc-900'
+                                      : 'border-red-400 text-red-700'
+                                  }`}
+                                />
+                                {dateCheck.valid && item.scheduledDeliveryDate && (
+                                  <span className="text-[11px] font-medium text-emerald-800">
+                                    ({formatDeliveryDateDisplay(item.scheduledDeliveryDate)})
+                                  </span>
+                                )}
+                              </div>
+                              {!dateCheck.valid && (
+                                <p className="text-[11px] font-semibold text-red-600">
+                                  {dateCheck.reason}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
                         {overStock ? (
                           <p className="text-[11px] font-semibold text-red-700 mt-1">
                             {stockMeta && !stockMeta.orderable
@@ -1179,8 +1499,9 @@ export function CheckoutPage() {
                         <div className="inline-flex items-center border border-zinc-300 rounded-lg">
                           <button
                             type="button"
+                            disabled={!settings.isAcceptingOrders}
                             onClick={() => updateCartQuantity(item.cartKey, item.quantity - 1)}
-                            className="p-1.5 text-zinc-700 hover:text-black"
+                            className="p-1.5 text-zinc-700 hover:text-black disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
@@ -1189,7 +1510,7 @@ export function CheckoutPage() {
                           </span>
                           <button
                             type="button"
-                            disabled={plusDisabled}
+                            disabled={!settings.isAcceptingOrders || plusDisabled}
                             onClick={() => updateCartQuantity(item.cartKey, item.quantity + 1)}
                             className="p-1.5 text-zinc-700 hover:text-black disabled:opacity-40 disabled:cursor-not-allowed"
                           >
@@ -1497,22 +1818,23 @@ export function CheckoutPage() {
               <div className="flex gap-2">
                 <input
                   type="text"
+                  disabled={!settings.isAcceptingOrders}
                   value={couponInput}
                   onChange={(e) => setCouponInput(sanitizeCouponCode(e.target.value))}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      handleApplyCoupon();
+                      if (settings.isAcceptingOrders) handleApplyCoupon();
                     }
                   }}
                   placeholder="Enter coupon code"
-                  className="flex-1 px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm font-mono uppercase"
+                  className="flex-1 px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm font-mono uppercase disabled:bg-zinc-100 disabled:opacity-60"
                 />
                 <button
                   type="button"
-                  disabled={checkingCoupon}
+                  disabled={!settings.isAcceptingOrders || checkingCoupon}
                   onClick={handleApplyCoupon}
-                  className="px-4 py-2.5 bg-[#0A0A0B] text-white text-xs font-semibold rounded-lg hover:bg-[#E88D14] hover:text-black transition-colors whitespace-nowrap"
+                  className="px-4 py-2.5 bg-[#0A0A0B] text-white text-xs font-semibold rounded-lg hover:bg-[#E88D14] hover:text-black transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {checkingCoupon ? 'Checking...' : 'Apply'}
                 </button>
@@ -1611,21 +1933,44 @@ export function CheckoutPage() {
 
               <div className="p-3.5 bg-zinc-50 border border-zinc-200 rounded-lg flex items-start gap-2.5 text-xs text-zinc-700">
                 <Clock className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
-                <span>
-                  Standard estimated preparation time: <strong>{settings.defaultPrepMinutes} minutes</strong> for every order. If ready sooner, you will be notified immediately.
-                </span>
+                <div className="space-y-1">
+                  <p>
+                    Estimated kitchen preparation time:{' '}
+                    <strong>{prepEstimate.estimatedMinutes} minutes</strong> (delivery transit separate).{' '}
+                    <span className="text-zinc-500">{prepEstimate.breakdownNote}</span>
+                  </p>
+                  {cart.some((c) => c.scheduledDeliveryDate) && (
+                    <p className="text-amber-900 font-medium">
+                      Pre-order cake delivery date(s):{' '}
+                      {Array.from(
+                        new Set(
+                          cart
+                            .map((c) => c.scheduledDeliveryDate)
+                            .filter((d): d is string => Boolean(d))
+                            .map((d) => formatDeliveryDateDisplay(d))
+                        )
+                      ).join(', ')}
+                    </p>
+                  )}
+                </div>
               </div>
 
               {!serverConfig.razorpayConfigured && (
                 <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start gap-2.5">
                   <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                   <span>
-                    Razorpay keys (<code>RAZORPAY_KEY_ID</code>, <code>RAZORPAY_KEY_SECRET</code>) are not configured on the server yet. Placing the order will record it as Pending payment without simulating a fake payment.
+                    Razorpay keys (<code>RAZORPAY_KEY_ID</code>, <code>RAZORPAY_KEY_SECRET</code>) are not configured on this deployed server yet. Add them in your hosting Environment Variables / Secrets and redeploy to enable payments.
                   </span>
                 </div>
               )}
 
-              {hasStockConflict && (
+              {!settings.isAcceptingOrders && (
+                <div className="p-3.5 bg-red-50 border border-red-300 rounded-lg text-xs text-red-900 font-semibold">
+                  ZAIKORA KITCHENS is currently CLOSED. New orders and payments are disabled until we reopen.
+                </div>
+              )}
+
+              {hasStockConflict && settings.isAcceptingOrders && (
                 <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 space-y-1">
                   <p className="font-semibold">Cart requires update before payment:</p>
                   <ul className="list-disc pl-4 space-y-0.5">
@@ -1638,16 +1983,18 @@ export function CheckoutPage() {
 
               <button
                 type="submit"
-                disabled={submitting || hasStockConflict}
+                disabled={submitting || hasStockConflict || !settings.isAcceptingOrders}
                 className="w-full py-3.5 px-5 bg-[#E88D14] text-black font-semibold text-sm rounded-lg hover:bg-[#f39c25] transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 <CreditCard className="w-4 h-4" />
                 <span>
                   {submitting
                     ? 'Processing Order...'
-                    : hasStockConflict
-                      ? 'Update Cart Stock to Pay'
-                      : `Place Order & Pay ${formatRupees(breakdown.finalAmount)}`}
+                    : !settings.isAcceptingOrders
+                      ? 'Restaurant Closed — Ordering Disabled'
+                      : hasStockConflict
+                        ? 'Update Cart Stock to Pay'
+                        : `Place Order & Pay ${formatRupees(breakdown.finalAmount)}`}
                 </span>
               </button>
 

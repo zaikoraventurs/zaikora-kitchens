@@ -12,13 +12,25 @@ import {
   normalizeCheckoutCharge,
 } from './src/data/catalog.ts';
 import { normalizeInventoryFields } from './src/lib/inventory.ts';
-import { computeCheckoutChargesSummary } from './src/lib/pricing.ts';
+import {
+  calculateCartPrepTime,
+  normalizePrepCalculationMethod,
+  sanitizePrepMinutes,
+} from './src/lib/prepTime.ts';
+import {
+  computeCakeWeightPrice,
+  computeCheckoutChargesSummary,
+  formatDeliveryDateDisplay,
+  validatePreOrderDeliveryDate,
+} from './src/lib/pricing.ts';
 import type {
   ActiveAdminSessionRecord,
   AdminAuditActionRecord,
   AdminLockoutRecord,
   AdminLoginAttemptRecord,
+  CakeWeightOption,
   CheckoutChargeRecord,
+  PrepCalculationMethod,
   SecurityConfigurationStatus,
   SecurityEventCategory,
   SecurityEventRecord,
@@ -115,6 +127,19 @@ interface SecurityStoreState {
     createdAtMs: number;
   }>;
   refundRecords: Record<string, RefundTrackingRecord>;
+  webhookPayments: Record<
+    string,
+    {
+      event: string;
+      razorpayPaymentId: string;
+      razorpayOrderId: string;
+      zaikoraOrderId?: string;
+      status: string;
+      amountPaise: number;
+      receivedAt: string;
+      failureReason?: string;
+    }
+  >;
   challenges: Record<string, { nonce: string; prefix: string; expiresAtMs: number; used: boolean }>;
 }
 
@@ -133,6 +158,7 @@ const DEFAULT_STORE: SecurityStoreState = {
   checkoutAttempts: {},
   recentOrderFingerprints: [],
   refundRecords: {},
+  webhookPayments: {},
   challenges: {},
 };
 
@@ -189,6 +215,10 @@ function loadStoreFromDisk(): SecurityStoreState {
         parsed.refundRecords && typeof parsed.refundRecords === 'object'
           ? parsed.refundRecords
           : {},
+      webhookPayments:
+        parsed.webhookPayments && typeof parsed.webhookPayments === 'object'
+          ? parsed.webhookPayments
+          : {},
       challenges:
         parsed.challenges && typeof parsed.challenges === 'object'
           ? parsed.challenges
@@ -222,6 +252,12 @@ function persistStore(): void {
     if (idempKeys.length > 800) {
       for (const k of idempKeys.slice(0, idempKeys.length - 800)) {
         delete store.idempotencyRecords[k];
+      }
+    }
+    const webhookPayKeys = Object.keys(store.webhookPayments);
+    if (webhookPayKeys.length > 500) {
+      for (const k of webhookPayKeys.slice(0, webhookPayKeys.length - 500)) {
+        delete store.webhookPayments[k];
       }
     }
     const challengeKeys = Object.keys(store.challenges);
@@ -745,6 +781,48 @@ export function getExpectedOrderPayment(orderId: string) {
   return store.expectedOrderAmounts[orderId] || null;
 }
 
+export function recordWebhookPaymentOutcome(params: {
+  event: string;
+  razorpayPaymentId: string;
+  razorpayOrderId: string;
+  zaikoraOrderId?: string;
+  status: string;
+  amountPaise: number;
+  failureReason?: string;
+}): void {
+  if (!params.razorpayOrderId && !params.zaikoraOrderId) return;
+  const entry = {
+    event: params.event,
+    razorpayPaymentId: params.razorpayPaymentId,
+    razorpayOrderId: params.razorpayOrderId,
+    zaikoraOrderId: params.zaikoraOrderId,
+    status: params.status,
+    amountPaise: params.amountPaise,
+    receivedAt: new Date().toISOString(),
+    failureReason: params.failureReason,
+  };
+  if (params.razorpayOrderId) {
+    store.webhookPayments[`rzp:${params.razorpayOrderId}`] = entry;
+  }
+  if (params.zaikoraOrderId) {
+    store.webhookPayments[`zk:${params.zaikoraOrderId}`] = entry;
+  }
+  persistStore();
+}
+
+export function getWebhookPaymentOutcome(
+  razorpayOrderId?: string,
+  zaikoraOrderId?: string
+) {
+  if (razorpayOrderId && store.webhookPayments[`rzp:${razorpayOrderId}`]) {
+    return store.webhookPayments[`rzp:${razorpayOrderId}`];
+  }
+  if (zaikoraOrderId && store.webhookPayments[`zk:${zaikoraOrderId}`]) {
+    return store.webhookPayments[`zk:${zaikoraOrderId}`];
+  }
+  return null;
+}
+
 // --- Checkout Anti-Spam, PoW Challenge, Idempotency & Review Flagging ---
 
 export function getIdempotentOrder(
@@ -904,7 +982,14 @@ export function computeCheckoutFingerprint(params: {
   customerUid: string;
   fulfillmentType: string;
   addressSummary: string;
-  items: Array<{ productId: string; productType: string; quantity: number; selectedFlavour?: string }>;
+  items: Array<{
+    productId: string;
+    productType: string;
+    quantity: number;
+    selectedFlavour?: string;
+    selectedWeightGrams?: number;
+    scheduledDeliveryDate?: string;
+  }>;
 }): string {
   const normalizedItems = [...params.items]
     .map((it) => ({
@@ -912,8 +997,17 @@ export function computeCheckoutFingerprint(params: {
       type: it.productType,
       qty: Math.round(it.quantity),
       flavour: (it.selectedFlavour || '').trim().toLowerCase(),
+      weightGrams:
+        typeof it.selectedWeightGrams === 'number' && Number.isFinite(it.selectedWeightGrams)
+          ? Math.round(it.selectedWeightGrams)
+          : 0,
+      deliveryDate: (it.scheduledDeliveryDate || '').trim(),
     }))
-    .sort((a, b) => `${a.type}:${a.id}:${a.flavour}`.localeCompare(`${b.type}:${b.id}:${b.flavour}`));
+    .sort((a, b) =>
+      `${a.type}:${a.id}:${a.weightGrams}:${a.deliveryDate}:${a.flavour}`.localeCompare(
+        `${b.type}:${b.id}:${b.weightGrams}:${b.deliveryDate}:${b.flavour}`
+      )
+    );
 
   const canonical = JSON.stringify({
     uid: params.customerUid,
@@ -1055,11 +1149,13 @@ export function getRazorpayRuntimeConfig(): {
     else if (keyId.startsWith('rzp_test_')) razorpayMode = 'test';
     else razorpayMode = 'configured';
   }
+  const allowTestInProd =
+    process.env.ALLOW_RAZORPAY_TEST_IN_PROD?.trim().toLowerCase() !== 'false';
   const blockedTestInProd =
     isProductionEnv &&
     razorpayConfigured &&
     keyId.startsWith('rzp_test_') &&
-    process.env.ALLOW_RAZORPAY_TEST_IN_PROD !== 'true';
+    !allowTestInProd;
 
   return {
     keyId,
@@ -1076,6 +1172,7 @@ export function getRazorpayRuntimeConfig(): {
 export async function verifyRazorpayPaymentViaApi(params: {
   razorpayPaymentId: string;
   expectedRazorpayOrderId?: string;
+  expectedZaikoraOrderId?: string;
   expectedAmountPaise?: number;
 }): Promise<
   | { ok: true; paymentStatus: string; amountPaise: number; orderIdFromRazorpay: string }
@@ -1163,6 +1260,27 @@ export async function verifyRazorpayPaymentViaApi(params: {
         status: 400,
         error: 'Razorpay payment order_id does not match this order.',
       };
+    }
+
+    if (params.expectedZaikoraOrderId && data.order_id) {
+      const rzpOrderRes = await fetch(
+        `https://api.razorpay.com/v1/orders/${encodeURIComponent(data.order_id)}`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Basic ${authToken}` },
+        }
+      );
+      if (rzpOrderRes.ok) {
+        const rzpOrderData = (await rzpOrderRes.json()) as { receipt?: string };
+        if (rzpOrderData.receipt && rzpOrderData.receipt !== params.expectedZaikoraOrderId) {
+          return {
+            ok: false,
+            configured: true,
+            status: 400,
+            error: 'Razorpay order receipt does not match this Zaikora order.',
+          };
+        }
+      }
     }
 
     let finalStatus = data.status || '';
@@ -1322,14 +1440,15 @@ export async function fetchRazorpayRefundStatus(refundId: string): Promise<
   | { ok: true; status: string; amountPaise: number }
   | { ok: false; configured: boolean; status: number; error: string }
 > {
-  const keyId = process.env.RAZORPAY_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
-  if (!keyId || !keySecret) {
+  const { keyId, keySecret, razorpayConfigured, blockedTestInProd } = getRazorpayRuntimeConfig();
+  if (!razorpayConfigured || blockedTestInProd) {
     return {
       ok: false,
       configured: false,
       status: 503,
-      error: 'Razorpay credentials are not configured on the server.',
+      error: blockedTestInProd
+        ? 'Razorpay test keys (rzp_test_*) are blocked in production.'
+        : 'Razorpay credentials are not configured on the server.',
     };
   }
 
@@ -1371,6 +1490,169 @@ export async function fetchRazorpayRefundStatus(refundId: string): Promise<
   }
 }
 
+export interface RazorpayOrderPaymentLookupResult {
+  foundCaptured: boolean;
+  foundAuthorized: boolean;
+  foundFailed: boolean;
+  razorpayOrderId: string;
+  paymentId?: string;
+  paymentStatus?: string;
+  amountPaise?: number;
+  failureReason?: string;
+}
+
+export async function fetchRazorpayOrderPaymentsViaApi(params: {
+  razorpayOrderId?: string;
+  zaikoraOrderId?: string;
+}): Promise<
+  | { ok: true; lookup: RazorpayOrderPaymentLookupResult }
+  | { ok: false; configured: boolean; status: number; error: string }
+> {
+  const { keyId, keySecret, razorpayConfigured, blockedTestInProd } = getRazorpayRuntimeConfig();
+  if (!razorpayConfigured || blockedTestInProd) {
+    return {
+      ok: false,
+      configured: false,
+      status: 503,
+      error: 'Razorpay credentials are not configured on the server.',
+    };
+  }
+
+  const authToken = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+  let targetRzpOrderId = (params.razorpayOrderId || '').trim();
+
+  try {
+    if (!targetRzpOrderId && params.zaikoraOrderId) {
+      const ordersRes = await fetch(
+        `https://api.razorpay.com/v1/orders?receipt=${encodeURIComponent(params.zaikoraOrderId)}&count=5`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Basic ${authToken}` },
+        }
+      );
+      if (ordersRes.ok) {
+        const ordersData = (await ordersRes.json()) as {
+          items?: Array<{ id?: string; receipt?: string; created_at?: number }>;
+        };
+        const match = (ordersData.items || []).find(
+          (item) => item.receipt === params.zaikoraOrderId && typeof item.id === 'string'
+        );
+        if (match?.id) {
+          targetRzpOrderId = match.id;
+        }
+      }
+    }
+
+    if (!targetRzpOrderId) {
+      return {
+        ok: true,
+        lookup: {
+          foundCaptured: false,
+          foundAuthorized: false,
+          foundFailed: false,
+          razorpayOrderId: '',
+        },
+      };
+    }
+
+    const res = await fetch(
+      `https://api.razorpay.com/v1/orders/${encodeURIComponent(targetRzpOrderId)}/payments`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Basic ${authToken}` },
+      }
+    );
+
+    const data = (await res.json()) as {
+      items?: Array<{
+        id?: string;
+        status?: string;
+        amount?: number;
+        currency?: string;
+        order_id?: string;
+        error_description?: string;
+      }>;
+      error?: { description?: string };
+    };
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        configured: true,
+        status: res.status === 404 ? 404 : 502,
+        error: data.error?.description || 'Unable to query Razorpay order payments.',
+      };
+    }
+
+    const items = Array.isArray(data.items) ? data.items : [];
+    const captured = items.find((p) => p.status === 'captured' && p.id);
+    if (captured?.id) {
+      return {
+        ok: true,
+        lookup: {
+          foundCaptured: true,
+          foundAuthorized: false,
+          foundFailed: false,
+          razorpayOrderId: targetRzpOrderId,
+          paymentId: captured.id,
+          paymentStatus: captured.status,
+          amountPaise: captured.amount,
+        },
+      };
+    }
+
+    const authorized = items.find((p) => p.status === 'authorized' && p.id);
+    if (authorized?.id) {
+      return {
+        ok: true,
+        lookup: {
+          foundCaptured: false,
+          foundAuthorized: true,
+          foundFailed: false,
+          razorpayOrderId: targetRzpOrderId,
+          paymentId: authorized.id,
+          paymentStatus: authorized.status,
+          amountPaise: authorized.amount,
+        },
+      };
+    }
+
+    const failed = items.find((p) => p.status === 'failed' && p.id);
+    if (failed?.id) {
+      return {
+        ok: true,
+        lookup: {
+          foundCaptured: false,
+          foundAuthorized: false,
+          foundFailed: true,
+          razorpayOrderId: targetRzpOrderId,
+          paymentId: failed.id,
+          paymentStatus: failed.status,
+          amountPaise: failed.amount,
+          failureReason: failed.error_description || 'Payment failed at Razorpay gateway.',
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      lookup: {
+        foundCaptured: false,
+        foundAuthorized: false,
+        foundFailed: false,
+        razorpayOrderId: targetRzpOrderId,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      status: 502,
+      error: err instanceof Error ? err.message : 'Unable to reach Razorpay Orders API.',
+    };
+  }
+}
+
 // --- Global API Rate Limiter (sliding 60-second window) ---
 const rateBuckets = new Map<string, { count: number; windowStart: number; loggedInWindow: boolean }>();
 const API_RATE_WINDOW_MS = 60 * 1000;
@@ -1384,7 +1666,10 @@ export function apiRateLimiterMiddleware(
   if (
     req.path === '/api/health' ||
     req.path === '/api/config/status' ||
-    req.path === '/api/payments/webhook'
+    req.path === '/api/payments/webhook' ||
+    req.path === '/api/webhook' ||
+    req.path === '/payments/webhook' ||
+    req.path === '/webhook'
   ) {
     next();
     return;
@@ -1625,6 +1910,750 @@ export async function runFirestoreQuery(params: {
   return { ok: true, status: res.status, docs };
 }
 
+export async function checkRestaurantOpenFromFirestore(params: {
+  projectId: string | undefined;
+  databaseId: string;
+  bearerToken?: string;
+}): Promise<
+  | { ok: true; open: true }
+  | { ok: false; closed: boolean; status: number; error: string }
+> {
+  const { projectId, databaseId, bearerToken } = params;
+  if (!projectId) {
+    return {
+      ok: false,
+      closed: false,
+      status: 500,
+      error: 'Firebase project configuration missing.',
+    };
+  }
+
+  const baseFs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+  const headers: Record<string, string> = {};
+  if (bearerToken) {
+    headers.Authorization = `Bearer ${bearerToken}`;
+  }
+
+  let settingsRes: Response;
+  try {
+    settingsRes = await fetch(`${baseFs}/restaurant_settings/config`, {
+      headers,
+      cache: 'no-store',
+    });
+  } catch {
+    return {
+      ok: false,
+      closed: false,
+      status: 503,
+      error: 'Unable to verify restaurant availability right now. Please try again shortly.',
+    };
+  }
+
+  if (settingsRes.status === 404) {
+    return { ok: true, open: true };
+  }
+
+  if (!settingsRes.ok) {
+    return {
+      ok: false,
+      closed: false,
+      status: 503,
+      error: 'Unable to verify restaurant availability right now. Please try again shortly.',
+    };
+  }
+
+  try {
+    const sJson = (await settingsRes.json()) as { fields?: Record<string, FsVal> };
+    const s = unwrapFsFields(sJson.fields);
+    if (s.isAcceptingOrders === false) {
+      return {
+        ok: false,
+        closed: true,
+        status: 409,
+        error: 'ZAIKORA KITCHENS is currently CLOSED and not accepting new orders.',
+      };
+    }
+    return { ok: true, open: true };
+  } catch {
+    return {
+      ok: false,
+      closed: false,
+      status: 503,
+      error: 'Unable to verify restaurant availability right now. Please try again shortly.',
+    };
+  }
+}
+
+export interface TrustedOrderPricingBreakdown {
+  displayedSubtotal: number;
+  autoDiscountTotal: number;
+  effectiveSubtotal: number;
+  couponCode: string;
+  couponDiscount: number;
+  deliveryCharge: number;
+  handlingCharge: number;
+  additionalChargesTotal: number;
+  appliedCharges: ReturnType<typeof computeCheckoutChargesSummary>['appliedCharges'];
+  finalAmount: number;
+  totalItemCount: number;
+  safePrepMinutes: number;
+  prepCalculationMethod: PrepCalculationMethod;
+  itemsPreview: string;
+  hasPreOrderItems: boolean;
+  preOrderDatesSummary: string;
+  normalizedItems: Array<{
+    productId: string;
+    productType: 'food' | 'cake';
+    name: string;
+    quantityLabel: string;
+    selectedFlavour?: string;
+    selectedWeightLabel?: string;
+    selectedWeightGrams?: number;
+    scheduledDeliveryDate?: string;
+    prepTimeMinutes: number;
+    quantity: number;
+    originalPrice: number;
+    displayedPrice: number;
+    autoDiscountPerUnit: number;
+    lineTotal: number;
+  }>;
+}
+
+function parseWeightOptionsList(raw: unknown): CakeWeightOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const parsed: CakeWeightOption[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 40) : '';
+    const grams = typeof obj.grams === 'number' ? Math.round(obj.grams) : 0;
+    const multiplier = typeof obj.multiplier === 'number' ? Number(obj.multiplier) : 0;
+    if (label && grams >= 50 && grams <= 20000 && Number.isFinite(multiplier) && multiplier > 0) {
+      parsed.push({ label, grams, multiplier });
+    }
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
+export async function computeTrustedOrderPricingFromFirestore(params: {
+  req: express.Request;
+  bearerToken: string;
+  customerUid: string;
+  items: Array<{
+    productId: string;
+    productType: string;
+    quantity: number;
+    selectedFlavour?: string;
+    selectedWeightLabel?: string;
+    selectedWeightGrams?: number;
+    scheduledDeliveryDate?: string;
+    originalPrice?: number;
+  }>;
+  fulfillmentType: 'delivery' | 'collection';
+  couponCode?: string;
+  projectId: string | undefined;
+  databaseId: string;
+  couponAlreadyIncremented?: boolean;
+  orderIdForLogs?: string;
+}): Promise<
+  | { ok: true; pricing: TrustedOrderPricingBreakdown }
+  | { ok: false; status: number; restaurantClosed?: boolean; stockConflict?: boolean; error: string }
+> {
+  const {
+    req,
+    bearerToken,
+    customerUid,
+    items,
+    fulfillmentType,
+    couponCode: rawCouponCode,
+    projectId,
+    databaseId,
+    couponAlreadyIncremented = false,
+    orderIdForLogs = 'new_order',
+  } = params;
+
+  if (!projectId) {
+    return { ok: false, status: 500, error: 'Firebase project configuration missing.' };
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, status: 400, error: 'Order contains no items.' };
+  }
+
+  const baseFs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+  const authHeaders = { Authorization: `Bearer ${bearerToken}` };
+
+  const [settingsRes, chargesQuery, foodQuery, cakeQuery] = await Promise.all([
+    fetch(`${baseFs}/restaurant_settings/config`, { cache: 'no-store' }),
+    runFirestoreQuery({ projectId, databaseId, collectionId: 'checkout_charges', limit: 100 }),
+    runFirestoreQuery({ projectId, databaseId, collectionId: 'food_menu', limit: 300 }),
+    runFirestoreQuery({ projectId, databaseId, collectionId: 'cake_menu', limit: 300 }),
+  ]);
+
+  if (!chargesQuery.ok) {
+    return { ok: false, status: 502, error: 'Unable to verify checkout charges from Firestore.' };
+  }
+
+  let deliveryFeeSetting = DEFAULT_DELIVERY_CHARGE;
+  let handlingFeeSetting = DEFAULT_HANDLING_CHARGE;
+  let checkoutChargesConfigured = false;
+  let defaultPrepMinutes = 30;
+  let prepCalculationMethod: PrepCalculationMethod = 'max';
+  let prepBufferMinutes = 10;
+  let autoDiscountUnitSetting = AUTO_DISCOUNT_PER_ITEM;
+  let deletedFoodIds: string[] = [];
+  let deletedCakeIds: string[] = [];
+
+  if (settingsRes.ok) {
+    const sJson = (await settingsRes.json()) as { fields?: Record<string, FsVal> };
+    const s = unwrapFsFields(sJson.fields);
+    if (s.isAcceptingOrders === false) {
+      return {
+        ok: false,
+        restaurantClosed: true,
+        status: 409,
+        error: 'ZAIKORA KITCHENS is currently CLOSED and not accepting new orders.',
+      };
+    }
+    if (typeof s.deliveryCharge === 'number' && s.deliveryCharge >= 0) {
+      deliveryFeeSetting = Math.round(s.deliveryCharge);
+    }
+    if (typeof s.handlingCharge === 'number' && s.handlingCharge >= 0) {
+      handlingFeeSetting = Math.round(s.handlingCharge);
+    }
+    if (typeof s.defaultPrepMinutes === 'number' && s.defaultPrepMinutes >= 1) {
+      defaultPrepMinutes = Math.min(1440, Math.max(1, Math.round(s.defaultPrepMinutes)));
+    }
+    if (typeof s.prepCalculationMethod === 'string') {
+      prepCalculationMethod = normalizePrepCalculationMethod(s.prepCalculationMethod);
+    }
+    if (typeof s.prepBufferMinutes === 'number' && s.prepBufferMinutes >= 0) {
+      prepBufferMinutes = Math.min(240, Math.max(0, Math.round(s.prepBufferMinutes)));
+    }
+    if (typeof s.autoDiscountPerItem === 'number' && s.autoDiscountPerItem >= 0) {
+      autoDiscountUnitSetting = Math.min(100, Math.max(0, Math.round(s.autoDiscountPerItem)));
+    }
+    if (s.checkoutChargesConfigured === true) {
+      checkoutChargesConfigured = true;
+    }
+    if (Array.isArray(s.deletedFoodIds)) {
+      deletedFoodIds = s.deletedFoodIds.filter((x): x is string => typeof x === 'string' && x.length > 0);
+    }
+    if (Array.isArray(s.deletedCakeIds)) {
+      deletedCakeIds = s.deletedCakeIds.filter((x): x is string => typeof x === 'string' && x.length > 0);
+    }
+  } else if (settingsRes.status !== 404) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Unable to verify restaurant availability right now.',
+    };
+  }
+
+  const checkoutCharges: CheckoutChargeRecord[] = chargesQuery.docs
+    .map((d, idx) => normalizeCheckoutCharge(d as Partial<CheckoutChargeRecord>, idx + 1))
+    .filter((c): c is CheckoutChargeRecord => c !== null)
+    .sort((a, b) => a.displayOrder - b.displayOrder);
+
+  type CatalogInventoryMeta = {
+    price: number;
+    name: string;
+    quantityLabel: string;
+    eligibleForAutoDiscount: boolean;
+    available: boolean;
+    orderableOnline: boolean;
+    stockMode: 'unlimited' | 'limited';
+    stockQuantity: number;
+    stockUnit: string;
+    soldOut: boolean;
+    prepTimeMinutes?: number;
+    weightOptions?: CakeWeightOption[];
+    isPreOrderOnly?: boolean;
+    minAdvanceDays?: number;
+  };
+
+  const foodPriceMap = new Map<string, CatalogInventoryMeta>();
+  for (const f of INITIAL_FOOD_MENU) {
+    const norm = normalizeInventoryFields(f);
+    foodPriceMap.set(f.id, {
+      price: f.originalPrice,
+      name: f.name,
+      quantityLabel: f.quantityLabel,
+      eligibleForAutoDiscount: true,
+      available: norm.available,
+      orderableOnline: true,
+      stockMode: norm.stockMode,
+      stockQuantity: norm.stockQuantity,
+      stockUnit: norm.stockUnit,
+      soldOut: norm.soldOut,
+      prepTimeMinutes: f.prepTimeMinutes,
+      isPreOrderOnly: Boolean(f.isPreOrderOnly),
+      minAdvanceDays: f.minAdvanceDays,
+    });
+  }
+  if (foodQuery.ok) {
+    for (const f of foodQuery.docs) {
+      if (typeof f.id === 'string' && typeof f.originalPrice === 'number') {
+        const base = foodPriceMap.get(f.id);
+        const norm = normalizeInventoryFields({
+          category: typeof f.category === 'string' ? f.category : undefined,
+          available: typeof f.available === 'boolean' ? f.available : base?.available,
+          stockMode: f.stockMode as 'unlimited' | 'limited' | undefined,
+          stockQuantity: typeof f.stockQuantity === 'number' ? f.stockQuantity : undefined,
+          stockUnit: typeof f.stockUnit === 'string' ? f.stockUnit : undefined,
+          lowStockThreshold: typeof f.lowStockThreshold === 'number' ? f.lowStockThreshold : undefined,
+          soldOut: typeof f.soldOut === 'boolean' ? f.soldOut : undefined,
+        });
+        foodPriceMap.set(f.id, {
+          price: Math.round(f.originalPrice),
+          name: typeof f.name === 'string' && f.name ? f.name : base?.name || f.id,
+          quantityLabel:
+            typeof f.quantityLabel === 'string' && f.quantityLabel
+              ? f.quantityLabel
+              : base?.quantityLabel || '1 serving',
+          eligibleForAutoDiscount: true,
+          available: norm.available,
+          orderableOnline: true,
+          stockMode: norm.stockMode,
+          stockQuantity: norm.stockQuantity,
+          stockUnit: norm.stockUnit,
+          soldOut: norm.soldOut,
+          prepTimeMinutes:
+            typeof f.prepTimeMinutes === 'number' && f.prepTimeMinutes >= 1
+              ? Math.round(f.prepTimeMinutes)
+              : base?.prepTimeMinutes,
+          isPreOrderOnly:
+            typeof f.isPreOrderOnly === 'boolean' ? f.isPreOrderOnly : base?.isPreOrderOnly,
+          minAdvanceDays:
+            typeof f.minAdvanceDays === 'number' ? Math.round(f.minAdvanceDays) : base?.minAdvanceDays,
+        });
+      }
+    }
+  }
+
+  for (const deletedId of deletedFoodIds) {
+    foodPriceMap.delete(deletedId);
+  }
+  for (const deletedCakeId of deletedCakeIds) {
+    cakePriceMap.delete(deletedCakeId);
+  }
+
+  const cakePriceMap = new Map<string, CatalogInventoryMeta>();
+  for (const c of INITIAL_CAKE_MENU) {
+    const norm = normalizeInventoryFields(c, { isCake: true });
+    cakePriceMap.set(c.id, {
+      price: c.originalPrice,
+      name: c.name,
+      quantityLabel: c.quantityLabel,
+      eligibleForAutoDiscount: c.eligibleForAutoDiscount,
+      available: norm.available,
+      orderableOnline: c.orderableOnline,
+      stockMode: norm.stockMode,
+      stockQuantity: norm.stockQuantity,
+      stockUnit: norm.stockUnit,
+      soldOut: norm.soldOut,
+      prepTimeMinutes: c.prepTimeMinutes,
+      weightOptions: c.weightOptions,
+      isPreOrderOnly: Boolean(c.isPreOrderOnly),
+      minAdvanceDays: c.minAdvanceDays,
+    });
+  }
+  if (cakeQuery.ok) {
+    for (const c of cakeQuery.docs) {
+      if (typeof c.id === 'string' && typeof c.originalPrice === 'number') {
+        const base = cakePriceMap.get(c.id);
+        const norm = normalizeInventoryFields(
+          {
+            available: typeof c.available === 'boolean' ? c.available : base?.available,
+            stockMode: c.stockMode as 'unlimited' | 'limited' | undefined,
+            stockQuantity: typeof c.stockQuantity === 'number' ? c.stockQuantity : undefined,
+            stockUnit: typeof c.stockUnit === 'string' ? c.stockUnit : undefined,
+            lowStockThreshold:
+              typeof c.lowStockThreshold === 'number' ? c.lowStockThreshold : undefined,
+            soldOut: typeof c.soldOut === 'boolean' ? c.soldOut : undefined,
+          },
+          { isCake: true }
+        );
+        cakePriceMap.set(c.id, {
+          price: Math.round(c.originalPrice),
+          name: typeof c.name === 'string' && c.name ? c.name : base?.name || c.id,
+          quantityLabel:
+            typeof c.quantityLabel === 'string' && c.quantityLabel
+              ? c.quantityLabel
+              : base?.quantityLabel || '',
+          eligibleForAutoDiscount:
+            typeof c.eligibleForAutoDiscount === 'boolean'
+              ? c.eligibleForAutoDiscount
+              : base?.eligibleForAutoDiscount ?? true,
+          available: norm.available,
+          orderableOnline: c.orderableOnline !== false,
+          stockMode: norm.stockMode,
+          stockQuantity: norm.stockQuantity,
+          stockUnit: norm.stockUnit,
+          soldOut: norm.soldOut,
+          prepTimeMinutes:
+            typeof c.prepTimeMinutes === 'number' && c.prepTimeMinutes >= 1
+              ? Math.round(c.prepTimeMinutes)
+              : base?.prepTimeMinutes,
+          weightOptions: parseWeightOptionsList(c.weightOptions) || base?.weightOptions,
+          isPreOrderOnly:
+            typeof c.isPreOrderOnly === 'boolean' ? c.isPreOrderOnly : base?.isPreOrderOnly,
+          minAdvanceDays:
+            typeof c.minAdvanceDays === 'number' ? Math.round(c.minAdvanceDays) : base?.minAdvanceDays,
+        });
+      }
+    }
+  }
+
+  let displayedSubtotal = 0;
+  let autoDiscountTotal = 0;
+  let effectiveSubtotal = 0;
+  let totalItemCount = 0;
+  const preOrderDatesSet = new Set<string>();
+  const normalizedItems: TrustedOrderPricingBreakdown['normalizedItems'] = [];
+  const requestedQtyByProduct = new Map<
+    string,
+    { catalog: CatalogInventoryMeta; qty: number }
+  >();
+
+  for (const item of items) {
+    const productId = typeof item.productId === 'string' ? item.productId.trim() : '';
+    const productType: 'food' | 'cake' = item.productType === 'cake' ? 'cake' : 'food';
+    const qty = typeof item.quantity === 'number' ? Math.round(item.quantity) : 0;
+
+    if (!productId || qty < 1 || qty > 100) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'PAYMENT_INVALID_ORDER_ITEM_BLOCKED',
+        severity: 'critical',
+        endpoint: req.originalUrl,
+        accountIdentifier: customerUid,
+        actionTaken: `Blocked invalid order item in ${orderIdForLogs}`,
+        result: 'Rejected (HTTP 400)',
+        suspicious: true,
+        notifyAdmin: true,
+      });
+      return { ok: false, status: 400, error: 'Order contains invalid item quantities.' };
+    }
+
+    const catalogItem =
+      productType === 'food' ? foodPriceMap.get(productId) : cakePriceMap.get(productId);
+
+    if (!catalogItem || !catalogItem.orderableOnline) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'PAYMENT_UNKNOWN_CATALOG_ITEM_BLOCKED',
+        severity: 'critical',
+        endpoint: req.originalUrl,
+        accountIdentifier: customerUid,
+        actionTaken: `Blocked payment for unavailable or unknown item "${productId}" in order ${orderIdForLogs}`,
+        result: 'Rejected (HTTP 400)',
+        suspicious: true,
+        notifyAdmin: true,
+      });
+      return { ok: false, status: 400, error: 'Order references an unavailable catalog item.' };
+    }
+
+    if (!catalogItem.available) {
+      return {
+        ok: false,
+        stockConflict: true,
+        status: 409,
+        error: `"${catalogItem.name}" is currently unavailable. Please update your cart before paying.`,
+      };
+    }
+
+    const aggKey = `${productType}:${productId}`;
+    const prevAgg = requestedQtyByProduct.get(aggKey);
+    requestedQtyByProduct.set(aggKey, {
+      catalog: catalogItem,
+      qty: (prevAgg?.qty || 0) + qty,
+    });
+
+    let officialUnitPrice = catalogItem.price;
+    let resolvedQuantityLabel = catalogItem.quantityLabel;
+    let resolvedWeightLabel: string | undefined;
+    let resolvedWeightGrams: number | undefined;
+
+    if (catalogItem.weightOptions && catalogItem.weightOptions.length > 0) {
+      const reqGrams =
+        typeof item.selectedWeightGrams === 'number' && Number.isFinite(item.selectedWeightGrams)
+          ? Math.round(item.selectedWeightGrams)
+          : 0;
+      const reqLabel =
+        typeof item.selectedWeightLabel === 'string'
+          ? item.selectedWeightLabel.trim().toLowerCase()
+          : '';
+      const matchedWeight = catalogItem.weightOptions.find(
+        (opt) =>
+          (reqGrams > 0 && opt.grams === reqGrams) ||
+          (reqLabel && opt.label.trim().toLowerCase() === reqLabel)
+      );
+      if (!matchedWeight) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Please select a valid weight option for "${catalogItem.name}".`,
+        };
+      }
+      officialUnitPrice = computeCakeWeightPrice(catalogItem.price, matchedWeight.multiplier);
+      resolvedQuantityLabel = matchedWeight.label;
+      resolvedWeightLabel = matchedWeight.label;
+      resolvedWeightGrams = matchedWeight.grams;
+    }
+
+    let resolvedDeliveryDate: string | undefined;
+    if (catalogItem.isPreOrderOnly) {
+      const dateCheck = validatePreOrderDeliveryDate(
+        item.scheduledDeliveryDate,
+        catalogItem.minAdvanceDays || 1
+      );
+      if (dateCheck.valid === false) {
+        logSecurityEvent({
+          req,
+          category: 'payment',
+          eventType: 'PRE_ORDER_INVALID_DATE_BLOCKED',
+          severity: 'warning',
+          endpoint: req.originalUrl,
+          accountIdentifier: customerUid,
+          actionTaken: `Blocked pre-order item "${productId}" with invalid delivery date "${String(item.scheduledDeliveryDate || '')}"`,
+          result: 'Rejected (HTTP 400)',
+          suspicious: false,
+        });
+        return {
+          ok: false,
+          status: 400,
+          error: `${catalogItem.name}: ${dateCheck.reason}`,
+        };
+      }
+      resolvedDeliveryDate = dateCheck.normalizedDate;
+      preOrderDatesSet.add(resolvedDeliveryDate);
+    }
+
+    if (
+      typeof item.originalPrice === 'number' &&
+      Math.round(item.originalPrice) !== officialUnitPrice
+    ) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'PAYMENT_PRICE_MANIPULATION_BLOCKED',
+        severity: 'critical',
+        endpoint: req.originalUrl,
+        accountIdentifier: customerUid,
+        actionTaken: `Detected tampered item price for "${productId}" in order ${orderIdForLogs}`,
+        result: 'Blocked (HTTP 400)',
+        suspicious: true,
+        notifyAdmin: true,
+        details: `Order item originalPrice=${item.originalPrice}, catalog price=${officialUnitPrice}`,
+      });
+      return {
+        ok: false,
+        status: 400,
+        error: 'Price mismatch detected against official menu pricing.',
+      };
+    }
+
+    const autoUnit = catalogItem.eligibleForAutoDiscount ? autoDiscountUnitSetting : 0;
+    const displayedUnit = officialUnitPrice + autoUnit;
+    const lineTotal = officialUnitPrice * qty;
+
+    displayedSubtotal += displayedUnit * qty;
+    autoDiscountTotal += autoUnit * qty;
+    effectiveSubtotal += lineTotal;
+    totalItemCount += qty;
+
+    const resolvedPrepMinutes = sanitizePrepMinutes(catalogItem.prepTimeMinutes, defaultPrepMinutes);
+
+    normalizedItems.push({
+      productId: productId.slice(0, 128),
+      productType,
+      name: catalogItem.name.slice(0, 120),
+      quantityLabel: resolvedQuantityLabel.slice(0, 60),
+      selectedFlavour:
+        typeof item.selectedFlavour === 'string' && item.selectedFlavour.trim()
+          ? item.selectedFlavour.trim().slice(0, 40)
+          : undefined,
+      selectedWeightLabel: resolvedWeightLabel,
+      selectedWeightGrams: resolvedWeightGrams,
+      scheduledDeliveryDate: resolvedDeliveryDate,
+      prepTimeMinutes: resolvedPrepMinutes,
+      quantity: qty,
+      originalPrice: officialUnitPrice,
+      displayedPrice: displayedUnit,
+      autoDiscountPerUnit: autoUnit,
+      lineTotal,
+    });
+  }
+
+  for (const { catalog, qty } of requestedQtyByProduct.values()) {
+    if (catalog.stockMode === 'limited') {
+      if (catalog.soldOut || catalog.stockQuantity <= 0) {
+        return {
+          ok: false,
+          stockConflict: true,
+          status: 409,
+          error: `"${catalog.name}" is currently sold out. Please remove it from your cart.`,
+        };
+      }
+      if (qty > catalog.stockQuantity) {
+        return {
+          ok: false,
+          stockConflict: true,
+          status: 409,
+          error: `Only ${catalog.stockQuantity} ${catalog.stockUnit.toLowerCase()} remaining for "${catalog.name}". Please adjust your cart.`,
+        };
+      }
+    }
+  }
+
+  let verifiedCouponDiscount = 0;
+  let verifiedCouponCode = '';
+  const cleanCouponCode =
+    typeof rawCouponCode === 'string' ? rawCouponCode.trim().toUpperCase() : '';
+  if (cleanCouponCode) {
+    const couponRes = await fetch(`${baseFs}/coupons/${encodeURIComponent(cleanCouponCode)}`, {
+      headers: authHeaders,
+    });
+    if (!couponRes.ok) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'PAYMENT_INVALID_COUPON_BLOCKED',
+        severity: 'critical',
+        endpoint: req.originalUrl,
+        accountIdentifier: customerUid,
+        actionTaken: `Blocked payment using invalid coupon "${cleanCouponCode}" in order ${orderIdForLogs}`,
+        result: 'Rejected (HTTP 400)',
+        suspicious: true,
+        notifyAdmin: true,
+      });
+      return { ok: false, status: 400, error: 'Applied coupon could not be verified.' };
+    }
+
+    const couponJson = (await couponRes.json()) as { fields?: Record<string, FsVal> };
+    const coupon = unwrapFsFields(couponJson.fields);
+    const active = coupon.active === true;
+    const minOrder = typeof coupon.minOrderAmount === 'number' ? coupon.minOrderAmount : 0;
+    const discountValue = typeof coupon.discountValue === 'number' ? coupon.discountValue : 0;
+    const discountType = coupon.discountType === 'percentage' ? 'percentage' : 'fixed';
+    const usageLimit = typeof coupon.usageLimit === 'number' ? coupon.usageLimit : 0;
+    const usedCount = typeof coupon.usedCount === 'number' ? coupon.usedCount : 0;
+    const validFromMs =
+      typeof coupon.validFrom === 'string' ? Date.parse(coupon.validFrom) : Number.NaN;
+    const validUntilMs =
+      typeof coupon.validUntil === 'string' ? Date.parse(coupon.validUntil) : Number.NaN;
+    const nowMs = Date.now();
+
+    const usageValid =
+      usageLimit === 0 ||
+      (couponAlreadyIncremented ? usedCount <= usageLimit : usedCount < usageLimit);
+
+    const couponValid =
+      active &&
+      discountValue > 0 &&
+      (discountType !== 'percentage' || discountValue <= 100) &&
+      effectiveSubtotal >= minOrder &&
+      (!Number.isFinite(validFromMs) || nowMs >= validFromMs) &&
+      (!Number.isFinite(validUntilMs) || nowMs <= validUntilMs) &&
+      usageValid;
+
+    if (!couponValid) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'PAYMENT_COUPON_MANIPULATION_BLOCKED',
+        severity: 'critical',
+        endpoint: req.originalUrl,
+        accountIdentifier: customerUid,
+        actionTaken: `Blocked ineligible coupon "${cleanCouponCode}" on order ${orderIdForLogs}`,
+        result: 'Rejected (HTTP 400)',
+        suspicious: true,
+        notifyAdmin: true,
+      });
+      return { ok: false, status: 400, error: 'Applied coupon is expired or ineligible.' };
+    }
+
+    if (discountType === 'percentage') {
+      verifiedCouponDiscount = Math.round(
+        (effectiveSubtotal * Math.min(100, Math.max(0, discountValue))) / 100
+      );
+    } else {
+      verifiedCouponDiscount = Math.round(discountValue);
+    }
+    verifiedCouponDiscount = Math.max(0, Math.min(verifiedCouponDiscount, effectiveSubtotal));
+    if (verifiedCouponDiscount > 0) {
+      verifiedCouponCode = cleanCouponCode;
+    }
+  }
+
+  const chargesSummary = computeCheckoutChargesSummary({
+    effectiveSubtotal,
+    couponDiscount: verifiedCouponDiscount,
+    fulfillmentType,
+    checkoutCharges,
+    settings: {
+      deliveryCharge: deliveryFeeSetting,
+      handlingCharge: handlingFeeSetting,
+      checkoutChargesConfigured,
+    },
+    chargesConfigured: checkoutChargesConfigured,
+  });
+
+  const rawPayable = effectiveSubtotal - verifiedCouponDiscount + chargesSummary.chargesTotal;
+  if (rawPayable < 1) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Minimum payable amount for Razorpay is ₹1 (100 paise).',
+    };
+  }
+  const computedFinalAmount = Math.round(rawPayable);
+  const hasPreOrderItems = preOrderDatesSet.size > 0;
+  const preOrderDatesSummary = Array.from(preOrderDatesSet)
+    .sort()
+    .map((d) => formatDeliveryDateDisplay(d))
+    .join(', ')
+    .slice(0, 160);
+  const itemsPreview = normalizedItems
+    .map(
+      (c) =>
+        `${c.quantity}x ${c.name}${c.selectedWeightLabel ? ` [${c.selectedWeightLabel}]` : ''}${c.selectedFlavour ? ` (${c.selectedFlavour})` : ''}${c.scheduledDeliveryDate ? ` [For ${formatDeliveryDateDisplay(c.scheduledDeliveryDate)}]` : ''}`
+    )
+    .join(', ')
+    .slice(0, 295);
+
+  const prepCalc = calculateCartPrepTime(normalizedItems, {
+    method: prepCalculationMethod,
+    bufferMinutes: prepBufferMinutes,
+    fallbackMinutes: defaultPrepMinutes,
+  });
+
+  return {
+    ok: true,
+    pricing: {
+      displayedSubtotal,
+      autoDiscountTotal,
+      effectiveSubtotal,
+      couponCode: verifiedCouponCode,
+      couponDiscount: verifiedCouponDiscount,
+      deliveryCharge: chargesSummary.deliveryCharge,
+      handlingCharge: chargesSummary.handlingCharge,
+      additionalChargesTotal: chargesSummary.additionalChargesTotal,
+      appliedCharges: chargesSummary.appliedCharges,
+      finalAmount: computedFinalAmount,
+      totalItemCount,
+      safePrepMinutes: prepCalc.estimatedMinutes,
+      prepCalculationMethod: prepCalc.method,
+      itemsPreview,
+      hasPreOrderItems,
+      preOrderDatesSummary,
+      normalizedItems,
+    },
+  };
+}
+
 export async function verifyAndComputeOrderAmountFromFirestore(params: {
   req: express.Request;
   bearerToken: string;
@@ -1634,8 +2663,8 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
   projectId: string | undefined;
   databaseId: string;
 }): Promise<
-  | { ok: true; verifiedAmountRupees: number }
-  | { ok: false; status: number; error: string }
+  | { ok: true; verifiedAmountRupees: number; existingOrder: Record<string, unknown> }
+  | { ok: false; status: number; restaurantClosed?: boolean; stockConflict?: boolean; error: string }
 > {
   const { req, bearerToken, customerUid, orderId, clientAmountInRupees, projectId, databaseId } =
     params;
@@ -1663,7 +2692,7 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
       category: 'payment',
       eventType: 'CROSS_USER_PAYMENT_ACCESS_BLOCKED',
       severity: 'critical',
-      endpoint: '/api/payments/create-order',
+      endpoint: req.originalUrl,
       accountIdentifier: customerUid,
       actionTaken: `Blocked attempt to initiate payment for another user's order (${orderId})`,
       result: 'Rejected (HTTP 403)',
@@ -1679,7 +2708,7 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
       category: 'payment',
       eventType: 'PAYMENT_FOR_MISSING_ORDER_BLOCKED',
       severity: 'warning',
-      endpoint: '/api/payments/create-order',
+      endpoint: req.originalUrl,
       accountIdentifier: customerUid,
       actionTaken: `Rejected payment creation for nonexistent order (${orderId})`,
       result: 'Rejected (HTTP 404)',
@@ -1701,7 +2730,7 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
       category: 'payment',
       eventType: 'CROSS_USER_PAYMENT_ACCESS_BLOCKED',
       severity: 'critical',
-      endpoint: '/api/payments/create-order',
+      endpoint: req.originalUrl,
       accountIdentifier: customerUid,
       actionTaken: `Blocked cross-account payment request for order ${orderId}`,
       result: 'Rejected (HTTP 403)',
@@ -1722,7 +2751,7 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
       category: 'payment',
       eventType: 'DUPLICATE_PAYMENT_INITIATION_BLOCKED',
       severity: 'warning',
-      endpoint: '/api/payments/create-order',
+      endpoint: req.originalUrl,
       accountIdentifier: customerUid,
       actionTaken: `Blocked duplicate payment initiation for already-paid/refunded order ${orderId}`,
       result: 'Rejected (HTTP 409)',
@@ -1741,382 +2770,54 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
     return { ok: false, status: 409, error: 'This order is no longer eligible for payment.' };
   }
 
-  // 2. Fetch order items, settings, checkout charges, and catalog items via :runQuery & single-doc GET
-  const [itemsQuery, settingsRes, chargesQuery, foodQuery, cakeQuery] = await Promise.all([
-    runFirestoreQuery({
-      projectId,
-      databaseId,
-      collectionId: 'items',
-      parentRelativePath: `orders/${orderId}`,
-      limit: 100,
-      bearerToken,
-    }),
-    fetch(`${baseFs}/restaurant_settings/config`),
-    runFirestoreQuery({
-      projectId,
-      databaseId,
-      collectionId: 'checkout_charges',
-      limit: 100,
-    }),
-    runFirestoreQuery({
-      projectId,
-      databaseId,
-      collectionId: 'food_menu',
-      limit: 300,
-    }),
-    runFirestoreQuery({
-      projectId,
-      databaseId,
-      collectionId: 'cake_menu',
-      limit: 300,
-    }),
-  ]);
-
+  const itemsQuery = await runFirestoreQuery({
+    projectId,
+    databaseId,
+    collectionId: 'items',
+    parentRelativePath: `orders/${orderId}`,
+    limit: 100,
+    bearerToken,
+  });
   if (!itemsQuery.ok) {
     return { ok: false, status: 502, error: 'Unable to verify ordered items.' };
   }
-  if (!chargesQuery.ok) {
-    return { ok: false, status: 502, error: 'Unable to verify checkout charges from Firestore.' };
-  }
 
-  const orderItems = itemsQuery.docs;
-  if (orderItems.length === 0) {
-    logSecurityEvent({
-      req,
-      category: 'payment',
-      eventType: 'EMPTY_ORDER_PAYMENT_BLOCKED',
-      severity: 'critical',
-      endpoint: '/api/payments/create-order',
-      accountIdentifier: customerUid,
-      actionTaken: `Blocked payment creation for empty order ${orderId}`,
-      result: 'Rejected (HTTP 400)',
-      suspicious: true,
-      notifyAdmin: true,
-    });
-    return { ok: false, status: 400, error: 'Order contains no items.' };
-  }
-
-  let deliveryFeeSetting = DEFAULT_DELIVERY_CHARGE;
-  let handlingFeeSetting = DEFAULT_HANDLING_CHARGE;
-  let checkoutChargesConfigured = false;
-  if (settingsRes.ok) {
-    const sJson = (await settingsRes.json()) as { fields?: Record<string, FsVal> };
-    const s = unwrapFsFields(sJson.fields);
-    if (typeof s.deliveryCharge === 'number' && s.deliveryCharge >= 0) {
-      deliveryFeeSetting = Math.round(s.deliveryCharge);
-    }
-    if (typeof s.handlingCharge === 'number' && s.handlingCharge >= 0) {
-      handlingFeeSetting = Math.round(s.handlingCharge);
-    }
-    if (s.checkoutChargesConfigured === true) {
-      checkoutChargesConfigured = true;
-    }
-  }
-
-  const checkoutCharges: CheckoutChargeRecord[] = chargesQuery.docs
-    .map((d, idx) => normalizeCheckoutCharge(d as Partial<CheckoutChargeRecord>, idx + 1))
-    .filter((c): c is CheckoutChargeRecord => c !== null)
-    .sort((a, b) => a.displayOrder - b.displayOrder);
-
-  type CatalogInventoryMeta = {
-    price: number;
-    name: string;
-    available: boolean;
-    orderableOnline: boolean;
-    stockMode: 'unlimited' | 'limited';
-    stockQuantity: number;
-    stockUnit: string;
-    soldOut: boolean;
-  };
-
-  const foodPriceMap = new Map<string, CatalogInventoryMeta>();
-  for (const f of INITIAL_FOOD_MENU) {
-    const norm = normalizeInventoryFields(f);
-    foodPriceMap.set(f.id, {
-      price: f.originalPrice,
-      name: f.name,
-      available: norm.available,
-      orderableOnline: true,
-      stockMode: norm.stockMode,
-      stockQuantity: norm.stockQuantity,
-      stockUnit: norm.stockUnit,
-      soldOut: norm.soldOut,
-    });
-  }
-  if (foodQuery.ok) {
-    for (const f of foodQuery.docs) {
-      if (typeof f.id === 'string' && typeof f.originalPrice === 'number') {
-        const base = foodPriceMap.get(f.id);
-        const norm = normalizeInventoryFields({
-          category: typeof f.category === 'string' ? f.category : undefined,
-          available: typeof f.available === 'boolean' ? f.available : base?.available,
-          stockMode: f.stockMode as 'unlimited' | 'limited' | undefined,
-          stockQuantity: typeof f.stockQuantity === 'number' ? f.stockQuantity : undefined,
-          stockUnit: typeof f.stockUnit === 'string' ? f.stockUnit : undefined,
-          lowStockThreshold: typeof f.lowStockThreshold === 'number' ? f.lowStockThreshold : undefined,
-          soldOut: typeof f.soldOut === 'boolean' ? f.soldOut : undefined,
-        });
-        foodPriceMap.set(f.id, {
-          price: Math.round(f.originalPrice),
-          name: typeof f.name === 'string' && f.name ? f.name : base?.name || f.id,
-          available: norm.available,
-          orderableOnline: true,
-          stockMode: norm.stockMode,
-          stockQuantity: norm.stockQuantity,
-          stockUnit: norm.stockUnit,
-          soldOut: norm.soldOut,
-        });
-      }
-    }
-  }
-
-  const cakePriceMap = new Map<string, CatalogInventoryMeta>();
-  for (const c of INITIAL_CAKE_MENU) {
-    const norm = normalizeInventoryFields(c, { isCake: true });
-    cakePriceMap.set(c.id, {
-      price: c.originalPrice,
-      name: c.name,
-      available: norm.available,
-      orderableOnline: c.orderableOnline,
-      stockMode: norm.stockMode,
-      stockQuantity: norm.stockQuantity,
-      stockUnit: norm.stockUnit,
-      soldOut: norm.soldOut,
-    });
-  }
-  if (cakeQuery.ok) {
-    for (const c of cakeQuery.docs) {
-      if (typeof c.id === 'string' && typeof c.originalPrice === 'number') {
-        const base = cakePriceMap.get(c.id);
-        const norm = normalizeInventoryFields(
-          {
-            available: typeof c.available === 'boolean' ? c.available : base?.available,
-            stockMode: c.stockMode as 'unlimited' | 'limited' | undefined,
-            stockQuantity: typeof c.stockQuantity === 'number' ? c.stockQuantity : undefined,
-            stockUnit: typeof c.stockUnit === 'string' ? c.stockUnit : undefined,
-            lowStockThreshold:
-              typeof c.lowStockThreshold === 'number' ? c.lowStockThreshold : undefined,
-            soldOut: typeof c.soldOut === 'boolean' ? c.soldOut : undefined,
-          },
-          { isCake: true }
-        );
-        cakePriceMap.set(c.id, {
-          price: Math.round(c.originalPrice),
-          name: typeof c.name === 'string' && c.name ? c.name : base?.name || c.id,
-          available: norm.available,
-          orderableOnline: c.orderableOnline !== false,
-          stockMode: norm.stockMode,
-          stockQuantity: norm.stockQuantity,
-          stockUnit: norm.stockUnit,
-          soldOut: norm.soldOut,
-        });
-      }
-    }
-  }
-
-  // 3. Recompute effectiveSubtotal from official catalog prices and aggregate stock demand
-  let effectiveSubtotal = 0;
-  const requestedQtyByProduct = new Map<
-    string,
-    { catalog: CatalogInventoryMeta; qty: number }
-  >();
-
-  for (const item of orderItems) {
-    const productId = typeof item.productId === 'string' ? item.productId : '';
-    const productType = item.productType === 'cake' ? 'cake' : 'food';
-    const qty = typeof item.quantity === 'number' ? Math.round(item.quantity) : 0;
-
-    if (!productId || qty < 1 || qty > 100) {
-      logSecurityEvent({
-        req,
-        category: 'payment',
-        eventType: 'PAYMENT_INVALID_ORDER_ITEM_BLOCKED',
-        severity: 'critical',
-        endpoint: '/api/payments/create-order',
-        accountIdentifier: customerUid,
-        actionTaken: `Blocked invalid order item in ${orderId}`,
-        result: 'Rejected (HTTP 400)',
-        suspicious: true,
-        notifyAdmin: true,
-      });
-      return { ok: false, status: 400, error: 'Order contains invalid item quantities.' };
-    }
-
-    const catalogItem =
-      productType === 'food' ? foodPriceMap.get(productId) : cakePriceMap.get(productId);
-
-    if (!catalogItem || !catalogItem.orderableOnline) {
-      logSecurityEvent({
-        req,
-        category: 'payment',
-        eventType: 'PAYMENT_UNKNOWN_CATALOG_ITEM_BLOCKED',
-        severity: 'critical',
-        endpoint: '/api/payments/create-order',
-        accountIdentifier: customerUid,
-        actionTaken: `Blocked payment for unavailable or unknown item "${productId}" in order ${orderId}`,
-        result: 'Rejected (HTTP 400)',
-        suspicious: true,
-        notifyAdmin: true,
-      });
-      return { ok: false, status: 400, error: 'Order references an unavailable catalog item.' };
-    }
-
-    if (!catalogItem.available) {
-      return {
-        ok: false,
-        status: 409,
-        error: `"${catalogItem.name}" is currently unavailable. Please update your cart before paying.`,
-      };
-    }
-
-    const aggKey = `${productType}:${productId}`;
-    const prevAgg = requestedQtyByProduct.get(aggKey);
-    requestedQtyByProduct.set(aggKey, {
-      catalog: catalogItem,
-      qty: (prevAgg?.qty || 0) + qty,
-    });
-
-    const officialUnitPrice = catalogItem.price;
-
-    if (
-      typeof item.originalPrice === 'number' &&
-      Math.round(item.originalPrice) !== officialUnitPrice
-    ) {
-      logSecurityEvent({
-        req,
-        category: 'payment',
-        eventType: 'PAYMENT_PRICE_MANIPULATION_BLOCKED',
-        severity: 'critical',
-        endpoint: '/api/payments/create-order',
-        accountIdentifier: customerUid,
-        actionTaken: `Detected tampered item price for "${productId}" in order ${orderId}`,
-        result: 'Blocked (HTTP 400)',
-        suspicious: true,
-        notifyAdmin: true,
-        details: `Order item originalPrice=${item.originalPrice}, catalog price=${officialUnitPrice}`,
-      });
-      return {
-        ok: false,
-        status: 400,
-        error: 'Price mismatch detected against official menu pricing.',
-      };
-    }
-
-    effectiveSubtotal += officialUnitPrice * qty;
-  }
-
-  for (const { catalog, qty } of requestedQtyByProduct.values()) {
-    if (catalog.stockMode === 'limited') {
-      if (catalog.soldOut || catalog.stockQuantity <= 0) {
-        return {
-          ok: false,
-          status: 409,
-          error: `"${catalog.name}" is currently sold out. Please remove it from your cart.`,
-        };
-      }
-      if (qty > catalog.stockQuantity) {
-        return {
-          ok: false,
-          status: 409,
-          error: `Only ${catalog.stockQuantity} ${catalog.stockUnit.toLowerCase()} remaining for "${catalog.name}". Please adjust your cart.`,
-        };
-      }
-    }
-  }
-
-  // 4. Verify coupon discount against Firestore coupon document
-  let verifiedCouponDiscount = 0;
-  const couponCode =
-    typeof order.couponCode === 'string' ? order.couponCode.trim().toUpperCase() : '';
-  if (couponCode) {
-    const couponRes = await fetch(`${baseFs}/coupons/${encodeURIComponent(couponCode)}`, {
-      headers: authHeaders,
-    });
-    if (!couponRes.ok) {
-      logSecurityEvent({
-        req,
-        category: 'payment',
-        eventType: 'PAYMENT_INVALID_COUPON_BLOCKED',
-        severity: 'critical',
-        endpoint: '/api/payments/create-order',
-        accountIdentifier: customerUid,
-        actionTaken: `Blocked payment using invalid coupon "${couponCode}" in order ${orderId}`,
-        result: 'Rejected (HTTP 400)',
-        suspicious: true,
-        notifyAdmin: true,
-      });
-      return { ok: false, status: 400, error: 'Applied coupon could not be verified.' };
-    }
-
-    const couponJson = (await couponRes.json()) as { fields?: Record<string, FsVal> };
-    const coupon = unwrapFsFields(couponJson.fields);
-    const active = coupon.active === true;
-    const minOrder = typeof coupon.minOrderAmount === 'number' ? coupon.minOrderAmount : 0;
-    const discountValue = typeof coupon.discountValue === 'number' ? coupon.discountValue : 0;
-    const discountType = coupon.discountType === 'percentage' ? 'percentage' : 'fixed';
-    const usageLimit = typeof coupon.usageLimit === 'number' ? coupon.usageLimit : 0;
-    const usedCount = typeof coupon.usedCount === 'number' ? coupon.usedCount : 0;
-    const validFromMs =
-      typeof coupon.validFrom === 'string' ? Date.parse(coupon.validFrom) : Number.NaN;
-    const validUntilMs =
-      typeof coupon.validUntil === 'string' ? Date.parse(coupon.validUntil) : Number.NaN;
-    const nowMs = Date.now();
-
-    // During checkout batch, usedCount may already be incremented by 1 for this order
-    const couponValid =
-      active &&
-      discountValue > 0 &&
-      (discountType !== 'percentage' || discountValue <= 100) &&
-      effectiveSubtotal >= minOrder &&
-      (!Number.isFinite(validFromMs) || nowMs >= validFromMs) &&
-      (!Number.isFinite(validUntilMs) || nowMs <= validUntilMs) &&
-      (usageLimit === 0 || usedCount <= usageLimit);
-
-    if (!couponValid) {
-      logSecurityEvent({
-        req,
-        category: 'payment',
-        eventType: 'PAYMENT_COUPON_MANIPULATION_BLOCKED',
-        severity: 'critical',
-        endpoint: '/api/payments/create-order',
-        accountIdentifier: customerUid,
-        actionTaken: `Blocked ineligible coupon "${couponCode}" on order ${orderId}`,
-        result: 'Rejected (HTTP 400)',
-        suspicious: true,
-        notifyAdmin: true,
-      });
-      return { ok: false, status: 400, error: 'Applied coupon is expired or ineligible.' };
-    }
-
-    if (discountType === 'percentage') {
-      verifiedCouponDiscount = Math.round(
-        (effectiveSubtotal * Math.min(100, Math.max(0, discountValue))) / 100
-      );
-    } else {
-      verifiedCouponDiscount = Math.round(discountValue);
-    }
-    verifiedCouponDiscount = Math.max(0, Math.min(verifiedCouponDiscount, effectiveSubtotal));
-  }
+  const mappedItems = itemsQuery.docs.map((item) => ({
+    productId: typeof item.productId === 'string' ? item.productId : '',
+    productType: item.productType === 'cake' ? 'cake' : 'food',
+    quantity: typeof item.quantity === 'number' ? Math.round(item.quantity) : 0,
+    selectedFlavour: typeof item.selectedFlavour === 'string' ? item.selectedFlavour : undefined,
+    selectedWeightLabel:
+      typeof item.selectedWeightLabel === 'string' ? item.selectedWeightLabel : undefined,
+    selectedWeightGrams:
+      typeof item.selectedWeightGrams === 'number' ? Math.round(item.selectedWeightGrams) : undefined,
+    scheduledDeliveryDate:
+      typeof item.scheduledDeliveryDate === 'string' ? item.scheduledDeliveryDate : undefined,
+    originalPrice: typeof item.originalPrice === 'number' ? item.originalPrice : undefined,
+  }));
 
   const fulfillmentType = order.fulfillmentType === 'collection' ? 'collection' : 'delivery';
-  const chargesSummary = computeCheckoutChargesSummary({
-    effectiveSubtotal,
-    couponDiscount: verifiedCouponDiscount,
+  const couponCode =
+    typeof order.couponCode === 'string' ? order.couponCode.trim().toUpperCase() : '';
+
+  const pricingCheck = await computeTrustedOrderPricingFromFirestore({
+    req,
+    bearerToken,
+    customerUid,
+    items: mappedItems,
     fulfillmentType,
-    checkoutCharges,
-    settings: {
-      deliveryCharge: deliveryFeeSetting,
-      handlingCharge: handlingFeeSetting,
-      checkoutChargesConfigured,
-    },
-    chargesConfigured: checkoutChargesConfigured,
+    couponCode,
+    projectId,
+    databaseId,
+    couponAlreadyIncremented: true,
+    orderIdForLogs: orderId,
   });
 
-  const computedFinalAmount = Math.max(
-    1,
-    effectiveSubtotal - verifiedCouponDiscount + chargesSummary.chargesTotal
-  );
+  if (pricingCheck.ok === false) {
+    return pricingCheck;
+  }
 
+  const computedFinalAmount = pricingCheck.pricing.finalAmount;
   const storedFinalAmount =
     typeof order.finalAmount === 'number' ? Math.round(order.finalAmount) : -1;
   const clientAmount =
@@ -2124,15 +2825,15 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
 
   if (
     storedFinalAmount !== computedFinalAmount ||
-    !Number.isInteger(clientAmount) ||
-    clientAmount !== computedFinalAmount
+    !Number.isFinite(clientAmount) ||
+    Math.round(clientAmount) !== computedFinalAmount
   ) {
     logSecurityEvent({
       req,
       category: 'payment',
       eventType: 'PAYMENT_PRICE_MANIPULATION_BLOCKED',
       severity: 'critical',
-      endpoint: '/api/payments/create-order',
+      endpoint: req.originalUrl,
       accountIdentifier: customerUid,
       actionTaken: `Blocked order amount mismatch on ${orderId}`,
       result: 'Rejected (HTTP 400)',
@@ -2147,13 +2848,20 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
     };
   }
 
-  return { ok: true, verifiedAmountRupees: computedFinalAmount };
+  return { ok: true, verifiedAmountRupees: computedFinalAmount, existingOrder: order };
 }
 
 export async function precheckOrderItemsInventoryFromFirestore(params: {
   projectId: string | undefined;
   databaseId: string;
-  items: Array<{ productId: string; productType: string; quantity: number }>;
+  items: Array<{
+    productId: string;
+    productType: string;
+    quantity: number;
+    selectedWeightLabel?: string;
+    selectedWeightGrams?: number;
+    scheduledDeliveryDate?: string;
+  }>;
 }): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
   const { projectId, databaseId, items } = params;
   if (!projectId) {
@@ -2173,6 +2881,9 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
     stockQuantity: number;
     stockUnit: string;
     soldOut: boolean;
+    weightOptions?: CakeWeightOption[];
+    isPreOrderOnly?: boolean;
+    minAdvanceDays?: number;
   };
 
   const foodMap = new Map<string, PrecheckMeta>();
@@ -2186,6 +2897,8 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
       stockQuantity: norm.stockQuantity,
       stockUnit: norm.stockUnit,
       soldOut: norm.soldOut,
+      isPreOrderOnly: Boolean(f.isPreOrderOnly),
+      minAdvanceDays: f.minAdvanceDays,
     });
   }
   if (foodQuery.ok) {
@@ -2210,6 +2923,10 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
           stockQuantity: norm.stockQuantity,
           stockUnit: norm.stockUnit,
           soldOut: norm.soldOut,
+          isPreOrderOnly:
+            typeof f.isPreOrderOnly === 'boolean' ? f.isPreOrderOnly : base?.isPreOrderOnly,
+          minAdvanceDays:
+            typeof f.minAdvanceDays === 'number' ? Math.round(f.minAdvanceDays) : base?.minAdvanceDays,
         });
       }
     }
@@ -2226,6 +2943,9 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
       stockQuantity: norm.stockQuantity,
       stockUnit: norm.stockUnit,
       soldOut: norm.soldOut,
+      weightOptions: c.weightOptions,
+      isPreOrderOnly: Boolean(c.isPreOrderOnly),
+      minAdvanceDays: c.minAdvanceDays,
     });
   }
   if (cakeQuery.ok) {
@@ -2252,6 +2972,11 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
           stockQuantity: norm.stockQuantity,
           stockUnit: norm.stockUnit,
           soldOut: norm.soldOut,
+          weightOptions: parseWeightOptionsList(c.weightOptions) || base?.weightOptions,
+          isPreOrderOnly:
+            typeof c.isPreOrderOnly === 'boolean' ? c.isPreOrderOnly : base?.isPreOrderOnly,
+          minAdvanceDays:
+            typeof c.minAdvanceDays === 'number' ? Math.round(c.minAdvanceDays) : base?.minAdvanceDays,
         });
       }
     }
@@ -2271,6 +2996,41 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
         status: 409,
         error: `"${meta.name}" is currently unavailable. Please update your cart.`,
       };
+    }
+    if (meta.weightOptions && meta.weightOptions.length > 0) {
+      const reqGrams =
+        typeof item.selectedWeightGrams === 'number' && Number.isFinite(item.selectedWeightGrams)
+          ? Math.round(item.selectedWeightGrams)
+          : 0;
+      const reqLabel =
+        typeof item.selectedWeightLabel === 'string'
+          ? item.selectedWeightLabel.trim().toLowerCase()
+          : '';
+      const matched = meta.weightOptions.find(
+        (opt) =>
+          (reqGrams > 0 && opt.grams === reqGrams) ||
+          (reqLabel && opt.label.trim().toLowerCase() === reqLabel)
+      );
+      if (!matched) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Please select a valid weight option for "${meta.name}".`,
+        };
+      }
+    }
+    if (meta.isPreOrderOnly) {
+      const dateCheck = validatePreOrderDeliveryDate(
+        item.scheduledDeliveryDate,
+        meta.minAdvanceDays || 1
+      );
+      if (dateCheck.valid === false) {
+        return {
+          ok: false,
+          status: 400,
+          error: `${meta.name}: ${dateCheck.reason}`,
+        };
+      }
     }
     const key = `${productType}:${item.productId}`;
     const prev = agg.get(key);
@@ -2342,11 +3102,10 @@ export function getSecurityOverview(filters?: {
     active: s.active && !s.revokedAt && Date.parse(s.expiresAt) > now,
   }));
 
+  const rzpRuntime = getRazorpayRuntimeConfig();
   const configStatus: SecurityConfigurationStatus = {
-    razorpaySecretConfigured: Boolean(
-      process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET
-    ),
-    razorpayWebhookConfigured: Boolean(process.env.RAZORPAY_WEBHOOK_SECRET),
+    razorpaySecretConfigured: rzpRuntime.razorpayConfigured && !rzpRuntime.blockedTestInProd,
+    razorpayWebhookConfigured: rzpRuntime.razorpayWebhookConfigured,
     adminPasswordEnvOverrides: Boolean(
       process.env.ADMIN_LOCK_KEY_1?.trim() || process.env.ADMIN_LOCK_KEY_2?.trim()
     ),

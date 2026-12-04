@@ -1,13 +1,15 @@
 import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Cake, Minus, Plus, Search, X } from 'lucide-react';
+import { ArrowRight, Cake, Clock, Minus, Plus, Search, X } from 'lucide-react';
 import { FoodImage } from '../BrandLogo';
+import { ChocolateTruffleCakeCard } from '../ChocolateTruffleCakeCard';
 import { FssaiLicenceSection } from '../FssaiLicenceSection';
 import { StockNoticeBanner } from '../StockNoticeBanner';
 import { useApp } from '../../context/AppContext';
 import { getDishAuthenticDefaultImage } from '../../data/catalog';
 import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../../lib/inventory';
 import { formatRupees } from '../../lib/pricing';
+import type { MenuDisplayEntry } from '../../pages/MenuPage';
 
 interface MobileMenuViewProps {
   categories: string[];
@@ -15,7 +17,7 @@ interface MobileMenuViewProps {
   onSelectCategory: (cat: string) => void;
   searchTerm: string;
   onSearchTermChange: (val: string) => void;
-  groupedByCategory: Record<string, ReturnType<typeof useApp>['foodMenu']>;
+  groupedByCategory: Record<string, MenuDisplayEntry[]>;
 }
 
 export function MobileMenuView({
@@ -82,8 +84,8 @@ export function MobileMenuView({
 
       <div className="px-3.5 pt-4 space-y-5">
         {!settings.isAcceptingOrders && (
-          <div className="p-3.5 bg-zinc-900 text-white rounded-xl border border-zinc-800 text-xs">
-            ZAIKORA KITCHENS is currently paused for new online orders. Please check back shortly.
+          <div className="p-3.5 bg-red-50 text-red-950 rounded-xl border border-red-300 text-xs font-medium">
+            ZAIKORA KITCHENS is currently CLOSED. Browse the menu normally — ordering is disabled until we reopen.
           </div>
         )}
 
@@ -105,17 +107,30 @@ export function MobileMenuView({
           </div>
         ) : (
           <div className="space-y-6">
-            {groupEntries.map(([categoryName, items], groupIdx) => (
+            {groupEntries.map(([categoryName, entries], groupIdx) => (
               <section key={categoryName} className="space-y-3 scroll-mt-44">
                 <div className="flex items-baseline justify-between border-b border-zinc-200 pb-2">
                   <h2 className="text-base font-bold text-zinc-900">{categoryName}</h2>
                   <span className="text-xs font-mono tabular-nums text-zinc-500">
-                    {items.length} {items.length === 1 ? 'item' : 'items'}
+                    {entries.length} {entries.length === 1 ? 'item' : 'items'}
                   </span>
                 </div>
 
                 <div className="space-y-2.5">
-                  {items.map((item, itemIdx) => {
+                  {entries.map((entry, itemIdx) => {
+                    const isPriority = groupIdx === 0 && itemIdx < 3;
+                    if (entry.kind === 'cake') {
+                      return (
+                        <ChocolateTruffleCakeCard
+                          key={`cake:${entry.item.id}`}
+                          cake={entry.item}
+                          variant="mobile"
+                          priority={isPriority ? 'high' : 'normal'}
+                        />
+                      );
+                    }
+
+                    const item = entry.item;
                     const qty = getCartQty(item.id);
                     const stockMeta = getInventoryStatusMeta(item);
                     const remainingAddable = getRemainingAddableQuantity(
@@ -130,7 +145,6 @@ export function MobileMenuView({
                     const resolvedDerivative =
                       item.imageDerivativeUrl ||
                       (!item.imageUrl ? catFallback.derivativeSrc : undefined);
-                    const isPriority = groupIdx === 0 && itemIdx < 3;
                     return (
                       <div
                         key={item.id}
@@ -172,6 +186,12 @@ export function MobileMenuView({
                             <h3 className="text-sm font-bold text-zinc-900 mt-0.5 leading-snug">
                               {item.name}
                             </h3>
+                            {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
+                              <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
+                                <Clock className="w-3 h-3 text-[#D97706]" />
+                                <span>Prep time: {item.prepTimeMinutes} minutes</span>
+                              </p>
+                            )}
                             {item.description && (
                               <p className="text-xs text-zinc-600 mt-0.5 line-clamp-2">
                                 {item.description}
@@ -187,10 +207,12 @@ export function MobileMenuView({
                             {!canOrder ? (
                               <span
                                 className={`text-[11px] font-bold ${
-                                  stockMeta.code === 'SOLD_OUT' ? 'text-red-600' : 'text-zinc-400'
+                                  !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
+                                    ? 'text-red-600'
+                                    : 'text-zinc-400'
                                 }`}
                               >
-                                {!settings.isAcceptingOrders ? 'Paused' : stockMeta.customerBadge}
+                                {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
                               </span>
                             ) : qty === 0 ? (
                               <button
@@ -202,6 +224,9 @@ export function MobileMenuView({
                                     productType: 'food',
                                     name: item.name,
                                     quantityLabel: item.quantityLabel,
+                                    ...(typeof item.prepTimeMinutes === 'number'
+                                      ? { prepTimeMinutes: item.prepTimeMinutes }
+                                      : {}),
                                     originalPrice: item.originalPrice,
                                     eligibleForAutoDiscount: true,
                                     imageUrl: resolvedSrc,
@@ -257,7 +282,7 @@ export function MobileMenuView({
               <div>
                 <p className="text-xs font-bold text-white">Looking for Cakes?</p>
                 <p className="text-[11px] text-zinc-400 mt-0.5">
-                  Visit our separate Cakes page for Bento Cakes, Cake Sicles &amp; Party Cakes.
+                  Visit our separate Cakes page for Bento Cakes, Cake Sicles, Chocolate Truffle Cake &amp; Party Cakes.
                 </p>
               </div>
             </div>

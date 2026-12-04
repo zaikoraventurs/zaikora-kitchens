@@ -1,18 +1,31 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Minus, Plus, Search, ShoppingBag } from 'lucide-react';
+import { Clock, Minus, Plus, Search, ShoppingBag } from 'lucide-react';
 import { FoodImage } from '../components/BrandLogo';
+import { ChocolateTruffleCakeCard } from '../components/ChocolateTruffleCakeCard';
 import { FssaiLicenceSection } from '../components/FssaiLicenceSection';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
 import { MobileMenuView } from '../components/mobile/MobileMenuView';
 import { useApp } from '../context/AppContext';
-import { BRAND_NAME, FOOD_CATEGORIES, getDishAuthenticDefaultImage } from '../data/catalog';
+import {
+  BRAND_NAME,
+  FOOD_CATEGORIES,
+  getDishAuthenticDefaultImage,
+  getProductCategories,
+  productBelongsToCategory,
+} from '../data/catalog';
 import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../lib/inventory';
 import { formatRupees } from '../lib/pricing';
+import type { CakeMenuItem, FoodMenuItem } from '../types';
+
+export type MenuDisplayEntry =
+  | { kind: 'food'; item: FoodMenuItem }
+  | { kind: 'cake'; item: CakeMenuItem };
 
 export function MenuPage() {
   const {
     foodMenu,
+    cakeMenu,
     cart,
     totalCartItems,
     addToCart,
@@ -39,34 +52,75 @@ export function MenuPage() {
     }
   };
 
+  const menuEligibleCakes = useMemo(
+    () => cakeMenu.filter((c) => Array.isArray(c.categories) && c.categories.length > 0),
+    [cakeMenu]
+  );
+
   const categories = useMemo(() => {
-    const present = Array.from(new Set(foodMenu.map((i) => i.category)));
+    const presentSet = new Set<string>();
+    for (const item of foodMenu) {
+      for (const cat of getProductCategories(item)) {
+        presentSet.add(cat);
+      }
+    }
+    for (const cake of menuEligibleCakes) {
+      for (const cat of cake.categories || []) {
+        if (cat.trim()) presentSet.add(cat.trim());
+      }
+    }
+    const present = Array.from(presentSet);
     const ordered = FOOD_CATEGORIES.filter((c) => present.includes(c));
     const extras = present.filter((c) => !ordered.includes(c as (typeof FOOD_CATEGORIES)[number]));
     return ['All', ...ordered, ...extras];
-  }, [foodMenu]);
-
-  const filteredItems = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return foodMenu.filter((item) => {
-      const matchesCat = selectedCategory === 'All' || item.category === selectedCategory;
-      const matchesSearch =
-        !q ||
-        item.name.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q) ||
-        item.quantityLabel.toLowerCase().includes(q);
-      return matchesCat && matchesSearch;
-    });
-  }, [foodMenu, selectedCategory, searchTerm]);
+  }, [foodMenu, menuEligibleCakes]);
 
   const groupedByCategory = useMemo(() => {
-    const groups: Record<string, typeof filteredItems> = {};
-    for (const item of filteredItems) {
-      if (!groups[item.category]) groups[item.category] = [];
-      groups[item.category].push(item);
+    const q = searchTerm.trim().toLowerCase();
+    const groups: Record<string, MenuDisplayEntry[]> = {};
+
+    const matchesFoodSearch = (item: FoodMenuItem) =>
+      !q ||
+      item.name.toLowerCase().includes(q) ||
+      getProductCategories(item).some((cat) => cat.toLowerCase().includes(q)) ||
+      item.quantityLabel.toLowerCase().includes(q) ||
+      (item.description || '').toLowerCase().includes(q);
+
+    const matchesCakeSearch = (cake: CakeMenuItem) =>
+      !q ||
+      cake.name.toLowerCase().includes(q) ||
+      (cake.categories || []).some((cat) => cat.toLowerCase().includes(q)) ||
+      (cake.description || '').toLowerCase().includes(q);
+
+    if (selectedCategory === 'All') {
+      for (const item of foodMenu) {
+        if (!matchesFoodSearch(item)) continue;
+        if (!groups[item.category]) groups[item.category] = [];
+        groups[item.category].push({ kind: 'food', item });
+      }
+      for (const cake of menuEligibleCakes) {
+        if (!matchesCakeSearch(cake)) continue;
+        const primaryCat = cake.categories?.[0] || 'Cakes';
+        if (!groups[primaryCat]) groups[primaryCat] = [];
+        groups[primaryCat].push({ kind: 'cake', item: cake });
+      }
+    } else {
+      const bucket: MenuDisplayEntry[] = [];
+      for (const item of foodMenu) {
+        if (!productBelongsToCategory(item, selectedCategory) || !matchesFoodSearch(item)) continue;
+        bucket.push({ kind: 'food', item });
+      }
+      for (const cake of menuEligibleCakes) {
+        if (!productBelongsToCategory(cake, selectedCategory) || !matchesCakeSearch(cake)) continue;
+        bucket.push({ kind: 'cake', item: cake });
+      }
+      if (bucket.length > 0) {
+        groups[selectedCategory] = bucket;
+      }
     }
+
     return groups;
-  }, [filteredItems]);
+  }, [foodMenu, menuEligibleCakes, selectedCategory, searchTerm]);
 
   const getCartQty = (productId: string) =>
     cart.find((c) => c.cartKey === `food:${productId}`)?.quantity ?? 0;
@@ -92,7 +146,7 @@ export function MenuPage() {
             Freshly Prepared Kitchen Menu
           </h1>
           <p className="text-sm text-zinc-600 mt-2 max-w-2xl">
-            Freshly cooked to order from our kitchen menu. Looking for Bento Cakes, Cake Sicles, or Party Cakes?{' '}
+            Freshly cooked to order from our kitchen menu. Looking for Bento Cakes, Cake Sicles, Chocolate Truffle Cake, or Party Cakes?{' '}
             <Link to="/cakes" className="font-semibold text-[#D97706] hover:underline">
               Visit our dedicated Cakes page.
             </Link>
@@ -141,8 +195,8 @@ export function MenuPage() {
       </div>
 
       {!settings.isAcceptingOrders && (
-        <div className="p-4 bg-zinc-900 text-white rounded-xl border border-zinc-800 text-sm">
-          ZAIKORA KITCHENS is currently paused for new online orders. Please check back shortly.
+        <div className="p-4 bg-red-50 text-red-950 rounded-xl border border-red-300 text-sm font-medium">
+          ZAIKORA KITCHENS is currently CLOSED. You can browse all dishes and prices, while ordering is disabled until we reopen.
         </div>
       )}
 
@@ -165,17 +219,30 @@ export function MenuPage() {
         </div>
       ) : (
         <div className="space-y-12">
-          {Object.entries(groupedByCategory).map(([categoryName, items], groupIdx) => (
+          {Object.entries(groupedByCategory).map(([categoryName, entries], groupIdx) => (
             <section key={categoryName} className="space-y-5">
               <div className="flex items-baseline justify-between border-b border-zinc-200 pb-2.5">
                 <h2 className="text-xl sm:text-2xl font-bold text-zinc-900">{categoryName}</h2>
                 <span className="text-xs font-mono tabular-nums text-zinc-500">
-                  {items.length} {items.length === 1 ? 'item' : 'items'}
+                  {entries.length} {entries.length === 1 ? 'item' : 'items'}
                 </span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {items.map((item, itemIdx) => {
+                {entries.map((entry, itemIdx) => {
+                  const isPriority = groupIdx === 0 && itemIdx < 3;
+                  if (entry.kind === 'cake') {
+                    return (
+                      <ChocolateTruffleCakeCard
+                        key={`cake:${entry.item.id}`}
+                        cake={entry.item}
+                        variant="desktop"
+                        priority={isPriority ? 'high' : 'normal'}
+                      />
+                    );
+                  }
+
+                  const item = entry.item;
                   const qty = getCartQty(item.id);
                   const stockMeta = getInventoryStatusMeta(item);
                   const remainingAddable = getRemainingAddableQuantity(
@@ -190,7 +257,6 @@ export function MenuPage() {
                   const resolvedDerivative =
                     item.imageDerivativeUrl ||
                     (!item.imageUrl ? catFallback.derivativeSrc : undefined);
-                  const isPriority = groupIdx === 0 && itemIdx < 3;
                   return (
                     <div
                       key={item.id}
@@ -242,8 +308,14 @@ export function MenuPage() {
                             </span>
                           </div>
                           <h3 className="text-lg font-semibold text-zinc-900">{item.name}</h3>
+                          {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
+                            <p className="inline-flex items-center gap-1 mt-1 text-xs font-semibold text-amber-800">
+                              <Clock className="w-3.5 h-3.5 text-[#D97706]" />
+                              <span>Prep time: {item.prepTimeMinutes} minutes</span>
+                            </p>
+                          )}
                           {item.description && (
-                            <p className="text-sm text-zinc-600 mt-1.5 line-clamp-2">
+                            <p className="text-sm text-zinc-600 mt-1.5 line-clamp-3">
                               {item.description}
                             </p>
                           )}
@@ -261,10 +333,12 @@ export function MenuPage() {
                         {!canOrder ? (
                           <span
                             className={`text-xs font-bold whitespace-nowrap ${
-                              stockMeta.code === 'SOLD_OUT' ? 'text-red-600' : 'text-zinc-500'
+                              !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
+                                ? 'text-red-600'
+                                : 'text-zinc-500'
                             }`}
                           >
-                            {!settings.isAcceptingOrders ? 'Paused' : stockMeta.customerBadge}
+                            {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
                           </span>
                         ) : qty === 0 ? (
                           <button
@@ -276,6 +350,9 @@ export function MenuPage() {
                                 productType: 'food',
                                 name: item.name,
                                 quantityLabel: item.quantityLabel,
+                                ...(typeof item.prepTimeMinutes === 'number'
+                                  ? { prepTimeMinutes: item.prepTimeMinutes }
+                                  : {}),
                                 originalPrice: item.originalPrice,
                                 eligibleForAutoDiscount: true,
                                 imageUrl: resolvedSrc,

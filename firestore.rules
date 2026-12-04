@@ -32,10 +32,33 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isAdmin() {
+    function isActiveAdminEntry() {
       return isSignedIn()
         && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
         && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true;
+    }
+
+    function adminRole() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role;
+    }
+
+    function isSuperAdmin() {
+      return isActiveAdminEntry() && adminRole() == 'super_admin';
+    }
+
+    function isAdmin() {
+      return isActiveAdminEntry()
+        && adminRole() in ['super_admin', 'admin', 'manager'];
+    }
+
+    function isAccountingUser() {
+      return isActiveAdminEntry()
+        && adminRole() in ['super_admin', 'admin', 'manager', 'accounting_staff'];
+    }
+
+    function isCaOrAccounting() {
+      return isActiveAdminEntry()
+        && adminRole() in ['super_admin', 'admin', 'manager', 'accounting_staff', 'ca_reviewer'];
     }
 
     // --- Validation Blueprints ---
@@ -86,7 +109,8 @@ service cloud.firestore {
     function isValidFoodMenuItem(data) {
       return data.keys().hasAll(['id', 'name', 'category', 'quantityLabel', 'originalPrice', 'available', 'sortOrder', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'name', 'category', 'quantityLabel', 'originalPrice', 'description',
+          'id', 'name', 'category', 'categories', 'quantityLabel', 'originalPrice',
+          'prepTimeMinutes', 'isPreOrderOnly', 'minAdvanceDays', 'description',
           'imageUrl', 'imageDerivativeUrl', 'mediaId', 'available', 'sortOrder',
           'stockMode', 'stockQuantity', 'stockUnit', 'lowStockThreshold', 'soldOut',
           'lastStockUpdatedAt', 'lastStockUpdatedBy', 'lastStockOrderId',
@@ -95,8 +119,12 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && (!('categories' in data) || (data.categories is list && data.categories.size() <= 6 && (data.categories.size() == 0 || data.categories[0] is string)))
         && data.quantityLabel is string && data.quantityLabel.size() >= 1 && data.quantityLabel.size() <= 60
         && data.originalPrice is int && data.originalPrice > 0 && data.originalPrice <= 50000
+        && (!('prepTimeMinutes' in data) || (data.prepTimeMinutes is int && data.prepTimeMinutes >= 1 && data.prepTimeMinutes <= 1440))
+        && (!('isPreOrderOnly' in data) || data.isPreOrderOnly is bool)
+        && (!('minAdvanceDays' in data) || (data.minAdvanceDays is int && data.minAdvanceDays >= 0 && data.minAdvanceDays <= 60))
         && (!('description' in data) || (data.description is string && data.description.size() <= 300))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000))
         && (!('imageDerivativeUrl' in data) || (data.imageDerivativeUrl is string && data.imageDerivativeUrl.size() <= 1000))
@@ -114,10 +142,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function checkFirstWeightOption(opts) {
+      let w = opts[0];
+      return w is map
+        && w.keys().hasAll(['label', 'grams', 'multiplier'])
+        && w.keys().hasOnly(['label', 'grams', 'multiplier'])
+        && w.label is string && w.label.size() >= 1 && w.label.size() <= 40
+        && w.grams is int && w.grams >= 50 && w.grams <= 20000
+        && (w.multiplier is int || w.multiplier is float) && w.multiplier > 0 && w.multiplier <= 20;
+    }
+
     function isValidCakeMenuItem(data) {
       return data.keys().hasAll(['id', 'name', 'cakeType', 'quantityLabel', 'originalPrice', 'orderableOnline', 'eligibleForAutoDiscount', 'available', 'sortOrder', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'name', 'cakeType', 'quantityLabel', 'originalPrice', 'priceUnit',
+          'id', 'name', 'cakeType', 'categories', 'quantityLabel', 'originalPrice', 'priceUnit',
+          'weightOptions', 'prepTimeMinutes', 'isPreOrderOnly', 'minAdvanceDays',
           'flavours', 'notice', 'orderableOnline', 'eligibleForAutoDiscount',
           'description', 'imageUrl', 'imageDerivativeUrl', 'mediaId', 'available', 'sortOrder',
           'stockMode', 'stockQuantity', 'stockUnit', 'lowStockThreshold', 'soldOut',
@@ -126,10 +165,15 @@ service cloud.firestore {
         ])
         && isValidId(data.id)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
-        && data.cakeType in ['bento', 'sicle', 'party']
+        && data.cakeType in ['bento', 'sicle', 'party', 'truffle']
+        && (!('categories' in data) || (data.categories is list && data.categories.size() <= 6 && (data.categories.size() == 0 || data.categories[0] is string)))
         && data.quantityLabel is string && data.quantityLabel.size() >= 1 && data.quantityLabel.size() <= 60
         && data.originalPrice is int && data.originalPrice > 0 && data.originalPrice <= 100000
         && (!('priceUnit' in data) || (data.priceUnit is string && data.priceUnit.size() <= 40))
+        && (!('weightOptions' in data) || (data.weightOptions is list && data.weightOptions.size() <= 8 && (data.weightOptions.size() == 0 || checkFirstWeightOption(data.weightOptions))))
+        && (!('prepTimeMinutes' in data) || (data.prepTimeMinutes is int && data.prepTimeMinutes >= 1 && data.prepTimeMinutes <= 1440))
+        && (!('isPreOrderOnly' in data) || data.isPreOrderOnly is bool)
+        && (!('minAdvanceDays' in data) || (data.minAdvanceDays is int && data.minAdvanceDays >= 0 && data.minAdvanceDays <= 60))
         && (!('flavours' in data) || (data.flavours is list && data.flavours.size() <= 12 && (data.flavours.size() == 0 || data.flavours[0] is string)))
         && (!('notice' in data) || (data.notice is string && data.notice.size() <= 200))
         && data.orderableOnline is bool
@@ -231,6 +275,43 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function checkFirstAppliedCharge(charges) {
+      let c = charges[0];
+      return c is map
+        && c.keys().hasOnly(['id', 'name', 'type', 'appliesOn', 'rate', 'calculatedAmount', 'isFree'])
+        && c.id is string
+        && c.name is string
+        && c.type in ['fixed', 'percentage']
+        && c.appliesOn in ['all', 'delivery_only']
+        && (c.rate is int || c.rate is float)
+        && c.calculatedAmount is int
+        && c.isFree is bool;
+    }
+
+    function isValidAdminOrderUpdate(data) {
+      return (!('estimatedPrepMinutes' in data) || (data.estimatedPrepMinutes is int && data.estimatedPrepMinutes >= 1 && data.estimatedPrepMinutes <= 1440))
+        && (!('prepCalculationMethod' in data) || data.prepCalculationMethod in ['max', 'sum', 'max_plus_buffer'])
+        && (!('readySoonerNotice' in data) || (data.readySoonerNotice is string && data.readySoonerNotice.size() <= 200))
+        && (!('adminAcceptedBy' in data) || (data.adminAcceptedBy is string && data.adminAcceptedBy.size() <= 128))
+        && (!('adminAcceptedAt' in data) || data.adminAcceptedAt is timestamp)
+        && (!('adminRejectedBy' in data) || (data.adminRejectedBy is string && data.adminRejectedBy.size() <= 128))
+        && (!('adminRejectedAt' in data) || data.adminRejectedAt is timestamp)
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300))
+        && (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128))
+        && (!('refundStatus' in data) || data.refundStatus in [
+          'Refund Requested',
+          'Under Investigation',
+          'Refund Approved',
+          'Refund Processing',
+          'Refund Completed',
+          'Refund Rejected'
+        ])
+        && (!('refundAmount' in data) || (data.refundAmount is int && data.refundAmount >= 0 && data.refundAmount <= 500000))
+        && (!('refundInitiatedAt' in data) || data.refundInitiatedAt is timestamp)
+        && (!('refundCompletedAt' in data) || data.refundCompletedAt is timestamp)
+        && (!('inventoryRestoredAt' in data) || data.inventoryRestoredAt is timestamp);
+    }
+
     function isValidOrder(data) {
       return data.keys().hasAll([
           'orderId', 'customerId', 'customerName', 'customerPhone', 'fulfillmentType',
@@ -246,9 +327,10 @@ service cloud.firestore {
           'displayedSubtotal', 'autoDiscountTotal', 'couponCode', 'couponDiscount',
           'deliveryCharge', 'handlingCharge', 'additionalChargesTotal', 'appliedCharges',
           'finalAmount', 'totalItemCount',
-          'itemsPreview', 'paymentStatus', 'paymentId', 'razorpayOrderId',
+          'itemsPreview', 'hasPreOrderItems', 'preOrderDatesSummary',
+          'paymentStatus', 'paymentId', 'razorpayOrderId',
           'razorpayPaymentId', 'paymentVerifiedAt', 'status', 'estimatedPrepMinutes',
-          'readySoonerNotice', 'reviewFlagged', 'reviewFlagReason', 'suspiciousScore',
+          'prepCalculationMethod', 'readySoonerNotice', 'reviewFlagged', 'reviewFlagReason', 'suspiciousScore',
           'adminAccepted', 'adminAcceptedBy', 'adminAcceptedAt',
           'adminRejected', 'adminRejectedBy', 'adminRejectedAt', 'rejectionReason',
           'refundId', 'refundStatus', 'refundAmount', 'refundInitiatedAt', 'refundCompletedAt',
@@ -272,10 +354,12 @@ service cloud.firestore {
         && data.deliveryCharge is int && data.deliveryCharge >= 0 && data.deliveryCharge <= 100000
         && data.handlingCharge is int && data.handlingCharge >= 0 && data.handlingCharge <= 100000
         && (!('additionalChargesTotal' in data) || (data.additionalChargesTotal is int && data.additionalChargesTotal >= 0 && data.additionalChargesTotal <= 200000))
-        && (!('appliedCharges' in data) || (data.appliedCharges is list && data.appliedCharges.size() <= 20 && (data.appliedCharges.size() == 0 || (data.appliedCharges[0] is map && data.appliedCharges[0].keys().hasOnly(['id', 'name', 'type', 'appliesOn', 'rate', 'calculatedAmount', 'isFree']) && data.appliedCharges[0].id is string && data.appliedCharges[0].id.size() >= 1 && data.appliedCharges[0].id.size() <= 64 && data.appliedCharges[0].name is string && data.appliedCharges[0].name.size() >= 1 && data.appliedCharges[0].name.size() <= 80 && data.appliedCharges[0].type in ['fixed', 'percentage'] && data.appliedCharges[0].appliesOn in ['all', 'delivery_only'] && (data.appliedCharges[0].rate is int || data.appliedCharges[0].rate is float) && data.appliedCharges[0].rate >= 0 && data.appliedCharges[0].calculatedAmount is int && data.appliedCharges[0].calculatedAmount >= 0 && data.appliedCharges[0].calculatedAmount <= 100000 && data.appliedCharges[0].isFree is bool))))
+        && (!('appliedCharges' in data) || (data.appliedCharges is list && data.appliedCharges.size() <= 20 && (data.appliedCharges.size() == 0 || checkFirstAppliedCharge(data.appliedCharges))))
         && data.finalAmount is int && data.finalAmount > 0 && data.finalAmount <= 500000
         && data.totalItemCount is int && data.totalItemCount >= 1 && data.totalItemCount <= 200
         && (!('itemsPreview' in data) || (data.itemsPreview is string && data.itemsPreview.size() <= 300))
+        && (!('hasPreOrderItems' in data) || data.hasPreOrderItems is bool)
+        && (!('preOrderDatesSummary' in data) || (data.preOrderDatesSummary is string && data.preOrderDatesSummary.size() <= 160))
         && data.paymentStatus in ['pending', 'verified', 'successful', 'failed', 'refund_processing', 'refunded']
         && (!('paymentId' in data) || (data.paymentId is string && data.paymentId.size() <= 128))
         && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 128))
@@ -305,41 +389,23 @@ service cloud.firestore {
           'Delivered / Collected',
           'Cancelled'
         ]
-        && data.estimatedPrepMinutes is int && data.estimatedPrepMinutes >= 5 && data.estimatedPrepMinutes <= 1440
-        && (!('readySoonerNotice' in data) || (data.readySoonerNotice is string && data.readySoonerNotice.size() <= 200))
+        && data.estimatedPrepMinutes is int && data.estimatedPrepMinutes >= 1 && data.estimatedPrepMinutes <= 1440
+        && (!('prepCalculationMethod' in data) || data.prepCalculationMethod in ['max', 'sum', 'max_plus_buffer'])
         && (!('reviewFlagged' in data) || data.reviewFlagged is bool)
         && (!('reviewFlagReason' in data) || (data.reviewFlagReason is string && data.reviewFlagReason.size() <= 300))
         && (!('suspiciousScore' in data) || (data.suspiciousScore is int && data.suspiciousScore >= 0 && data.suspiciousScore <= 100))
         && (!('adminAccepted' in data) || data.adminAccepted is bool)
-        && (!('adminAcceptedBy' in data) || (data.adminAcceptedBy is string && data.adminAcceptedBy.size() <= 128))
-        && (!('adminAcceptedAt' in data) || data.adminAcceptedAt is timestamp)
         && (!('adminRejected' in data) || data.adminRejected is bool)
-        && (!('adminRejectedBy' in data) || (data.adminRejectedBy is string && data.adminRejectedBy.size() <= 128))
-        && (!('adminRejectedAt' in data) || data.adminRejectedAt is timestamp)
-        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300))
-        && (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128))
-        && (!('refundStatus' in data) || data.refundStatus in [
-          'Refund Requested',
-          'Under Investigation',
-          'Refund Approved',
-          'Refund Processing',
-          'Refund Completed',
-          'Refund Rejected'
-        ])
-        && (!('refundAmount' in data) || (data.refundAmount is int && data.refundAmount >= 0 && data.refundAmount <= 500000))
-        && (!('refundInitiatedAt' in data) || data.refundInitiatedAt is timestamp)
-        && (!('refundCompletedAt' in data) || data.refundCompletedAt is timestamp)
         && (!('inventoryDeducted' in data) || data.inventoryDeducted is bool)
         && (!('inventoryDeductedAt' in data) || data.inventoryDeductedAt is timestamp)
         && (!('inventoryRestored' in data) || data.inventoryRestored is bool)
-        && (!('inventoryRestoredAt' in data) || data.inventoryRestoredAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidOrderItem(data) {
       return data.keys().hasAll(['id', 'orderId', 'customerId', 'productId', 'productType', 'name', 'quantity', 'originalPrice', 'displayedPrice', 'autoDiscountPerUnit', 'lineTotal'])
-        && data.keys().hasOnly(['id', 'orderId', 'customerId', 'productId', 'productType', 'name', 'quantityLabel', 'selectedFlavour', 'quantity', 'originalPrice', 'displayedPrice', 'autoDiscountPerUnit', 'lineTotal'])
+        && data.keys().hasOnly(['id', 'orderId', 'customerId', 'productId', 'productType', 'name', 'quantityLabel', 'selectedFlavour', 'selectedWeightLabel', 'selectedWeightGrams', 'scheduledDeliveryDate', 'prepTimeMinutes', 'quantity', 'originalPrice', 'displayedPrice', 'autoDiscountPerUnit', 'lineTotal'])
         && isValidId(data.id)
         && isValidId(data.orderId)
         && isValidId(data.customerId)
@@ -348,9 +414,13 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && (!('quantityLabel' in data) || (data.quantityLabel is string && data.quantityLabel.size() <= 60))
         && (!('selectedFlavour' in data) || (data.selectedFlavour is string && data.selectedFlavour.size() <= 40))
+        && (!('selectedWeightLabel' in data) || (data.selectedWeightLabel is string && data.selectedWeightLabel.size() <= 60))
+        && (!('selectedWeightGrams' in data) || (data.selectedWeightGrams is int && data.selectedWeightGrams >= 50 && data.selectedWeightGrams <= 20000))
+        && (!('scheduledDeliveryDate' in data) || (data.scheduledDeliveryDate is string && data.scheduledDeliveryDate.size() == 10 && data.scheduledDeliveryDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (!('prepTimeMinutes' in data) || (data.prepTimeMinutes is int && data.prepTimeMinutes >= 1 && data.prepTimeMinutes <= 1440))
         && data.quantity is int && data.quantity >= 1 && data.quantity <= 100
-        && data.originalPrice is int && data.originalPrice > 0 && data.originalPrice <= 50000
-        && data.displayedPrice is int && data.displayedPrice >= data.originalPrice && data.displayedPrice <= 50010
+        && data.originalPrice is int && data.originalPrice > 0 && data.originalPrice <= 100000
+        && data.displayedPrice is int && data.displayedPrice >= data.originalPrice && data.displayedPrice <= 100100
         && data.autoDiscountPerUnit is int && data.autoDiscountPerUnit >= 0 && data.autoDiscountPerUnit <= 100
         && data.lineTotal is int && data.lineTotal > 0 && data.lineTotal <= 500000;
     }
@@ -417,12 +487,13 @@ service cloud.firestore {
 
     function isValidAdminUser(data) {
       return data.keys().hasAll(['uid', 'name', 'role', 'active', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'phone', 'name', 'role', 'active', 'proofDigest', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'phone', 'name', 'role', 'active', 'teamMemberId', 'proofDigest', 'createdAt'])
         && isValidId(data.uid)
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
-        && data.role in ['super_admin', 'manager']
+        && data.role in ['super_admin', 'admin', 'manager', 'accounting_staff', 'ca_reviewer']
         && data.active is bool
+        && (!('teamMemberId' in data) || (data.teamMemberId is string && isValidId(data.teamMemberId)))
         && (!('proofDigest' in data) || (data.proofDigest is string && data.proofDigest.size() == 64 && data.proofDigest.matches('^[a-f0-9]{64}$')))
         && data.createdAt is timestamp;
     }
@@ -437,13 +508,15 @@ service cloud.firestore {
 
     function isValidRestaurantSettings(data) {
       return data.keys().hasAll(['brandName', 'tagline', 'defaultPrepMinutes', 'deliveryCharge', 'handlingCharge', 'autoDiscountPerItem', 'isAcceptingOrders', 'updatedAt'])
-        && data.keys().hasOnly(['brandName', 'tagline', 'whatsappNumber', 'contactPhone', 'contactEmail', 'defaultPrepMinutes', 'deliveryCharge', 'handlingCharge', 'autoDiscountPerItem', 'isAcceptingOrders', 'checkoutChargesConfigured', 'collectionNotice', 'studioPhone', 'studioEmail', 'studioInstagram', 'updatedAt'])
+        && data.keys().hasOnly(['brandName', 'tagline', 'whatsappNumber', 'contactPhone', 'contactEmail', 'defaultPrepMinutes', 'prepCalculationMethod', 'prepBufferMinutes', 'deliveryCharge', 'handlingCharge', 'autoDiscountPerItem', 'isAcceptingOrders', 'checkoutChargesConfigured', 'collectionNotice', 'studioPhone', 'studioEmail', 'studioInstagram', 'deletedFoodIds', 'deletedCakeIds', 'updatedAt'])
         && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 60
         && data.tagline is string && data.tagline.size() >= 1 && data.tagline.size() <= 80
         && (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 20))
         && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 20))
         && (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 120))
-        && data.defaultPrepMinutes is int && data.defaultPrepMinutes >= 5 && data.defaultPrepMinutes <= 1440
+        && data.defaultPrepMinutes is int && data.defaultPrepMinutes >= 1 && data.defaultPrepMinutes <= 1440
+        && (!('prepCalculationMethod' in data) || data.prepCalculationMethod in ['max', 'sum', 'max_plus_buffer'])
+        && (!('prepBufferMinutes' in data) || (data.prepBufferMinutes is int && data.prepBufferMinutes >= 0 && data.prepBufferMinutes <= 240))
         && data.deliveryCharge is int && data.deliveryCharge >= 0 && data.deliveryCharge <= 100000
         && data.handlingCharge is int && data.handlingCharge >= 0 && data.handlingCharge <= 100000
         && data.autoDiscountPerItem is int && data.autoDiscountPerItem >= 0 && data.autoDiscountPerItem <= 100
@@ -453,6 +526,8 @@ service cloud.firestore {
         && (!('studioPhone' in data) || (data.studioPhone is string && data.studioPhone.size() <= 20))
         && (!('studioEmail' in data) || (data.studioEmail is string && data.studioEmail.size() <= 120))
         && (!('studioInstagram' in data) || (data.studioInstagram is string && data.studioInstagram.size() <= 200))
+        && (!('deletedFoodIds' in data) || (data.deletedFoodIds is list && data.deletedFoodIds.size() <= 200 && (data.deletedFoodIds.size() == 0 || data.deletedFoodIds[0] is string)))
+        && (!('deletedCakeIds' in data) || (data.deletedCakeIds is list && data.deletedCakeIds.size() <= 200 && (data.deletedCakeIds.size() == 0 || data.deletedCakeIds[0] is string)))
         && data.updatedAt is timestamp;
     }
 
@@ -758,11 +833,17 @@ service cloud.firestore {
       allow delete: if isValidId(couponId) && isAdmin();
     }
 
+    function isRestaurantOpen() {
+      return !exists(/databases/$(database)/documents/restaurant_settings/config)
+        || get(/databases/$(database)/documents/restaurant_settings/config).data.isAcceptingOrders == true;
+    }
+
     // Orders & Subcollections
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.customerId == request.auth.uid || isAdmin());
       allow create: if isValidId(orderId) && isSignedIn()
+        && isRestaurantOpen()
         && isValidOrder(incoming())
         && incoming().orderId == orderId
         && incoming().customerId == request.auth.uid
@@ -770,18 +851,13 @@ service cloud.firestore {
         && incoming().status == 'PAYMENT PENDING'
         && (!('adminAccepted' in incoming()) || incoming().adminAccepted == false)
         && (!('adminRejected' in incoming()) || incoming().adminRejected == false)
-        && !('adminAcceptedAt' in incoming())
-        && !('adminAcceptedBy' in incoming())
-        && !('adminRejectedAt' in incoming())
-        && !('adminRejectedBy' in incoming())
-        && !('refundId' in incoming())
-        && !('refundStatus' in incoming())
-        && !('refundAmount' in incoming())
-        && !('paymentVerifiedAt' in incoming())
         && (!('inventoryDeducted' in incoming()) || incoming().inventoryDeducted == false)
-        && !('inventoryDeductedAt' in incoming())
-        && !('inventoryRestored' in incoming())
-        && !('inventoryRestoredAt' in incoming())
+        && !incoming().keys().hasAny([
+          'adminAcceptedAt', 'adminAcceptedBy', 'adminRejectedAt', 'adminRejectedBy',
+          'refundId', 'refundStatus', 'refundAmount', 'refundInitiatedAt', 'refundCompletedAt',
+          'readySoonerNotice', 'rejectionReason', 'paymentVerifiedAt',
+          'inventoryDeductedAt', 'inventoryRestored', 'inventoryRestoredAt'
+        ])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(orderId) && isSignedIn()
@@ -791,12 +867,21 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          (isAdmin() && isValidAdminOrderUpdate(incoming())) ||
           (
             existing().customerId == request.auth.uid
-            && existing().paymentStatus == 'pending'
-            && existing().status in ['PAYMENT PENDING', 'Order Placed Successfully']
+            && existing().paymentStatus in ['pending', 'failed']
+            && existing().status in ['PAYMENT PENDING', 'PAYMENT FAILED', 'Order Placed Successfully']
+            && (!('adminAccepted' in existing()) || existing().adminAccepted == false)
+            && (!('adminRejected' in existing()) || existing().adminRejected == false)
             && (
+              (
+                incoming().paymentStatus == 'pending'
+                && incoming().status == 'PAYMENT PENDING'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'razorpayOrderId', 'paymentStatus', 'status', 'updatedAt'
+                ])
+              ) ||
               (
                 incoming().paymentStatus == 'successful'
                 && incoming().status == 'PENDING ADMIN APPROVAL'
@@ -808,6 +893,7 @@ service cloud.firestore {
                   'paymentStatus', 'status', 'paymentId', 'razorpayOrderId',
                   'razorpayPaymentId', 'paymentVerifiedAt',
                   'inventoryDeducted', 'inventoryDeductedAt', 'inventoryRestored',
+                  'reviewFlagged', 'reviewFlagReason',
                   'updatedAt'
                 ])
               ) ||
@@ -833,7 +919,9 @@ service cloud.firestore {
           && incoming().id == itemId
           && incoming().orderId == orderId
           && incoming().customerId == request.auth.uid
-          && existsAfter(/databases/$(database)/documents/orders/$(orderId));
+          && existsAfter(/databases/$(database)/documents/orders/$(orderId))
+          && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
+          && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.paymentStatus == 'pending';
         allow update, delete: if false;
       }
 
@@ -853,6 +941,7 @@ service cloud.firestore {
               incoming().customerId == request.auth.uid
               && incoming().status in ['PAYMENT PENDING', 'PAYMENT FAILED', 'PAYMENT VERIFIED', 'PENDING ADMIN APPROVAL']
               && existsAfter(/databases/$(database)/documents/orders/$(orderId))
+              && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
             )
           );
         allow update, delete: if false;
@@ -872,8 +961,8 @@ service cloud.firestore {
         && (!('verifiedByServer' in incoming()) || incoming().verifiedByServer == false)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/orders/$(incoming().orderId))
-        && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid;
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid;
       allow update: if isValidId(paymentId) && isSignedIn()
         && isValidPayment(incoming())
         && incoming().paymentId == existing().paymentId
@@ -887,8 +976,8 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().customerId == request.auth.uid
-            && existing().status == 'pending'
-            && incoming().status in ['successful', 'failed']
+            && existing().status in ['pending', 'failed']
+            && incoming().status in ['pending', 'successful', 'failed']
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'razorpayOrderId', 'razorpayPaymentId', 'signatureVerified',
               'verifiedByServer', 'failureReason', 'updatedAt'
@@ -911,8 +1000,8 @@ service cloud.firestore {
     }
 
     function hasValidAdminLockProof(uid, data) {
-      let cred1Digest = '529f4e8f1d1429015e9a5465655a9cb08833f2453708e04de5fe193732cc34ab';
-      let cred2Digest = 'f640c0a8ccdbdd1ff955a3548143b6e1904e11a34b6b3ba9e0e502a964d0c791';
+      let cred1Digest = '6f2406f514d4b5345a7bfd73a571e03d3a5463a34278639f903ebe61b08b1a91';
+      let cred2Digest = '22f9065911a88fed66e0488cc4cd9750ea9607cb3c8d7f594409dc2ec49b81a5';
       return 'proofDigest' in data
         && (
           data.proofDigest == hashing.sha256(uid + ':' + cred1Digest).toHexString().lower()
@@ -924,7 +1013,33 @@ service cloud.firestore {
         );
     }
 
-    // Admin Users Registry
+    function hasValidAccountingTeamProof(uid, data) {
+      return 'teamMemberId' in data
+        && isValidId(data.teamMemberId)
+        && 'proofDigest' in data
+        && exists(/databases/$(database)/documents/accounting_team/$(data.teamMemberId))
+        && get(/databases/$(database)/documents/accounting_team/$(data.teamMemberId)).data.active == true
+        && get(/databases/$(database)/documents/accounting_team/$(data.teamMemberId)).data.role == data.role
+        && data.role in ['admin', 'manager', 'accounting_staff', 'ca_reviewer']
+        && data.proofDigest == hashing.sha256(
+          uid + ':' + get(/databases/$(database)/documents/accounting_team/$(data.teamMemberId)).data.proofKeyHash
+        ).toHexString().lower();
+    }
+
+    function isValidCustomerAutoSalesSync(salesId, data) {
+      return isSignedIn()
+        && data.keys().hasAll(['salesId', 'recordType', 'orderId', 'grossAmount', 'syncedAt'])
+        && data.salesId == salesId
+        && data.recordType == 'sale'
+        && data.orderId == salesId
+        && exists(/databases/$(database)/documents/orders/$(salesId))
+        && get(/databases/$(database)/documents/orders/$(salesId)).data.customerId == request.auth.uid
+        && get(/databases/$(database)/documents/orders/$(salesId)).data.paymentStatus == 'successful'
+        && (data.grossAmount is int || data.grossAmount is float)
+        && data.grossAmount == get(/databases/$(database)/documents/orders/$(salesId)).data.finalAmount;
+    }
+
+    // Admin & Accounting Role Registry
     match /admins/{uid} {
       allow get: if isValidId(uid) && isSignedIn() && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
@@ -932,27 +1047,37 @@ service cloud.firestore {
         && incoming().uid == uid
         && incoming().createdAt == request.time
         && (
-          isAdmin() ||
+          isSuperAdmin() ||
           (
             isOwner(uid)
             && incoming().role == 'super_admin'
             && incoming().active == true
             && hasValidAdminLockProof(uid, incoming())
+          ) ||
+          (
+            isOwner(uid)
+            && incoming().active == true
+            && hasValidAccountingTeamProof(uid, incoming())
           )
         );
       allow update: if isValidId(uid) && isSignedIn() && isValidAdminUser(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && (
-          isAdmin() ||
+          isSuperAdmin() ||
           (
             isOwner(uid)
             && incoming().role == 'super_admin'
             && incoming().active == true
             && hasValidAdminLockProof(uid, incoming())
+          ) ||
+          (
+            isOwner(uid)
+            && incoming().active == true
+            && hasValidAccountingTeamProof(uid, incoming())
           )
         );
-      allow delete: if isValidId(uid) && isAdmin() && request.auth.uid != uid;
+      allow delete: if isValidId(uid) && isSuperAdmin() && request.auth.uid != uid;
     }
 
     // Security Audit Logs (Admin-only immutable trail, never readable or writable by customers)
@@ -964,6 +1089,161 @@ service cloud.firestore {
         && incoming().id == logId
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // ZAIKORA KITCHENS — BUSINESS ACCOUNTS, GST, INVENTORY & CA PORTAL RULES
+    // =========================================================================
+
+    match /accounting_team/{memberId} {
+      allow get: if isValidId(memberId) && isSignedIn();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(memberId) && isSuperAdmin()
+        && incoming().id == memberId
+        && incoming().role in ['admin', 'manager', 'accounting_staff', 'ca_reviewer'];
+      allow update: if isValidId(memberId) && isSuperAdmin()
+        && incoming().id == existing().id
+        && incoming().role in ['admin', 'manager', 'accounting_staff', 'ca_reviewer'];
+      allow delete: if isValidId(memberId) && isSuperAdmin();
+    }
+
+    match /accounting_settings/{docId} {
+      allow get: if isValidId(docId) && (isCaOrAccounting() || (docId == 'config' && isSignedIn()));
+      allow list: if isCaOrAccounting();
+      allow create, update: if isValidId(docId) && isAccountingUser()
+        && incoming().id == docId;
+      allow delete: if false;
+    }
+
+    match /suppliers/{supplierId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(supplierId) && isAccountingUser() && incoming().id == supplierId;
+      allow update: if isValidId(supplierId) && isAccountingUser() && incoming().id == existing().id;
+      allow delete: if isValidId(supplierId) && isSuperAdmin();
+    }
+
+    match /purchase_bills/{billId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(billId) && isAccountingUser() && incoming().billId == billId;
+      allow update: if isValidId(billId) && isAccountingUser() && incoming().billId == existing().billId;
+      allow delete: if false;
+    }
+
+    match /purchase_register/{registerId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(registerId) && isAccountingUser() && incoming().registerId == registerId;
+      allow update: if isValidId(registerId) && isAccountingUser()
+        && incoming().registerId == existing().registerId
+        && incoming().billId == existing().billId
+        && incoming().documentId == existing().documentId;
+      allow delete: if false;
+    }
+
+    match /sales_register/{salesId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(salesId)
+        && incoming().salesId == salesId
+        && (isAccountingUser() || isValidCustomerAutoSalesSync(salesId, incoming()));
+      allow update: if isValidId(salesId) && isAccountingUser()
+        && incoming().salesId == existing().salesId
+        && incoming().orderId == existing().orderId;
+      allow delete: if false;
+    }
+
+    match /accounting_expenses/{expenseId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(expenseId) && isAccountingUser() && incoming().expenseId == expenseId;
+      allow update: if isValidId(expenseId) && isAccountingUser() && incoming().expenseId == existing().expenseId;
+      allow delete: if false;
+    }
+
+    match /accounting_inventory/{itemId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(itemId) && isAccountingUser() && incoming().itemId == itemId;
+      allow update: if isValidId(itemId) && isAccountingUser() && incoming().itemId == existing().itemId;
+      allow delete: if isValidId(itemId) && isSuperAdmin();
+    }
+
+    match /accounting_inventory_ledger/{ledgerId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(ledgerId) && isAccountingUser()
+        && incoming().ledgerId == ledgerId
+        && incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /product_recipes/{recipeId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(recipeId) && isAccountingUser() && incoming().recipeId == recipeId;
+      allow update: if isValidId(recipeId) && isAccountingUser() && incoming().recipeId == existing().recipeId;
+      allow delete: if isValidId(recipeId) && isAccountingUser();
+    }
+
+    match /gst_adjustments/{adjustmentId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(adjustmentId) && isAccountingUser() && incoming().adjustmentId == adjustmentId;
+      allow update: if isValidId(adjustmentId) && isAccountingUser() && incoming().adjustmentId == existing().adjustmentId;
+      allow delete: if false;
+    }
+
+    match /ca_reports/{reportId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(reportId) && isAccountingUser() && incoming().reportId == reportId;
+      allow update: if isValidId(reportId)
+        && incoming().reportId == existing().reportId
+        && incoming().reportRefId == existing().reportRefId
+        && (!('originalPdfDocId' in existing()) || incoming().originalPdfDocId == existing().originalPdfDocId)
+        && (
+          isAccountingUser() ||
+          (
+            isCaOrAccounting()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'reviewedPdfDocId', 'reviewedPdfFileName', 'reviewedUploadedAt', 'reviewedUploadedBy',
+              'status', 'caName', 'caMembershipNo', 'udin', 'caComments', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /ca_clarifications/{clarificationId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(clarificationId) && isCaOrAccounting()
+        && incoming().clarificationId == clarificationId
+        && incoming().raisedBy == request.auth.uid;
+      allow update: if isValidId(clarificationId) && isCaOrAccounting()
+        && incoming().clarificationId == existing().clarificationId
+        && incoming().raisedBy == existing().raisedBy;
+      allow delete: if false;
+    }
+
+    match /accounting_documents/{docId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(docId) && isCaOrAccounting()
+        && incoming().docId == docId
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().chunkCount is int && incoming().chunkCount >= 1 && incoming().chunkCount <= 40;
+      allow update: if isValidId(docId) && isAccountingUser()
+        && incoming().docId == existing().docId
+        && incoming().sha256 == existing().sha256;
+      allow delete: if false;
+
+      match /chunks/{chunkId} {
+        allow get, list: if isCaOrAccounting();
+        allow create: if isValidId(docId) && isValidId(chunkId) && isCaOrAccounting()
+          && incoming().docId == docId
+          && incoming().index is int && incoming().index >= 0
+          && incoming().data is string && incoming().data.size() <= 780000;
+        allow update, delete: if false;
+      }
+    }
+
+    match /accounting_audit_logs/{logId} {
+      allow get, list: if isCaOrAccounting();
+      allow create: if isValidId(logId) && isCaOrAccounting()
+        && incoming().logId == logId
+        && incoming().actorUid == request.auth.uid;
       allow update, delete: if false;
     }
   }

@@ -318,3 +318,130 @@ export function formatDateTime(value: unknown): string {
     minute: '2-digit',
   });
 }
+
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+export function getISTDateString(offsetDays = 0, nowMs: number = Date.now()): string {
+  const shifted = nowMs + IST_OFFSET_MS + Math.trunc(offsetDays) * 86400000;
+  const d = new Date(shifted);
+  const year = d.getUTCFullYear();
+  const month = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function formatDeliveryDateDisplay(dateStr?: string): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
+    return dateStr || '';
+  }
+  const [y, m, d] = dateStr.trim().split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    return dateStr;
+  }
+  return dt.toLocaleDateString('en-IN', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export type PreOrderDateValidationResult =
+  | { valid: true; normalizedDate: string; minDate: string }
+  | { valid: false; reason: string; minDate: string };
+
+export function validatePreOrderDeliveryDate(
+  dateStr: string | undefined | null,
+  minAdvanceDays = 1,
+  nowMs: number = Date.now()
+): PreOrderDateValidationResult {
+  const requiredDays = Math.max(1, Math.trunc(Number(minAdvanceDays) || 1));
+  const todayIST = getISTDateString(0, nowMs);
+  const minDate = getISTDateString(requiredDays, nowMs);
+  const maxDate = getISTDateString(180, nowMs);
+  const raw = typeof dateStr === 'string' ? dateStr.trim() : '';
+
+  if (!raw) {
+    return {
+      valid: false,
+      minDate,
+      reason: `Please select a delivery date at least ${requiredDays} day${requiredDays === 1 ? '' : 's'} in advance.`,
+    };
+  }
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    return {
+      valid: false,
+      minDate,
+      reason: 'Please enter a valid delivery date (YYYY-MM-DD).',
+    };
+  }
+
+  const [y, m, d] = raw.split('-').map(Number);
+  const parsed = new Date(Date.UTC(y, m - 1, d));
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.getUTCFullYear() !== y ||
+    parsed.getUTCMonth() !== m - 1 ||
+    parsed.getUTCDate() !== d
+  ) {
+    return {
+      valid: false,
+      minDate,
+      reason: 'Selected delivery date is not a valid calendar date.',
+    };
+  }
+
+  if (raw < todayIST) {
+    return {
+      valid: false,
+      minDate,
+      reason: 'Past delivery dates cannot be selected. Please choose tomorrow or a later date.',
+    };
+  }
+
+  if (raw === todayIST) {
+    return {
+      valid: false,
+      minDate,
+      reason: `Same-day delivery is not available for pre-order items. Earliest delivery date is ${formatDeliveryDateDisplay(minDate)}.`,
+    };
+  }
+
+  if (raw < minDate) {
+    return {
+      valid: false,
+      minDate,
+      reason: `Minimum ${requiredDays} day${requiredDays === 1 ? '' : 's'} advance notice required. Earliest delivery date is ${formatDeliveryDateDisplay(minDate)}.`,
+    };
+  }
+
+  if (raw > maxDate) {
+    return {
+      valid: false,
+      minDate,
+      reason: 'Please choose a delivery date within the next 180 days.',
+    };
+  }
+
+  return {
+    valid: true,
+    normalizedDate: raw,
+    minDate,
+  };
+}
+
+export function computeCakeWeightPrice(basePerKgPrice: number, multiplier: number): number {
+  const base = Number(basePerKgPrice);
+  const mult = Number(multiplier);
+  if (!Number.isFinite(base) || base <= 0 || !Number.isFinite(mult) || mult <= 0) {
+    return Math.max(0, Math.round(base || 0));
+  }
+  return Math.max(1, Math.round(base * mult));
+}

@@ -4,6 +4,8 @@ import { useApp } from '../context/AppContext';
 
 const PIXEL_CRAFT_LOGO_URL = '/assets/aistudio/nh_76ca642b.png';
 const DEFAULT_INSTAGRAM_URL = 'https://www.instagram.com/pixel_craft1studio/';
+const DEFAULT_STUDIO_PHONE = '+91 7483000209';
+const DEFAULT_STUDIO_EMAIL = 'pixelcraftstudio039@gmail.com';
 
 const SERVICES = [
   'Website Designing and Development',
@@ -22,8 +24,8 @@ const SERVICES = [
 export function PixelCraftStudioPage() {
   const { settings } = useApp();
 
-  const studioPhone = settings.studioPhone?.trim() || '';
-  const studioEmail = settings.studioEmail?.trim() || '';
+  const studioPhone = settings.studioPhone?.trim() || DEFAULT_STUDIO_PHONE;
+  const studioEmail = settings.studioEmail?.trim() || DEFAULT_STUDIO_EMAIL;
   const studioInstagram = settings.studioInstagram?.trim() || DEFAULT_INSTAGRAM_URL;
   const telHref = studioPhone ? `tel:${studioPhone.replace(/[^\d+]/g, '')}` : '';
   const mailHref = studioEmail ? `mailto:${studioEmail}` : '';

@@ -90,6 +90,19 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      {typeof order.estimatedPrepMinutes === 'number' &&
+                        order.estimatedPrepMinutes > 0 &&
+                        order.status !== 'PAYMENT PENDING' &&
+                        order.status !== 'PAYMENT FAILED' && (
+                          <p className="text-[11px] font-medium text-amber-800">
+                            Est. kitchen prep: {order.estimatedPrepMinutes} mins (delivery separate)
+                          </p>
+                        )}
+                      {order.hasPreOrderItems && order.preOrderDatesSummary && (
+                        <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 inline-block">
+                          Pre-order Delivery: {order.preOrderDatesSummary}
+                        </p>
+                      )}
                       {order.rejectionReason && (
                         <p className="text-[11px] text-red-700">Reason: {order.rejectionReason}</p>
                       )}
@@ -104,9 +117,17 @@ export function OrdersPage() {
                         </div>
                         <Link
                           to={`/track/${order.orderId}`}
-                          className="min-h-[36px] px-3 bg-[#0A0A0B] text-white rounded-lg inline-flex items-center gap-1 text-xs font-semibold"
+                          className={`min-h-[36px] px-3 rounded-lg inline-flex items-center gap-1 text-xs font-semibold ${
+                            order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED'
+                              ? 'bg-[#E88D14] text-black'
+                              : 'bg-[#0A0A0B] text-white'
+                          }`}
                         >
-                          <span>Track Live</span>
+                          <span>
+                            {order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED'
+                              ? 'Verify / Retry Payment'
+                              : 'Track Live'}
+                          </span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </Link>
                       </div>
@@ -144,6 +165,11 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      {order.hasPreOrderItems && order.preOrderDatesSummary && (
+                        <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 inline-block">
+                          Pre-order Delivery: {order.preOrderDatesSummary}
+                        </p>
+                      )}
                       {order.rejectionReason && (
                         <p className="text-[11px] text-red-700">
                           Reason: {order.rejectionReason}{' '}
@@ -248,6 +274,19 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      {typeof order.estimatedPrepMinutes === 'number' &&
+                        order.estimatedPrepMinutes > 0 &&
+                        order.status !== 'PAYMENT PENDING' &&
+                        order.status !== 'PAYMENT FAILED' && (
+                          <p className="text-[11px] font-medium text-amber-800">
+                            Est. kitchen prep: {order.estimatedPrepMinutes} mins (delivery separate)
+                          </p>
+                        )}
+                      {order.hasPreOrderItems && order.preOrderDatesSummary && (
+                        <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 inline-block">
+                          Pre-order Delivery: {order.preOrderDatesSummary}
+                        </p>
+                      )}
                       {order.rejectionReason && (
                         <p className="text-[11px] text-red-700">Reason: {order.rejectionReason}</p>
                       )}
@@ -263,9 +302,17 @@ export function OrdersPage() {
                       </div>
                       <Link
                         to={`/track/${order.orderId}`}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 hover:text-[#D97706]"
+                        className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                          order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED'
+                            ? 'text-[#D97706] hover:text-zinc-900'
+                            : 'text-zinc-900 hover:text-[#D97706]'
+                        }`}
                       >
-                        <span>Track Live</span>
+                        <span>
+                          {order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED'
+                            ? 'Verify / Retry Payment'
+                            : 'Track Live'}
+                        </span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </Link>
                     </div>
@@ -302,6 +349,11 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      {order.hasPreOrderItems && order.preOrderDatesSummary && (
+                        <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 inline-block">
+                          Pre-order Delivery: {order.preOrderDatesSummary}
+                        </p>
+                      )}
                       {order.rejectionReason && (
                         <p className="text-[11px] text-red-700">
                           Reason: {order.rejectionReason}{' '}

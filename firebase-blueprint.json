@@ -61,8 +61,12 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "categories": { "type": "array" },
         "quantityLabel": { "type": "string", "minLength": 1, "maxLength": 60 },
         "originalPrice": { "type": "integer" },
+        "prepTimeMinutes": { "type": "integer" },
+        "isPreOrderOnly": { "type": "boolean" },
+        "minAdvanceDays": { "type": "integer" },
         "description": { "type": "string", "maxLength": 300 },
         "imageUrl": { "type": "string", "maxLength": 1000 },
         "imageDerivativeUrl": { "type": "string", "maxLength": 1000 },
@@ -88,10 +92,15 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "cakeType": { "type": "string", "enum": ["bento", "sicle", "party"] },
+        "cakeType": { "type": "string", "enum": ["bento", "sicle", "party", "truffle"] },
+        "categories": { "type": "array" },
         "quantityLabel": { "type": "string", "minLength": 1, "maxLength": 60 },
         "originalPrice": { "type": "integer" },
         "priceUnit": { "type": "string", "maxLength": 40 },
+        "weightOptions": { "type": "array" },
+        "prepTimeMinutes": { "type": "integer" },
+        "isPreOrderOnly": { "type": "boolean" },
+        "minAdvanceDays": { "type": "integer" },
         "flavours": { "type": "array" },
         "notice": { "type": "string", "maxLength": 200 },
         "orderableOnline": { "type": "boolean" },
@@ -143,6 +152,8 @@
         "finalAmount": { "type": "integer" },
         "totalItemCount": { "type": "integer" },
         "itemsPreview": { "type": "string", "maxLength": 300 },
+        "hasPreOrderItems": { "type": "boolean" },
+        "preOrderDatesSummary": { "type": "string", "maxLength": 160 },
         "paymentStatus": { "type": "string", "enum": ["pending", "verified", "successful", "failed", "refund_processing", "refunded"] },
         "paymentId": { "type": "string", "maxLength": 128 },
         "razorpayOrderId": { "type": "string", "maxLength": 128 },
@@ -176,6 +187,7 @@
           ]
         },
         "estimatedPrepMinutes": { "type": "integer" },
+        "prepCalculationMethod": { "type": "string", "enum": ["max", "sum", "max_plus_buffer"] },
         "readySoonerNotice": { "type": "string", "maxLength": 200 },
         "reviewFlagged": { "type": "boolean" },
         "reviewFlagReason": { "type": "string", "maxLength": 300 },
@@ -230,6 +242,10 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "quantityLabel": { "type": "string", "maxLength": 60 },
         "selectedFlavour": { "type": "string", "maxLength": 40 },
+        "selectedWeightLabel": { "type": "string", "maxLength": 60 },
+        "selectedWeightGrams": { "type": "integer" },
+        "scheduledDeliveryDate": { "type": "string", "maxLength": 10 },
+        "prepTimeMinutes": { "type": "integer" },
         "quantity": { "type": "integer" },
         "originalPrice": { "type": "integer" },
         "displayedPrice": { "type": "integer" },
@@ -314,8 +330,9 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "phone": { "type": "string", "maxLength": 20 },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "role": { "type": "string", "enum": ["super_admin", "manager"] },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "manager", "accounting_staff", "ca_reviewer"] },
         "active": { "type": "boolean" },
+        "teamMemberId": { "type": "string", "maxLength": 128 },
         "proofDigest": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -332,6 +349,8 @@
         "contactPhone": { "type": "string", "maxLength": 20 },
         "contactEmail": { "type": "string", "maxLength": 120 },
         "defaultPrepMinutes": { "type": "integer" },
+        "prepCalculationMethod": { "type": "string", "enum": ["max", "sum", "max_plus_buffer"] },
+        "prepBufferMinutes": { "type": "integer" },
         "deliveryCharge": { "type": "integer" },
         "handlingCharge": { "type": "integer" },
         "autoDiscountPerItem": { "type": "integer" },
@@ -341,6 +360,8 @@
         "studioPhone": { "type": "string", "maxLength": 20 },
         "studioEmail": { "type": "string", "maxLength": 120 },
         "studioInstagram": { "type": "string", "maxLength": 200 },
+        "deletedFoodIds": { "type": "array", "description": "Catalog food item IDs explicitly deleted by admins." },
+        "deletedCakeIds": { "type": "array", "description": "Catalog cake item IDs explicitly deleted by admins." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["brandName", "tagline", "defaultPrepMinutes", "deliveryCharge", "handlingCharge", "autoDiscountPerItem", "isAcceptingOrders", "updatedAt"]
@@ -555,6 +576,51 @@
     "/admin_lock_config/{docId}": {
       "schema": { "$ref": "#/entities/AdminLockConfig" },
       "description": "Private two-sector admin lock verification digest."
+    },
+    "/accounting_team/{memberId}": {
+      "description": "Super-admin managed staff and CA reviewer credential profiles."
+    },
+    "/accounting_settings/{docId}": {
+      "description": "Business identity, GST rates, expense categories, inventory units, and prep calculation settings."
+    },
+    "/suppliers/{supplierId}": {
+      "description": "Supplier master directory with GSTIN, state code, and contact details."
+    },
+    "/purchase_bills/{billId}": {
+      "description": "Uploaded purchase bills with OCR extraction, verification state, duplicate flags, and ITC checks."
+    },
+    "/purchase_register/{registerId}": {
+      "description": "Approved purchase register entries linked to original uploaded purchase bills."
+    },
+    "/sales_register/{salesId}": {
+      "description": "Automatically synced verified sales and credit-note adjustments from ZAIKORA KITCHENS orders."
+    },
+    "/accounting_expenses/{expenseId}": {
+      "description": "Categorized business expenses with optional GST, ITC, and receipt document references."
+    },
+    "/accounting_inventory/{itemId}": {
+      "description": "Raw kitchen ingredients, packaging, and consumables inventory."
+    },
+    "/accounting_inventory_ledger/{ledgerId}": {
+      "description": "Immutable raw inventory movement ledger (opening, purchase, recipe deduction, wastage, adjustments)."
+    },
+    "/product_recipes/{recipeId}": {
+      "description": "Optional food/cake recipe mapping for automatic raw-ingredient consumption."
+    },
+    "/gst_adjustments/{adjustmentId}": {
+      "description": "Manual GST adjustments, ITC reversals, and credit/debit notes."
+    },
+    "/ca_reports/{reportId}": {
+      "description": "Generated CA reports preserving both original generated PDF and CA-reviewed signed PDF."
+    },
+    "/ca_clarifications/{clarificationId}": {
+      "description": "CA clarification requests, linked records, threaded responses, and status workflow."
+    },
+    "/accounting_documents/{docId}": {
+      "description": "Immutable uploaded bill, receipt, clarification, and CA PDF metadata and binary chunks."
+    },
+    "/accounting_audit_logs/{logId}": {
+      "description": "Immutable accounting and CA audit history."
     }
   }
 }

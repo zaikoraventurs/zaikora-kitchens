@@ -30,7 +30,9 @@ import {
   normalizeInventoryFields,
 } from '../lib/inventory';
 import { CATEGORY_TO_SECTION_ID } from '../lib/mediaStorage';
+import { normalizePrepCalculationMethod } from '../lib/prepTime';
 import type {
+  AdminRole,
   AdminUserRecord,
   CakeMenuItem,
   CartItem,
@@ -77,10 +79,14 @@ interface AppContextValue {
   orders: OrderRecord[];
   payments: PaymentRecord[];
   adminRecord: AdminUserRecord | null;
+  adminRole: AdminRole | null;
   adminSessionToken: string | null;
   setAdminSessionToken: (token: string | null) => void;
   lockAdminSession: () => Promise<void>;
   isAdmin: boolean;
+  isOperationalAdmin: boolean;
+  isAccountingAccess: boolean;
+  isCaReviewer: boolean;
   foodMenu: FoodMenuItem[];
   foodMenuSynced: boolean;
   cakeMenu: CakeMenuItem[];
@@ -98,6 +104,7 @@ interface AppContextValue {
   };
   resolveCategoryImage: (categoryName: string) => { src: string; derivativeSrc?: string };
   settings: RestaurantSettings;
+  isRestaurantOpen: boolean;
   checkoutCharges: CheckoutChargeRecord[];
   checkoutChargesSynced: boolean;
   serverConfig: ServerConfigStatus;
@@ -109,6 +116,7 @@ interface AppContextValue {
   setAppliedCoupon: (coupon: CouponRecord | null) => void;
   addToCart: (item: Omit<CartItem, 'quantity'> & { quantity?: number }) => void;
   updateCartQuantity: (cartKey: string, quantity: number) => void;
+  updateCartDeliveryDate: (cartKey: string, scheduledDeliveryDate: string) => void;
   removeFromCart: (cartKey: string) => void;
   clearCart: () => void;
   logout: () => Promise<void>;
@@ -154,6 +162,26 @@ function sanitizeCartItems(raw: unknown): CartItem[] {
         originalPrice: Math.round(price),
         eligibleForAutoDiscount: Boolean(item.eligibleForAutoDiscount),
         selectedFlavour: typeof item.selectedFlavour === 'string' ? item.selectedFlavour : undefined,
+        selectedWeightLabel:
+          typeof item.selectedWeightLabel === 'string' ? item.selectedWeightLabel : undefined,
+        selectedWeightGrams:
+          typeof item.selectedWeightGrams === 'number' && Number.isFinite(item.selectedWeightGrams)
+            ? Math.round(item.selectedWeightGrams)
+            : undefined,
+        scheduledDeliveryDate:
+          typeof item.scheduledDeliveryDate === 'string'
+            ? item.scheduledDeliveryDate
+            : undefined,
+        prepTimeMinutes:
+          typeof item.prepTimeMinutes === 'number' && Number.isFinite(item.prepTimeMinutes)
+            ? Math.round(item.prepTimeMinutes)
+            : undefined,
+        isPreOrderOnly:
+          typeof item.isPreOrderOnly === 'boolean' ? item.isPreOrderOnly : undefined,
+        minAdvanceDays:
+          typeof item.minAdvanceDays === 'number' && Number.isFinite(item.minAdvanceDays)
+            ? Math.round(item.minAdvanceDays)
+            : undefined,
         imageUrl: typeof item.imageUrl === 'string' ? item.imageUrl : undefined,
         quantity: clampedQty,
       });
@@ -208,7 +236,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshServerConfig = async () => {
     try {
-      const res = await fetch('/api/config/status');
+      const res = await fetch('/api/config/status', { cache: 'no-store' });
       if (res.ok) {
         const data = (await res.json()) as ServerConfigStatus;
         setServerConfig(data);
@@ -371,10 +399,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setSettings({
             ...DEFAULT_SETTINGS,
             ...raw,
+            prepCalculationMethod: normalizePrepCalculationMethod(raw.prepCalculationMethod),
+            prepBufferMinutes:
+              typeof raw.prepBufferMinutes === 'number' && Number.isFinite(raw.prepBufferMinutes)
+                ? Math.max(0, Math.min(240, Math.round(raw.prepBufferMinutes)))
+                : DEFAULT_SETTINGS.prepBufferMinutes ?? 10,
+            isAcceptingOrders: raw.isAcceptingOrders !== false,
             whatsappNumber: raw.whatsappNumber?.trim() || DEFAULT_SETTINGS.whatsappNumber,
             contactPhone: raw.contactPhone?.trim() || DEFAULT_SETTINGS.contactPhone,
             contactEmail: raw.contactEmail?.trim() || DEFAULT_SETTINGS.contactEmail,
+            studioPhone: raw.studioPhone?.trim() || DEFAULT_SETTINGS.studioPhone,
+            studioEmail: raw.studioEmail?.trim() || DEFAULT_SETTINGS.studioEmail,
+            studioInstagram: raw.studioInstagram?.trim() || DEFAULT_SETTINGS.studioInstagram,
+            deletedFoodIds: Array.isArray(raw.deletedFoodIds)
+              ? raw.deletedFoodIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              : [],
+            deletedCakeIds: Array.isArray(raw.deletedCakeIds)
+              ? raw.deletedCakeIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              : [],
           });
+        } else {
+          setSettings(DEFAULT_SETTINGS);
         }
       },
       (err) => {
@@ -569,8 +614,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
     };
-    if (user) {
-      const idToken = await user.getIdToken();
+    const activeUser = auth.currentUser || user;
+    if (activeUser) {
+      const idToken = await activeUser.getIdToken();
       headers['X-Firebase-Auth'] = idToken;
       if (!dltPhoneSession?.sessionToken) {
         headers.Authorization = `Bearer ${idToken}`;
@@ -590,8 +636,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (adminSessionToken) {
       headers.Authorization = `Bearer ${adminSessionToken}`;
     }
-    if (user) {
-      const idToken = await user.getIdToken();
+    const activeUser = auth.currentUser || user;
+    if (activeUser) {
+      const idToken = await activeUser.getIdToken();
       headers['X-Firebase-Auth'] = idToken;
     }
     return headers;
@@ -643,6 +690,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         await updateDoc(ref, updatePayload);
       } else {
+        if (cleanPhone.length < 10) {
+          return;
+        }
         const createPayload: Record<string, unknown> = {
           uid: u.uid,
           phone: cleanPhone,
@@ -661,53 +711,106 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const foodMenu = useMemo(
-    () =>
-      (firestoreFoodMenu.length > 0 ? firestoreFoodMenu : INITIAL_FOOD_MENU).map((rawItem) => {
-        let item = rawItem;
-        if (item.id === 'fish-puli-munchi' || item.name === 'Fish Puli Munchi') {
-          const hasLegacyDesc =
-            !item.description || item.description.includes('Mangalorean coastal fish curry');
-          item = {
-            ...item,
-            name: 'Bangda Fish Pulimunchu',
-            ...(hasLegacyDesc
-              ? {
-                  description:
-                    'Authentic tangy and spicy Mangalorean Bangda (mackerel) coastal fish curry.',
-                }
-              : {}),
-          };
-        } else if (
-          item.id === 'white-rice-seafood' &&
-          item.description?.includes('Fish Puli Munchi')
-        ) {
-          item = {
-            ...item,
-            description: 'Steamed white rice ideal alongside Bangda Fish Pulimunchu.',
-          };
-        } else if (
-          item.id === 'chicken-biryani' &&
-          item.description?.toLowerCase().includes('basmati')
-        ) {
-          item = {
-            ...item,
-            description:
-              'Fragrant short-grain jeera samba rice layered with slow-cooked spiced chicken and caramelized onions.',
-          };
-        }
-        return resolveFoodItemImage(item);
-      }),
-    [firestoreFoodMenu]
-  );
+  const foodMenu = useMemo(() => {
+    const deletedSet = new Set(settings.deletedFoodIds || []);
+    const baseList = (
+      firestoreFoodMenu.length > 0
+        ? [
+            ...firestoreFoodMenu,
+            ...INITIAL_FOOD_MENU.filter(
+              (canonical) => !firestoreFoodMenu.some((item) => item.id === canonical.id)
+            ),
+          ].sort((a, b) => a.sortOrder - b.sortOrder)
+        : INITIAL_FOOD_MENU
+    ).filter((item) => !deletedSet.has(item.id));
 
-  const cakeMenu = useMemo(
-    () =>
-      (firestoreCakeMenu.length > 0 ? firestoreCakeMenu : INITIAL_CAKE_MENU).map((cake) =>
-        resolveCakeItemImage(cake)
-      ),
-    [firestoreCakeMenu]
-  );
+    return baseList.map((rawItem) => {
+      let item = rawItem;
+      const canonical = INITIAL_FOOD_MENU.find((c) => c.id === item.id);
+      if (canonical) {
+        item = {
+          ...item,
+          ...(item.categories === undefined && canonical.categories
+            ? { categories: canonical.categories }
+            : {}),
+          ...(item.prepTimeMinutes === undefined && canonical.prepTimeMinutes
+            ? { prepTimeMinutes: canonical.prepTimeMinutes }
+            : {}),
+        };
+      }
+      if (item.id === 'fish-puli-munchi' || item.name === 'Fish Puli Munchi') {
+        const hasLegacyDesc =
+          !item.description || item.description.includes('Mangalorean coastal fish curry');
+        item = {
+          ...item,
+          name: 'Bangda Fish Pulimunchu',
+          ...(hasLegacyDesc
+            ? {
+                description:
+                  'Authentic tangy and spicy Mangalorean Bangda (mackerel) coastal fish curry.',
+              }
+            : {}),
+        };
+      } else if (
+        item.id === 'white-rice-seafood' &&
+        item.description?.includes('Fish Puli Munchi')
+      ) {
+        item = {
+          ...item,
+          description: 'Steamed white rice ideal alongside Bangda Fish Pulimunchu.',
+        };
+      } else if (
+        item.id === 'chicken-biryani' &&
+        item.description?.toLowerCase().includes('basmati')
+      ) {
+        item = {
+          ...item,
+          description:
+            'Fragrant short-grain jeera samba rice layered with slow-cooked spiced chicken and caramelized onions.',
+        };
+      }
+      return resolveFoodItemImage(item);
+    });
+  }, [firestoreFoodMenu, settings.deletedFoodIds]);
+
+  const cakeMenu = useMemo(() => {
+    const deletedCakeSet = new Set(settings.deletedCakeIds || []);
+    const baseList = (
+      firestoreCakeMenu.length > 0
+        ? [
+            ...firestoreCakeMenu,
+            ...INITIAL_CAKE_MENU.filter(
+              (canonical) => !firestoreCakeMenu.some((item) => item.id === canonical.id)
+            ),
+          ].sort((a, b) => a.sortOrder - b.sortOrder)
+        : INITIAL_CAKE_MENU
+    ).filter((cake) => !deletedCakeSet.has(cake.id));
+
+    return baseList.map((rawCake) => {
+      const canonical = INITIAL_CAKE_MENU.find((c) => c.id === rawCake.id);
+      const mergedCake = canonical
+          ? {
+            ...rawCake,
+            ...(rawCake.categories === undefined && canonical.categories
+              ? { categories: canonical.categories }
+              : {}),
+            ...(rawCake.prepTimeMinutes === undefined && canonical.prepTimeMinutes
+              ? { prepTimeMinutes: canonical.prepTimeMinutes }
+              : {}),
+            ...(rawCake.weightOptions === undefined && canonical.weightOptions
+              ? { weightOptions: canonical.weightOptions }
+              : {}),
+            ...(rawCake.isPreOrderOnly === undefined && canonical.isPreOrderOnly !== undefined
+              ? { isPreOrderOnly: canonical.isPreOrderOnly }
+              : {}),
+            ...(rawCake.minAdvanceDays === undefined && canonical.minAdvanceDays !== undefined
+              ? { minAdvanceDays: canonical.minAdvanceDays }
+              : {}),
+          }
+        : rawCake;
+      return resolveCakeItemImage(mergedCake);
+    });
+  }, [firestoreCakeMenu, settings.deletedCakeIds]);
 
   const checkoutCharges = useMemo(() => {
     if (firestoreCheckoutCharges.length > 0 || settings.checkoutChargesConfigured) {
@@ -742,6 +845,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addToCart = (item: Omit<CartItem, 'quantity'> & { quantity?: number }) => {
+    if (!settings.isAcceptingOrders) {
+      setStockNotice('ZAIKORA KITCHENS is currently CLOSED and not accepting new orders.');
+      return;
+    }
     const qtyToAdd = Math.max(1, Math.round(Number(item.quantity ?? 1) || 1));
     const catalogItem =
       item.productType === 'cake'
@@ -806,6 +913,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateCartQuantity = (cartKey: string, quantity: number) => {
+    if (!settings.isAcceptingOrders) {
+      setStockNotice('ZAIKORA KITCHENS is currently CLOSED. Ordering and quantity changes are disabled.');
+      return;
+    }
     const rounded = Math.round(Number(quantity));
     if (!Number.isFinite(rounded) || rounded <= 0) {
       removeFromCart(cartKey);
@@ -861,6 +972,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       prev.map((item) =>
         item.cartKey === cartKey ? { ...item, quantity: Math.min(100, rounded) } : item
       )
+    );
+  };
+
+  const updateCartDeliveryDate = (cartKey: string, scheduledDeliveryDate: string) => {
+    if (!settings.isAcceptingOrders) {
+      setStockNotice('ZAIKORA KITCHENS is currently CLOSED. Ordering and edits are disabled.');
+      return;
+    }
+    const trimmedDate = scheduledDeliveryDate.trim();
+    updateCartState((prev) =>
+      prev.map((item) => {
+        if (item.cartKey !== cartKey) return item;
+        const gramsPart = item.selectedWeightGrams ? `${item.selectedWeightGrams}g` : 'std';
+        const nextKey =
+          item.productType === 'cake'
+            ? `cake:${item.productId}:${gramsPart}:${trimmedDate}`
+            : item.cartKey;
+        return {
+          ...item,
+          cartKey: nextKey,
+          scheduledDeliveryDate: trimmedDate,
+        };
+      })
     );
   };
 
@@ -923,10 +1057,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const isAdminUnlocked = Boolean(adminSessionToken && adminRecord?.active);
+  const adminRole: AdminRole | null = isAdminUnlocked ? adminRecord?.role || 'admin' : null;
+  const isOperationalAdmin = Boolean(
+    isAdminUnlocked &&
+      (adminRole === 'super_admin' || adminRole === 'admin' || adminRole === 'manager')
+  );
+  const isAccountingAccess = Boolean(
+    isAdminUnlocked &&
+      (adminRole === 'super_admin' ||
+        adminRole === 'admin' ||
+        adminRole === 'manager' ||
+        adminRole === 'accounting_staff' ||
+        adminRole === 'ca_reviewer')
+  );
+  const isCaReviewer = Boolean(isAdminUnlocked && adminRole === 'ca_reviewer');
 
-  // Admin-only permanent Media Library listener
+  // Operational-admin-only permanent Media Library listener (blocked from ca_reviewer/accounting_staff)
   useEffect(() => {
-    if (!authReady || !user || !isAdminUnlocked) {
+    if (!authReady || !user || !isOperationalAdmin) {
       setMediaLibrary([]);
       return;
     }
@@ -941,7 +1089,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     );
 
     return () => unsubMedia();
-  }, [authReady, user, isAdminUnlocked]);
+  }, [authReady, user, isOperationalAdmin]);
 
   const resolveSectionMedia = (
     sectionId: string,
@@ -999,10 +1147,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     orders,
     payments,
     adminRecord: adminRecord?.active ? adminRecord : null,
+    adminRole,
     adminSessionToken,
     setAdminSessionToken,
     lockAdminSession,
     isAdmin: isAdminUnlocked,
+    isOperationalAdmin,
+    isAccountingAccess,
+    isCaReviewer,
     foodMenu,
     foodMenuSynced: firestoreFoodMenu.length > 0,
     cakeMenu,
@@ -1012,6 +1164,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     resolveSectionMedia,
     resolveCategoryImage,
     settings,
+    isRestaurantOpen: settings.isAcceptingOrders,
     checkoutCharges,
     checkoutChargesSynced,
     serverConfig,
@@ -1023,6 +1176,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAppliedCoupon,
     addToCart,
     updateCartQuantity,
+    updateCartDeliveryDate,
     removeFromCart,
     clearCart,
     logout,

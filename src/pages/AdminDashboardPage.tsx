@@ -31,9 +31,11 @@ import {
   Eye,
   EyeOff,
   Image as ImageIcon,
+  Landmark,
   Lock,
   LogOut,
   Plus,
+  Power,
   Receipt,
   RefreshCw,
   Settings,
@@ -51,15 +53,18 @@ import { BrandLogo, FoodImage } from '../components/BrandLogo';
 import { CheckoutChargesManager } from '../components/admin/CheckoutChargesManager';
 import { InventoryManagerTab } from '../components/admin/InventoryManagerTab';
 import { MediaManagerTab } from '../components/admin/MediaManagerTab';
+import { BusinessAccountsModule } from '../components/admin/accounting/BusinessAccountsModule';
 import { useApp } from '../context/AppContext';
 import {
   BRAND_NAME,
+  BRAND_TAGLINE,
   COLLECTION_READY_MESSAGE,
   DELIVERY_TRANSIT_MESSAGE,
   FOOD_CATEGORIES,
   INITIAL_CAKE_MENU,
   INITIAL_FOOD_MENU,
   LEGACY_ORDER_STATUS_SEQUENCE,
+  getProductCategories,
   isOrderCompletedOrClosed,
   isOrderPendingAdminApproval,
 } from '../data/catalog';
@@ -68,9 +73,18 @@ import { buildUnexpectedApiResponseError, parseApiResponse } from '../lib/api';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { getInventoryStatusMeta, stripUndefinedFields } from '../lib/inventory';
 import { uploadMediaToFirebaseStorage } from '../lib/mediaStorage';
-import { formatDateTime, formatRupees, sanitizeCouponCode, toDateSafe } from '../lib/pricing';
+import { formatPrepTimeLabel, validatePrepTimeMinutes } from '../lib/prepTime';
+import {
+  formatDateTime,
+  formatDeliveryDateDisplay,
+  formatRupees,
+  sanitizeCouponCode,
+  toDateSafe,
+} from '../lib/pricing';
 import type {
   AdminUserRecord,
+  CakeType,
+  CakeWeightOption,
   CakeMenuItem,
   CouponRecord,
   CustomerAddress,
@@ -94,7 +108,8 @@ type AdminTab =
   | 'coupons'
   | 'charges'
   | 'customers'
-  | 'reports';
+  | 'reports'
+  | 'accounts';
 
 function toLocalDateInputValue(d: Date): string {
   const year = d.getFullYear();
@@ -109,6 +124,8 @@ export function AdminDashboardPage() {
     setAdminSessionToken,
     lockAdminSession,
     isAdmin,
+    adminRole,
+    isOperationalAdmin,
     adminRecord,
     foodMenu,
     foodMenuSynced,
@@ -133,6 +150,9 @@ export function AdminDashboardPage() {
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [actionMsg, setActionMsg] = useState('');
   const [copiedCouponCode, setCopiedCouponCode] = useState('');
+  const [authMode, setAuthMode] = useState<'owner' | 'team'>('owner');
+  const [teamEmail, setTeamEmail] = useState('');
+  const [teamPassword, setTeamPassword] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [unlockingAdmin, setUnlockingAdmin] = useState(false);
@@ -144,6 +164,7 @@ export function AdminDashboardPage() {
   const [rejectTargetOrderId, setRejectTargetOrderId] = useState<string | null>(null);
   const [rejectReasonInput, setRejectReasonInput] = useState('');
   const [orderItemsCache, setOrderItemsCache] = useState<Record<string, OrderItemRecord[]>>({});
+  const [togglingRestaurantStatus, setTogglingRestaurantStatus] = useState(false);
 
   const {
     allOrders,
@@ -152,6 +173,7 @@ export function AdminDashboardPage() {
     acceptingOrderIds,
     rejectingOrderIds,
     syncingRefundIds,
+    reconcilingOrderIds,
     orderActionError,
     clearOrderActionError,
     soundState,
@@ -161,9 +183,10 @@ export function AdminDashboardPage() {
     acceptOrder: handleAcceptOrder,
     rejectOrder: handleRejectOrder,
     syncRefundStatus: handleSyncRefundStatus,
+    reconcileOrderPayment,
   } = useNewOrderAlert({
     user,
-    isAdmin,
+    isAdmin: isOperationalAdmin,
     getAdminApiAuthHeaders,
     onOrderAccepted: (orderId) => {
       setActionMsg(`Order ${orderId} confirmed and customer notified.`);
@@ -240,16 +263,77 @@ export function AdminDashboardPage() {
     }
   };
 
+  const handleAccountingTeamUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminAuthError('');
+    setAdminCybercrimeWarning('');
+    const cleanEmail = teamEmail.trim().toLowerCase();
+    if (!cleanEmail || !teamPassword) {
+      setAdminAuthError('Please enter your team email/username and password.');
+      return;
+    }
+
+    setUnlockingAdmin(true);
+    try {
+      let fbUser = auth.currentUser;
+      if (!fbUser) {
+        fbUser = (await signInAnonymously(auth)).user;
+      }
+      const idToken = await fbUser.getIdToken();
+      const res = await fetch('/api/accounting/auth/unlock', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ email: cleanEmail, password: teamPassword }),
+      });
+      const parsed = await parseApiResponse<{
+        unlocked?: boolean;
+        sessionToken?: string;
+        error?: string;
+        cybercrimeWarning?: string;
+      }>(res);
+      const data = parsed.data;
+      if (!parsed.isJson || !data) {
+        setAdminAuthError(
+          buildUnexpectedApiResponseError(res, 'Accounting authentication server is unreachable')
+        );
+        return;
+      }
+      if (!res.ok || !data.unlocked || !data.sessionToken) {
+        setAdminAuthError(data.error || 'Invalid team credentials. Please check and retry.');
+        if (data.cybercrimeWarning) {
+          setAdminCybercrimeWarning(data.cybercrimeWarning);
+        }
+        return;
+      }
+      setAdminSessionToken(data.sessionToken);
+      setTeamPassword('');
+    } catch (err) {
+      setAdminAuthError(
+        err instanceof Error ? err.message : 'Unable to unlock Accounting / CA Portal.'
+      );
+    } finally {
+      setUnlockingAdmin(false);
+    }
+  };
+
   // Order Prep / Status editing
   const [prepEdits, setPrepEdits] = useState<Record<string, { minutes: number; note: string }>>({});
 
   // Food Menu Form
+  const [foodFormError, setFoodFormError] = useState('');
   const [foodForm, setFoodForm] = useState({
     id: '',
     name: '',
     category: 'Starters',
+    categoriesCsv: '',
     quantityLabel: '1 serving',
     originalPrice: 100,
+    prepTimeMinutes: '30',
     description: '',
     imageUrl: '',
     imageDerivativeUrl: '',
@@ -259,15 +343,21 @@ export function AdminDashboardPage() {
   });
 
   // Cake Form
+  const [cakeFormError, setCakeFormError] = useState('');
   const [cakeForm, setCakeForm] = useState({
     id: '',
     name: '',
-    cakeType: 'bento' as 'bento' | 'sicle' | 'party',
+    cakeType: 'bento' as CakeType,
+    categoriesCsv: 'Cakes',
     quantityLabel: '250 grams',
     originalPrice: 130,
+    prepTimeMinutes: '60',
     priceUnit: '',
     flavoursCsv: 'Red Velvet, Chocolate, Pineapple, Vanilla',
     notice: '',
+    isPreOrderOnly: false,
+    minAdvanceDays: 1,
+    weightOptions: undefined as CakeWeightOption[] | undefined,
     orderableOnline: true,
     eligibleForAutoDiscount: true,
     description: '',
@@ -296,13 +386,15 @@ export function AdminDashboardPage() {
     contactPhone: settings.contactPhone,
     contactEmail: settings.contactEmail,
     defaultPrepMinutes: settings.defaultPrepMinutes,
+    prepCalculationMethod: (settings.prepCalculationMethod || 'max') as 'max' | 'sum' | 'max_plus_buffer',
+    prepBufferMinutes: Number(settings.prepBufferMinutes ?? 10),
     deliveryCharge: settings.deliveryCharge,
     handlingCharge: settings.handlingCharge,
     autoDiscountPerItem: settings.autoDiscountPerItem,
     isAcceptingOrders: settings.isAcceptingOrders,
     collectionNotice: settings.collectionNotice,
-    studioPhone: settings.studioPhone || '',
-    studioEmail: settings.studioEmail || '',
+    studioPhone: settings.studioPhone || '+91 7483000209',
+    studioEmail: settings.studioEmail || 'pixelcraftstudio039@gmail.com',
     studioInstagram: settings.studioInstagram || 'https://www.instagram.com/pixel_craft1studio/',
   });
 
@@ -341,19 +433,21 @@ export function AdminDashboardPage() {
       contactPhone: settings.contactPhone || '',
       contactEmail: settings.contactEmail || '',
       defaultPrepMinutes: settings.defaultPrepMinutes,
+      prepCalculationMethod: settings.prepCalculationMethod || 'max',
+      prepBufferMinutes: Number(settings.prepBufferMinutes ?? 10),
       deliveryCharge: settings.deliveryCharge,
       handlingCharge: settings.handlingCharge,
       autoDiscountPerItem: settings.autoDiscountPerItem,
       isAcceptingOrders: settings.isAcceptingOrders,
       collectionNotice: settings.collectionNotice || '',
-      studioPhone: settings.studioPhone || '',
-      studioEmail: settings.studioEmail || '',
+      studioPhone: settings.studioPhone || '+91 7483000209',
+      studioEmail: settings.studioEmail || 'pixelcraftstudio039@gmail.com',
       studioInstagram: settings.studioInstagram || 'https://www.instagram.com/pixel_craft1studio/',
     });
   }, [settings]);
 
   useEffect(() => {
-    if (!user || !isAdmin) return;
+    if (!user || !isOperationalAdmin) return;
 
     let cancelled = false;
     getAdminApiAuthHeaders()
@@ -412,11 +506,11 @@ export function AdminDashboardPage() {
       unsubPhoneAccounts();
       unsubAdmins();
     };
-  }, [user, isAdmin, getAdminApiAuthHeaders]);
+  }, [user, isOperationalAdmin, getAdminApiAuthHeaders]);
 
   // Fetch itemized order lines when inspecting Orders tab
   useEffect(() => {
-    if (!user || !isAdmin || activeTab !== 'orders' || allOrders.length === 0) return;
+    if (!user || !isOperationalAdmin || activeTab !== 'orders' || allOrders.length === 0) return;
     let cancelled = false;
     for (const o of allOrders.slice(0, 40)) {
       if (orderItemsCache[o.orderId] || unacceptedOrderItems[o.orderId]) continue;
@@ -433,7 +527,7 @@ export function AdminDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [user, isAdmin, activeTab, allOrders, orderItemsCache, unacceptedOrderItems]);
+  }, [user, isOperationalAdmin, activeTab, allOrders, orderItemsCache, unacceptedOrderItems]);
 
   // Overview KPIs
   const metrics = useMemo(() => {
@@ -527,10 +621,26 @@ export function AdminDashboardPage() {
     }
   };
 
+  const handleReconcileOrderPayment = async (order: OrderRecord) => {
+    const res = await reconcileOrderPayment(order);
+    if (res.ok) {
+      showNotice(
+        res.reconciled
+          ? `Order ${order.orderId} payment verified with Razorpay (${res.status || 'PENDING ADMIN APPROVAL'}).`
+          : res.message || `No completed payment found yet for ${order.orderId} (${res.status || order.status}).`
+      );
+    } else if (res.error) {
+      showNotice(res.error);
+    }
+  };
+
   const handleUpdateOrderStatus = async (order: OrderRecord, newStatus: OrderStatus) => {
     if (!user) return;
-    if (order.adminAccepted !== true) {
-      showNotice('Please verify and Accept this order before advancing kitchen status.');
+    if (
+      order.adminAccepted !== true ||
+      (order.paymentStatus !== 'successful' && order.paymentStatus !== 'verified')
+    ) {
+      showNotice('Only paid and Admin-accepted orders can advance through kitchen stages.');
       return;
     }
     try {
@@ -603,7 +713,7 @@ export function AdminDashboardPage() {
         );
       }
       await batch.commit();
-      showNotice('Official 26-item Food Menu synced to Firestore.');
+      showNotice(`Official ${INITIAL_FOOD_MENU.length}-item Food Menu synced to Firestore.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'food_menu');
     }
@@ -631,6 +741,7 @@ export function AdminDashboardPage() {
 
   const handleSaveFoodItem = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFoodFormError('');
     const id =
       foodForm.id.trim() ||
       foodForm.name
@@ -638,13 +749,25 @@ export function AdminDashboardPage() {
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '');
     if (!id || !foodForm.name.trim()) return;
+    const prepCheck = validatePrepTimeMinutes(foodForm.prepTimeMinutes);
+    if (!prepCheck.valid) {
+      setFoodFormError(prepCheck.error || 'Enter a valid preparation time in minutes (1–1440).');
+      return;
+    }
     try {
+      const parsedCats = foodForm.categoriesCsv
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean);
+      const uniqueCats = Array.from(new Set([foodForm.category, ...parsedCats])).slice(0, 6);
       const payload: Record<string, unknown> = {
         id,
         name: foodForm.name.trim().slice(0, 100),
         category: foodForm.category,
+        ...(uniqueCats.length > 1 ? { categories: uniqueCats } : {}),
         quantityLabel: foodForm.quantityLabel.trim().slice(0, 60),
         originalPrice: Math.max(1, Math.round(Number(foodForm.originalPrice))),
+        prepTimeMinutes: prepCheck.minutes,
         description: foodForm.description.trim().slice(0, 300),
         imageUrl: foodForm.imageUrl.trim().slice(0, 1000),
         available: foodForm.available,
@@ -662,8 +785,10 @@ export function AdminDashboardPage() {
         id: '',
         name: '',
         category: 'Starters',
+        categoriesCsv: '',
         quantityLabel: '1 serving',
         originalPrice: 100,
+        prepTimeMinutes: '30',
         description: '',
         imageUrl: '',
         imageDerivativeUrl: '',
@@ -713,6 +838,7 @@ export function AdminDashboardPage() {
 
   const handleSaveCakeItem = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCakeFormError('');
     const id =
       cakeForm.id.trim() ||
       cakeForm.name
@@ -720,21 +846,40 @@ export function AdminDashboardPage() {
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '');
     if (!id || !cakeForm.name.trim()) return;
+    const prepCheck = validatePrepTimeMinutes(cakeForm.prepTimeMinutes);
+    if (!prepCheck.valid) {
+      setCakeFormError(prepCheck.error || 'Enter a valid cake preparation time in minutes (1–1440).');
+      return;
+    }
     const flavours = cakeForm.flavoursCsv
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 12);
+    const parsedCategories = cakeForm.categoriesCsv
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 6);
     try {
       const payload: Record<string, unknown> = {
         id,
         name: cakeForm.name.trim().slice(0, 100),
         cakeType: cakeForm.cakeType,
+        ...(parsedCategories.length > 0 ? { categories: parsedCategories } : {}),
         quantityLabel: cakeForm.quantityLabel.trim().slice(0, 60),
         originalPrice: Math.max(1, Math.round(Number(cakeForm.originalPrice))),
+        prepTimeMinutes: prepCheck.minutes,
         priceUnit: cakeForm.priceUnit.trim().slice(0, 40),
         flavours,
         notice: cakeForm.notice.trim().slice(0, 200),
+        isPreOrderOnly: Boolean(cakeForm.isPreOrderOnly),
+        ...(cakeForm.isPreOrderOnly
+          ? { minAdvanceDays: Math.max(1, Math.min(30, Math.round(Number(cakeForm.minAdvanceDays) || 1))) }
+          : {}),
+        ...(Array.isArray(cakeForm.weightOptions) && cakeForm.weightOptions.length > 0
+          ? { weightOptions: cakeForm.weightOptions }
+          : {}),
         orderableOnline: cakeForm.orderableOnline,
         eligibleForAutoDiscount: cakeForm.eligibleForAutoDiscount,
         description: cakeForm.description.trim().slice(0, 400),
@@ -902,7 +1047,9 @@ export function AdminDashboardPage() {
           whatsappNumber: settingsForm.whatsappNumber.trim().slice(0, 20),
           contactPhone: settingsForm.contactPhone.trim().slice(0, 20),
           contactEmail: settingsForm.contactEmail.trim().slice(0, 120),
-          defaultPrepMinutes: Math.max(5, Math.round(Number(settingsForm.defaultPrepMinutes))),
+          defaultPrepMinutes: Math.min(1440, Math.max(1, Math.round(Number(settingsForm.defaultPrepMinutes || 30)))),
+          prepCalculationMethod: settingsForm.prepCalculationMethod || 'max',
+          prepBufferMinutes: Math.min(240, Math.max(0, Math.round(Number(settingsForm.prepBufferMinutes || 0)))),
           deliveryCharge: syncedDelivery,
           handlingCharge: syncedHandling,
           autoDiscountPerItem: Math.max(0, Math.round(Number(settingsForm.autoDiscountPerItem))),
@@ -923,6 +1070,76 @@ export function AdminDashboardPage() {
       showNotice('Restaurant settings saved.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'restaurant_settings/config');
+    }
+  };
+
+  const handleMasterToggleRestaurantStatus = async (nextOpen: boolean) => {
+    if (togglingRestaurantStatus || !user || !isAdmin) return;
+    setTogglingRestaurantStatus(true);
+    try {
+      const deliveryRow = checkoutCharges.find((c) => c.id === 'delivery');
+      const handlingRow = checkoutCharges.find((c) => c.id === 'handling');
+      const syncedDelivery = checkoutChargesSynced
+        ? deliveryRow && deliveryRow.enabled && deliveryRow.type === 'fixed'
+          ? Math.max(0, Math.round(deliveryRow.amount))
+          : 0
+        : Math.max(0, Math.round(Number(settings.deliveryCharge ?? 30)));
+      const syncedHandling = checkoutChargesSynced
+        ? handlingRow && handlingRow.enabled && handlingRow.type === 'fixed'
+          ? Math.max(0, Math.round(handlingRow.amount))
+          : 0
+        : Math.max(0, Math.round(Number(settings.handlingCharge ?? 10)));
+
+      await setDoc(
+        doc(db, 'restaurant_settings', 'config'),
+        stripUndefinedFields({
+          brandName: (settings.brandName || BRAND_NAME).slice(0, 60),
+          tagline: (settings.tagline || BRAND_TAGLINE).slice(0, 80),
+          whatsappNumber: (settings.whatsappNumber || '').trim().slice(0, 20),
+          contactPhone: (settings.contactPhone || '').trim().slice(0, 20),
+          contactEmail: (settings.contactEmail || '').trim().slice(0, 120),
+          defaultPrepMinutes: Math.min(
+            1440,
+            Math.max(1, Math.round(Number(settings.defaultPrepMinutes || 30)))
+          ),
+          prepCalculationMethod: settings.prepCalculationMethod || 'max',
+          prepBufferMinutes: Math.min(
+            240,
+            Math.max(0, Math.round(Number(settings.prepBufferMinutes ?? 10)))
+          ),
+          deliveryCharge: syncedDelivery,
+          handlingCharge: syncedHandling,
+          autoDiscountPerItem: Math.min(
+            100,
+            Math.max(0, Math.round(Number(settings.autoDiscountPerItem ?? 0)))
+          ),
+          isAcceptingOrders: nextOpen,
+          ...(settings.checkoutChargesConfigured ? { checkoutChargesConfigured: true } : {}),
+          collectionNotice: (settings.collectionNotice || '').trim().slice(0, 240),
+          studioPhone: (settings.studioPhone || '+91 7483000209').trim().slice(0, 20),
+          studioEmail: (settings.studioEmail || 'pixelcraftstudio039@gmail.com').trim().slice(0, 120),
+          studioInstagram: (settings.studioInstagram || 'https://www.instagram.com/pixel_craft1studio/').trim().slice(0, 200),
+          updatedAt: serverTimestamp(),
+        })
+      );
+
+      setSettingsForm((prev) => ({ ...prev, isAcceptingOrders: nextOpen }));
+      await recordAdminAudit(
+        nextOpen ? 'MASTER_RESTAURANT_OPEN' : 'MASTER_RESTAURANT_CLOSE',
+        'restaurant_settings/config',
+        nextOpen
+          ? 'Master switch opened ZAIKORA KITCHENS globally across all devices'
+          : 'Master switch closed ZAIKORA KITCHENS globally across all devices'
+      );
+      showNotice(
+        nextOpen
+          ? 'Restaurant is now OPEN — ordering is live across all customer devices.'
+          : 'Restaurant is now CLOSED — all ordering and payments are blocked globally.'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'restaurant_settings/config');
+    } finally {
+      setTogglingRestaurantStatus(false);
     }
   };
 
@@ -1034,66 +1251,219 @@ export function AdminDashboardPage() {
             <BrandLogo className="h-20 w-auto mx-auto mb-3" />
             <h1 className="text-xl font-bold tracking-tight">{BRAND_NAME} Admin Panel</h1>
             <p className="text-xs tracking-widest text-[#E88D14] mt-1">
-              AUTHORISED ADMIN ACCESS
+              {authMode === 'owner' ? 'AUTHORISED ADMIN ACCESS' : 'ACCOUNTS & CA PORTAL ACCESS'}
             </p>
           </div>
 
-          <form onSubmit={handleAdminUnlock} className="p-7 space-y-4">
-            {adminAuthError && (
-              <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 space-y-1.5">
-                <div className="flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <span className="font-medium">{adminAuthError}</span>
-                </div>
-                {adminCybercrimeWarning && (
-                  <p className="pl-6 text-[11px] font-semibold text-red-900">
-                    {adminCybercrimeWarning}
-                  </p>
-                )}
-              </div>
-            )}
+          <div className="px-7 pt-5">
+            <div className="grid grid-cols-2 gap-1.5 bg-zinc-100 p-1 rounded-lg text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('owner');
+                  setAdminAuthError('');
+                  setAdminCybercrimeWarning('');
+                }}
+                className={`py-2 rounded-md transition-colors ${
+                  authMode === 'owner'
+                    ? 'bg-white text-zinc-900 shadow-sm'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                Owner / Admin Key
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('team');
+                  setAdminAuthError('');
+                  setAdminCybercrimeWarning('');
+                }}
+                className={`py-2 rounded-md transition-colors ${
+                  authMode === 'team'
+                    ? 'bg-white text-zinc-900 shadow-sm'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                Staff / CA Sign-In
+              </button>
+            </div>
+          </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label htmlFor="admin-password" className="block text-xs font-semibold text-zinc-700">
-                  Admin Password *
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowAdminPassword((p) => !p)}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D97706] hover:underline"
-                >
-                  {showAdminPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  <span>{showAdminPassword ? 'Hide' : 'Show'}</span>
-                </button>
+          {authMode === 'owner' ? (
+            <form onSubmit={handleAdminUnlock} className="p-7 space-y-4">
+              {adminAuthError && (
+                <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 space-y-1.5">
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span className="font-medium">{adminAuthError}</span>
+                  </div>
+                  {adminCybercrimeWarning && (
+                    <p className="pl-6 text-[11px] font-semibold text-red-900">
+                      {adminCybercrimeWarning}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label htmlFor="admin-password" className="block text-xs font-semibold text-zinc-700">
+                    Admin Password *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminPassword((p) => !p)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D97706] hover:underline"
+                  >
+                    {showAdminPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{showAdminPassword ? 'Hide' : 'Show'}</span>
+                  </button>
+                </div>
+                <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
+                  <span className="pl-3.5 text-zinc-400">
+                    <Lock className="w-4 h-4" />
+                  </span>
+                  <input
+                    id="admin-password"
+                    type={showAdminPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    required
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                    placeholder="Enter admin password"
+                    className="flex-1 px-3 py-2.5 text-sm focus:outline-none"
+                  />
+                </div>
               </div>
-              <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
-                <span className="pl-3.5 text-zinc-400">
-                  <Lock className="w-4 h-4" />
-                </span>
+
+              <button
+                type="submit"
+                disabled={unlockingAdmin}
+                className="w-full py-3 px-4 bg-[#E88D14] text-black font-semibold text-sm rounded-lg hover:bg-[#f39c25] transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
+              >
+                <Lock className="w-4 h-4" />
+                <span>{unlockingAdmin ? 'Verifying...' : 'Open Admin Dashboard'}</span>
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleAccountingTeamUnlock} className="p-7 space-y-4">
+              {adminAuthError && (
+                <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 space-y-1.5">
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span className="font-medium">{adminAuthError}</span>
+                  </div>
+                  {adminCybercrimeWarning && (
+                    <p className="pl-6 text-[11px] font-semibold text-red-900">
+                      {adminCybercrimeWarning}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="team-email" className="block text-xs font-semibold text-zinc-700 mb-1.5">
+                  Staff / CA Login Email or Username *
+                </label>
                 <input
-                  id="admin-password"
-                  type={showAdminPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
+                  id="team-email"
+                  type="text"
+                  autoComplete="username"
                   required
-                  value={adminPassword}
-                  onChange={(e) => setAdminPassword(e.target.value)}
-                  placeholder="Enter admin password"
-                  className="flex-1 px-3 py-2.5 text-sm focus:outline-none"
+                  value={teamEmail}
+                  onChange={(e) => setTeamEmail(e.target.value)}
+                  placeholder="ca@firm.in or accounts@zaikora.in"
+                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-lg text-sm focus:outline-none focus:border-[#E88D14]"
                 />
               </div>
-            </div>
 
-            <button
-              type="submit"
-              disabled={unlockingAdmin}
-              className="w-full py-3 px-4 bg-[#E88D14] text-black font-semibold text-sm rounded-lg hover:bg-[#f39c25] transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
-            >
-              <Lock className="w-4 h-4" />
-              <span>{unlockingAdmin ? 'Verifying...' : 'Open Admin Dashboard'}</span>
-            </button>
-          </form>
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label htmlFor="team-password" className="block text-xs font-semibold text-zinc-700">
+                    Portal Password *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminPassword((p) => !p)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D97706] hover:underline"
+                  >
+                    {showAdminPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{showAdminPassword ? 'Hide' : 'Show'}</span>
+                  </button>
+                </div>
+                <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
+                  <span className="pl-3.5 text-zinc-400">
+                    <Lock className="w-4 h-4" />
+                  </span>
+                  <input
+                    id="team-password"
+                    type={showAdminPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    required
+                    value={teamPassword}
+                    onChange={(e) => setTeamPassword(e.target.value)}
+                    placeholder="Enter portal password"
+                    className="flex-1 px-3 py-2.5 text-sm focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={unlockingAdmin}
+                className="w-full py-3 px-4 bg-[#E88D14] text-black font-semibold text-sm rounded-lg hover:bg-[#f39c25] transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
+              >
+                <Landmark className="w-4 h-4" />
+                <span>{unlockingAdmin ? 'Signing In...' : 'Open Business Accounts & CA Portal'}</span>
+              </button>
+            </form>
+          )}
         </div>
+      </div>
+    );
+  }
+
+  // Scoped Accounting Staff & Chartered Accountant Reviewer Portal
+  // Strictly isolated from customer PII, orders, menu edits, coupons, and Store Open/Close control.
+  if (!isOperationalAdmin) {
+    const portalLabel =
+      adminRole === 'ca_reviewer'
+        ? 'CHARTERED ACCOUNTANT REVIEW PORTAL (READ-ONLY + VERIFICATION)'
+        : 'ACCOUNTING STAFF PORTAL';
+
+    return (
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        <div className="bg-[#0A0A0B] text-white rounded-2xl border border-zinc-800 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <BrandLogo className="h-14 w-auto" />
+            <div>
+              <p className="text-xs font-medium tracking-widest text-[#E88D14]">
+                {BRAND_NAME} · {portalLabel}
+              </p>
+              <h1 className="text-xl sm:text-2xl font-bold">Business Accounts & GST</h1>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Signed in as {adminRecord?.name || 'Accounting User'} · Role: {adminRole}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={lockAdminSession}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-red-400 hover:text-red-300 transition-colors text-xs font-semibold self-start sm:self-auto"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Logout</span>
+          </button>
+        </div>
+
+        <BusinessAccountsModule
+          role={adminRole || 'ca_reviewer'}
+          foodMenu={foodMenu}
+          cakeMenu={cakeMenu}
+          getAdminApiAuthHeaders={getAdminApiAuthHeaders}
+        />
       </div>
     );
   }
@@ -1199,6 +1569,74 @@ export function AdminDashboardPage() {
         </div>
       </div>
 
+      {/* Central Master Restaurant Open/Close Switch */}
+      <section
+        aria-label="Master Restaurant Control"
+        data-testid="master-restaurant-control"
+        className={`rounded-2xl border-2 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
+          settings.isAcceptingOrders
+            ? 'bg-emerald-50/80 border-emerald-500/70 text-zinc-900'
+            : 'bg-red-50 border-red-500 text-zinc-900'
+        }`}
+      >
+        <div className="flex items-start sm:items-center gap-3.5">
+          <div
+            className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+              settings.isAcceptingOrders
+                ? 'bg-emerald-600 text-white'
+                : 'bg-red-600 text-white'
+            }`}
+          >
+            <Power className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold tracking-widest uppercase text-zinc-600">
+                Master Restaurant Control
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-bold tracking-wide uppercase ${
+                  settings.isAcceptingOrders
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-red-600 text-white'
+                }`}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                <span>{settings.isAcceptingOrders ? 'OPEN · ACCEPTING ORDERS' : 'CLOSED · ORDERING DISABLED'}</span>
+              </span>
+            </div>
+            <p className="text-xs sm:text-sm text-zinc-700">
+              {settings.isAcceptingOrders
+                ? 'Customers on desktop & mobile can browse menus, add items, and place paid orders. Existing orders remain active.'
+                : 'Menu remains browsable, but Add to Cart, quantity controls, Checkout, new orders, and Razorpay payments are locked globally. Existing active orders continue normally.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            disabled={togglingRestaurantStatus}
+            onClick={() => handleMasterToggleRestaurantStatus(!settings.isAcceptingOrders)}
+            data-testid="master-restaurant-toggle-btn"
+            className={`min-h-[44px] px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm transition-colors disabled:opacity-60 inline-flex items-center gap-2 whitespace-nowrap ${
+              settings.isAcceptingOrders
+                ? 'bg-red-600 text-white hover:bg-red-700'
+                : 'bg-emerald-600 text-white hover:bg-emerald-700'
+            }`}
+          >
+            <Power className="w-4 h-4" />
+            <span>
+              {togglingRestaurantStatus
+                ? 'Updating Status...'
+                : settings.isAcceptingOrders
+                ? 'Close Restaurant'
+                : 'Open Restaurant'}
+            </span>
+          </button>
+        </div>
+      </section>
+
       {/* Prominent Continuous Incoming Paid-Order Verification Panel */}
       {unacceptedOrders.length > 0 && (
         <section
@@ -1290,16 +1728,27 @@ export function AdminDashboardPage() {
                       </div>
 
                       <div className="text-xs text-zinc-700">
-                        <p className="font-semibold text-zinc-900 mb-1">Items &amp; Quantities:</p>
+                        <div className="flex flex-wrap items-center gap-2 mb-1">
+                          <p className="font-semibold text-zinc-900">Items &amp; Quantities:</p>
+                          {order.hasPreOrderItems && order.preOrderDatesSummary && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 text-[11px] font-bold">
+                              PRE-ORDER: {order.preOrderDatesSummary}
+                            </span>
+                          )}
+                        </div>
                         {fetchedItems && fetchedItems.length > 0 ? (
                           <ul className="space-y-0.5 pl-1">
                             {fetchedItems.map((it) => (
                               <li key={it.id} className="flex items-center justify-between max-w-md gap-3">
                                 <span>
                                   {it.quantity} × {it.name}
-                                  {it.selectedFlavour ? ` (${it.selectedFlavour})` : ''}
+                                  {it.selectedWeightLabel ? ` (${it.selectedWeightLabel})` : ''}
+                                  {it.selectedFlavour ? ` · ${it.selectedFlavour}` : ''}
+                                  {it.scheduledDeliveryDate
+                                    ? ` · Delivery: ${formatDeliveryDateDisplay(it.scheduledDeliveryDate)}`
+                                    : ''}
                                 </span>
-                                <span className="font-mono tabular-nums text-zinc-900">
+                                <span className="font-mono tabular-nums text-zinc-900 shrink-0">
                                   {formatRupees(it.lineTotal)}
                                 </span>
                               </li>
@@ -1453,6 +1902,7 @@ export function AdminDashboardPage() {
           return [
             { id: 'overview', label: 'Overview', icon: BarChart3, badge: 0 },
             { id: 'orders', label: `Orders (${allOrders.length})`, icon: ClipboardList, badge: 0 },
+            { id: 'accounts', label: 'Business Accounts & GST', icon: Landmark, badge: 0 },
             { id: 'inventory', label: 'Inventory / Stock', icon: Boxes, badge: alertStockCount },
             { id: 'food', label: 'Food Menu', icon: UtensilsCrossed, badge: 0 },
             { id: 'cakes', label: 'Cakes', icon: Cake, badge: 0 },
@@ -1521,7 +1971,7 @@ export function AdminDashboardPage() {
               <div className="text-sm text-amber-950">
                 <p className="font-semibold">Initialize Firestore Menu Catalog</p>
                 <p className="text-xs mt-0.5">
-                  Sync the official 26 Food Menu items and 3 Cakes into Firestore so edits reflect live.
+                  Sync the official {INITIAL_FOOD_MENU.length} Food Menu items and {INITIAL_CAKE_MENU.length} Cakes into Firestore so edits reflect live.
                 </p>
               </div>
               <div className="flex gap-2">
@@ -1636,6 +2086,14 @@ export function AdminDashboardPage() {
                           <span className="uppercase font-semibold">
                             Payment: {order.paymentStatus}
                           </span>
+                          {order.razorpayOrderId && (
+                            <>
+                              <span>·</span>
+                              <span className="font-mono text-[11px]">
+                                Rzp Order: {order.razorpayOrderId}
+                              </span>
+                            </>
+                          )}
                           {order.razorpayPaymentId && (
                             <>
                               <span>·</span>
@@ -1682,16 +2140,27 @@ export function AdminDashboardPage() {
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-zinc-600">
                       <div className="space-y-1">
-                        <p className="font-semibold text-zinc-900">Ordered Items</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-semibold text-zinc-900">Ordered Items</p>
+                          {order.hasPreOrderItems && order.preOrderDatesSummary && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 text-[10px] font-bold">
+                              PRE-ORDER: {order.preOrderDatesSummary}
+                            </span>
+                          )}
+                        </div>
                         {orderItems && orderItems.length > 0 ? (
                           <ul className="space-y-0.5">
                             {orderItems.map((it) => (
                               <li key={it.id} className="flex justify-between gap-2 max-w-md">
                                 <span>
                                   {it.quantity} × {it.name}
-                                  {it.selectedFlavour ? ` (${it.selectedFlavour})` : ''}
+                                  {it.selectedWeightLabel ? ` (${it.selectedWeightLabel})` : ''}
+                                  {it.selectedFlavour ? ` · ${it.selectedFlavour}` : ''}
+                                  {it.scheduledDeliveryDate
+                                    ? ` · Delivery: ${formatDeliveryDateDisplay(it.scheduledDeliveryDate)}`
+                                    : ''}
                                 </span>
-                                <span className="font-mono text-zinc-900">
+                                <span className="font-mono text-zinc-900 shrink-0">
                                   {formatRupees(it.lineTotal)}
                                 </span>
                               </li>
@@ -1833,7 +2302,7 @@ export function AdminDashboardPage() {
                           </label>
                           <input
                             type="number"
-                            min={5}
+                            min={1}
                             max={1440}
                             value={edit.minutes}
                             onChange={(e) =>
@@ -1880,6 +2349,29 @@ export function AdminDashboardPage() {
                           ))}
                         </div>
                       </div>
+                    ) : order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED' ? (
+                      <div className="pt-3 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-3">
+                        <p className="text-xs text-zinc-600">
+                          Awaiting verified Razorpay capture before kitchen confirmation.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={Boolean(reconcilingOrderIds[order.orderId])}
+                          onClick={() => handleReconcileOrderPayment(order)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-zinc-900 text-white text-xs font-semibold rounded-lg hover:bg-[#E88D14] hover:text-black transition-colors disabled:opacity-60"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${
+                              reconcilingOrderIds[order.orderId] ? 'animate-spin' : ''
+                            }`}
+                          />
+                          <span>
+                            {reconcilingOrderIds[order.orderId]
+                              ? 'Checking Razorpay...'
+                              : 'Reconcile with Razorpay'}
+                          </span>
+                        </button>
+                      </div>
                     ) : null}
                   </div>
                 );
@@ -1900,10 +2392,15 @@ export function AdminDashboardPage() {
                 onClick={handleSeedOfficialFoodMenu}
                 className="text-xs font-semibold text-[#D97706] hover:underline"
               >
-                Sync 26 Official Items
+                Sync {INITIAL_FOOD_MENU.length} Official Items
               </button>
             </div>
             <form onSubmit={handleSaveFoodItem} className="space-y-3">
+              {foodFormError && (
+                <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                  {foodFormError}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-zinc-700 mb-1">Item Name *</label>
                 <input
@@ -1916,7 +2413,7 @@ export function AdminDashboardPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">Category</label>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">Primary Category</label>
                   <select
                     value={foodForm.category}
                     onChange={(e) => setFoodForm((p) => ({ ...p, category: e.target.value }))}
@@ -1937,6 +2434,35 @@ export function AdminDashboardPage() {
                     value={foodForm.quantityLabel}
                     onChange={(e) => setFoodForm((p) => ({ ...p, quantityLabel: e.target.value }))}
                     className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Also Display Under (comma-sep)
+                  </label>
+                  <input
+                    type="text"
+                    value={foodForm.categoriesCsv}
+                    onChange={(e) => setFoodForm((p) => ({ ...p, categoriesCsv: e.target.value }))}
+                    placeholder="e.g. Desserts, Cakes"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Preparation Time (Minutes) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    required
+                    value={foodForm.prepTimeMinutes}
+                    onChange={(e) => setFoodForm((p) => ({ ...p, prepTimeMinutes: e.target.value }))}
+                    placeholder="e.g. 30"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs font-mono"
                   />
                 </div>
               </div>
@@ -2091,29 +2617,31 @@ export function AdminDashboardPage() {
                       {item.name}{' '}
                       <span className="text-xs font-normal text-zinc-500">({item.quantityLabel})</span>
                     </p>
-                    <p className="text-xs text-zinc-500">
-                      {item.category} · Original ₹{item.originalPrice} (Displayed ₹
-                      {item.originalPrice + settings.autoDiscountPerItem})
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFoodForm({
-                          id: item.id,
-                          name: item.name,
-                          category: item.category,
-                          quantityLabel: item.quantityLabel,
-                          originalPrice: item.originalPrice,
-                          description: item.description || '',
-                          imageUrl: item.imageUrl || '',
-                          imageDerivativeUrl: item.imageDerivativeUrl || '',
-                          mediaId: item.mediaId || '',
-                          available: item.available,
-                          sortOrder: item.sortOrder,
-                        })
-                      }
+                      <p className="text-xs text-zinc-500">
+                        {getProductCategories(item).join(' · ')} · Original ₹{item.originalPrice} ·{' '}
+                        {formatPrepTimeLabel(item.prepTimeMinutes || settings.defaultPrepMinutes || 30)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFoodForm({
+                            id: item.id,
+                            name: item.name,
+                            category: item.category,
+                            categoriesCsv: getProductCategories(item).join(', '),
+                            quantityLabel: item.quantityLabel,
+                            originalPrice: item.originalPrice,
+                            prepTimeMinutes: item.prepTimeMinutes ? String(item.prepTimeMinutes) : '30',
+                            description: item.description || '',
+                            imageUrl: item.imageUrl || '',
+                            imageDerivativeUrl: item.imageDerivativeUrl || '',
+                            mediaId: item.mediaId || '',
+                            available: item.available,
+                            sortOrder: item.sortOrder,
+                          })
+                        }
                       className="px-2.5 py-1 text-xs border border-zinc-300 rounded-md"
                     >
                       Edit
@@ -2160,6 +2688,11 @@ export function AdminDashboardPage() {
               </button>
             </div>
             <form onSubmit={handleSaveCakeItem} className="space-y-3">
+              {cakeFormError && (
+                <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                  {cakeFormError}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-zinc-700 mb-1">Cake Name *</label>
                 <input
@@ -2178,13 +2711,14 @@ export function AdminDashboardPage() {
                     onChange={(e) =>
                       setCakeForm((p) => ({
                         ...p,
-                        cakeType: e.target.value as 'bento' | 'sicle' | 'party',
+                        cakeType: e.target.value as CakeType,
                       }))
                     }
                     className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
                   >
                     <option value="bento">Bento Cake</option>
                     <option value="sicle">Cake Sicles</option>
+                    <option value="truffle">Chocolate Truffle Cake (Pre-Order)</option>
                     <option value="party">Party Cake (WhatsApp)</option>
                   </select>
                 </div>
@@ -2201,6 +2735,49 @@ export function AdminDashboardPage() {
                       setCakeForm((p) => ({ ...p, originalPrice: Number(e.target.value) }))
                     }
                     className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Preparation Time (Minutes) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    required
+                    value={cakeForm.prepTimeMinutes}
+                    onChange={(e) =>
+                      setCakeForm((p) => ({ ...p, prepTimeMinutes: e.target.value }))
+                    }
+                    placeholder="e.g. 60"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Categories (comma-sep)
+                  </label>
+                  <input
+                    type="text"
+                    value={cakeForm.categoriesCsv}
+                    onChange={(e) => setCakeForm((p) => ({ ...p, categoriesCsv: e.target.value }))}
+                    placeholder="Cakes, Desserts"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Price Unit (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={cakeForm.priceUnit}
+                    onChange={(e) => setCakeForm((p) => ({ ...p, priceUnit: e.target.value }))}
+                    placeholder="e.g. per kg"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
                   />
                 </div>
               </div>
@@ -2331,6 +2908,16 @@ export function AdminDashboardPage() {
                 <label className="flex items-center gap-1.5">
                   <input
                     type="checkbox"
+                    checked={cakeForm.isPreOrderOnly}
+                    onChange={(e) =>
+                      setCakeForm((p) => ({ ...p, isPreOrderOnly: e.target.checked }))
+                    }
+                  />
+                  <span>Pre-Order Only (Min 1 Day Notice)</span>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
                     checked={cakeForm.eligibleForAutoDiscount}
                     onChange={(e) =>
                       setCakeForm((p) => ({ ...p, eligibleForAutoDiscount: e.target.checked }))
@@ -2358,7 +2945,12 @@ export function AdminDashboardPage() {
                       {cake.name} — ₹{cake.originalPrice} {cake.priceUnit || ''}
                     </p>
                     <p className="text-xs text-zinc-500">
-                      {cake.orderableOnline ? 'Online Checkout' : 'WhatsApp Enquiry Only'} ·{' '}
+                      {cake.isPreOrderOnly
+                        ? 'Pre-Order Only (Min 1 Day Notice)'
+                        : cake.orderableOnline
+                        ? 'Online Checkout'
+                        : 'WhatsApp Enquiry Only'}{' '}
+                      · {cake.prepTimeMinutes ? `${cake.prepTimeMinutes} min prep` : '60 min prep'} ·{' '}
                       {cake.notice}
                     </p>
                   </div>
@@ -2370,11 +2962,16 @@ export function AdminDashboardPage() {
                           id: cake.id,
                           name: cake.name,
                           cakeType: cake.cakeType,
+                          categoriesCsv: getProductCategories(cake).join(', '),
                           quantityLabel: cake.quantityLabel,
                           originalPrice: cake.originalPrice,
+                          prepTimeMinutes: cake.prepTimeMinutes ? String(cake.prepTimeMinutes) : '60',
                           priceUnit: cake.priceUnit || '',
                           flavoursCsv: (cake.flavours || []).join(', '),
                           notice: cake.notice || '',
+                          isPreOrderOnly: Boolean(cake.isPreOrderOnly),
+                          minAdvanceDays: cake.minAdvanceDays || 1,
+                          weightOptions: cake.weightOptions,
                           orderableOnline: cake.orderableOnline,
                           eligibleForAutoDiscount: cake.eligibleForAutoDiscount,
                           description: cake.description || '',
@@ -2847,11 +3444,12 @@ export function AdminDashboardPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
                 <div>
                   <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                    Prep Mins
+                    Default Prep Mins
                   </label>
                   <input
                     type="number"
-                    min={5}
+                    min={1}
+                    max={1440}
                     value={settingsForm.defaultPrepMinutes}
                     onChange={(e) =>
                       setSettingsForm((p) => ({
@@ -2895,6 +3493,45 @@ export function AdminDashboardPage() {
                   </button>
                 </div>
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Multi-Item Prep Time Formula
+                  </label>
+                  <select
+                    value={settingsForm.prepCalculationMethod}
+                    onChange={(e) =>
+                      setSettingsForm((p) => ({
+                        ...p,
+                        prepCalculationMethod: e.target.value as 'max' | 'sum' | 'max_plus_buffer',
+                      }))
+                    }
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs bg-white"
+                  >
+                    <option value="max">Parallel Kitchen (Highest item time)</option>
+                    <option value="max_plus_buffer">Highest item time + Buffer</option>
+                    <option value="sum">Sequential Kitchen (Sum of item times)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Extra Buffer Mins (if Highest + Buffer)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    value={settingsForm.prepBufferMinutes}
+                    onChange={(e) =>
+                      setSettingsForm((p) => ({
+                        ...p,
+                        prepBufferMinutes: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs font-mono"
+                  />
+                </div>
+              </div>
               <label className="flex items-center gap-2 text-xs font-medium text-zinc-800 pt-1">
                 <input
                   type="checkbox"
@@ -2903,7 +3540,7 @@ export function AdminDashboardPage() {
                     setSettingsForm((p) => ({ ...p, isAcceptingOrders: e.target.checked }))
                   }
                 />
-                <span>Accepting New Online Orders</span>
+                <span>Accepting New Online Orders (Synced with Master Switch above)</span>
               </label>
 
               <div className="pt-4 mt-2 border-t border-zinc-200 space-y-3">
@@ -2921,7 +3558,7 @@ export function AdminDashboardPage() {
                       onChange={(e) =>
                         setSettingsForm((p) => ({ ...p, studioPhone: e.target.value }))
                       }
-                      placeholder="Optional business mobile"
+                      placeholder="+91 7483000209"
                       className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs font-mono"
                     />
                   </div>
@@ -2935,7 +3572,7 @@ export function AdminDashboardPage() {
                       onChange={(e) =>
                         setSettingsForm((p) => ({ ...p, studioEmail: e.target.value }))
                       }
-                      placeholder="Optional studio email"
+                      placeholder="pixelcraftstudio039@gmail.com"
                       className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
                     />
                   </div>
@@ -3089,6 +3726,16 @@ export function AdminDashboardPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB 11: BUSINESS ACCOUNTS & GST */}
+      {activeTab === 'accounts' && (
+        <BusinessAccountsModule
+          role={adminRole || 'super_admin'}
+          foodMenu={foodMenu}
+          cakeMenu={cakeMenu}
+          getAdminApiAuthHeaders={getAdminApiAuthHeaders}
+        />
       )}
     </div>
   );

@@ -46,6 +46,8 @@ export const CAKES_CELEBRATION_IMAGE_URL = '/src/assets/images/cakes_bento_celeb
 export const BENTO_CAKE_IMAGE_URL = '/src/assets/images/single_bento_cake_1795667464007.jpg';
 export const CAKE_SICLES_IMAGE_URL = '/src/assets/images/chocolate_cake_sicles_1795667555228.jpg';
 export const CUSTOM_PARTY_CAKE_IMAGE_URL = '/src/assets/images/bespoke_party_cake_1795667583679.jpg';
+export const BROWNIE_BITES_DIP_IMAGE_URL = '/src/assets/images/brownie_bites_dip_1796117671453.jpg';
+export const CHOCOLATE_TRUFFLE_CAKE_IMAGE_URL = '/src/assets/images/chocolate_truffle_cake_1796117671116.jpg';
 
 const LEGACY_SEED_IMAGE_URLS = new Set([
   HERO_IMAGE_URL,
@@ -62,12 +64,18 @@ const LEGACY_SEED_IMAGE_URLS = new Set([
   CAKES_CELEBRATION_IMAGE_URL,
 ]);
 
+const NO_THUMB_IMAGES = new Set([
+  'hero_zaikora_spread_1795258915804',
+  'brownie_bites_dip_1796117671453',
+  'chocolate_truffle_cake_1796117671116',
+]);
+
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
   if (!rawUrl) return undefined;
   const trimmed = rawUrl.trim();
   const match = trimmed.match(/^\/src\/assets\/images\/([^/]+)\.jpg$/i);
   if (!match) return undefined;
-  if (match[1] === 'hero_zaikora_spread_1795258915804') return undefined;
+  if (NO_THUMB_IMAGES.has(match[1])) return undefined;
   return `/src/assets/images/thumbs/${match[1]}.webp`;
 }
 
@@ -186,6 +194,9 @@ export function getDishAuthenticDefaultImage(
   }
 
   // Desserts
+  if (lowerId === 'brownie-bites-with-chocolate-dip' || lowerName.includes('brownie bites')) {
+    return BROWNIE_BITES_DIP_IMAGE_URL;
+  }
   if (lowerId.includes('brownie') || lowerName.includes('brownie')) {
     return BROWNIE_IMAGE_URL;
   }
@@ -208,6 +219,7 @@ export function getDishAuthenticDefaultImage(
   if (category === 'Evening Snacks – Pizza Corner') return CHICKEN_PIZZA_IMAGE_URL;
   if (category === 'Seafood Specials') return BANGUDE_FISH_TAWA_FRY_IMAGE_URL;
   if (category === 'Desserts') return GAJAR_HALWA_IMAGE_URL;
+  if (category === 'Cakes') return CHOCOLATE_TRUFFLE_CAKE_IMAGE_URL;
 
   return null;
 }
@@ -220,6 +232,9 @@ export function getCakeAuthenticDefaultImage(
   const lowerId = (id || '').toLowerCase();
   const lowerName = (name || '').toLowerCase();
 
+  if (cakeType === 'truffle' || lowerId.includes('truffle') || lowerName.includes('truffle')) {
+    return CHOCOLATE_TRUFFLE_CAKE_IMAGE_URL;
+  }
   if (cakeType === 'bento' || lowerId.includes('bento') || lowerName.includes('bento')) {
     return BENTO_CAKE_IMAGE_URL;
   }
@@ -429,7 +444,30 @@ export const FOOD_CATEGORIES: FoodCategory[] = [
   'Pasta Corner',
   'Additional Snacks',
   'Desserts',
+  'Cakes',
 ];
+
+export function getProductCategories(item: { category?: string; categories?: string[] }): string[] {
+  const result: string[] = [];
+  if (typeof item.category === 'string' && item.category.trim()) {
+    result.push(item.category.trim());
+  }
+  if (Array.isArray(item.categories)) {
+    for (const entry of item.categories) {
+      if (typeof entry === 'string' && entry.trim() && !result.includes(entry.trim())) {
+        result.push(entry.trim());
+      }
+    }
+  }
+  return result;
+}
+
+export function productBelongsToCategory(
+  item: { category?: string; categories?: string[] },
+  targetCategory: string
+): boolean {
+  return getProductCategories(item).includes(targetCategory);
+}
 
 export const DEFAULT_SETTINGS: RestaurantSettings = {
   brandName: BRAND_NAME,
@@ -438,13 +476,15 @@ export const DEFAULT_SETTINGS: RestaurantSettings = {
   contactPhone: '+91 8970007665',
   contactEmail: 'contact.zaikoraventures@gmail.com',
   defaultPrepMinutes: DEFAULT_PREP_MINUTES,
+  prepCalculationMethod: 'max',
+  prepBufferMinutes: 10,
   deliveryCharge: DEFAULT_DELIVERY_CHARGE,
   handlingCharge: DEFAULT_HANDLING_CHARGE,
   autoDiscountPerItem: AUTO_DISCOUNT_PER_ITEM,
   isAcceptingOrders: true,
   collectionNotice: COLLECTION_NOTICE,
-  studioPhone: '',
-  studioEmail: '',
+  studioPhone: '+91 7483000209',
+  studioEmail: 'pixelcraftstudio039@gmail.com',
   studioInstagram: 'https://www.instagram.com/pixel_craft1studio/',
 };
 
@@ -554,6 +594,8 @@ export function getCategoryImage(category: string): string {
       return VADA_PAV_IMAGE_URL;
     case 'Desserts':
       return GAJAR_HALWA_IMAGE_URL;
+    case 'Cakes':
+      return CHOCOLATE_TRUFFLE_CAKE_IMAGE_URL;
     default:
       return BIRYANI_TANDOORI_IMAGE_URL;
   }
@@ -567,6 +609,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Starters',
     quantityLabel: '6 pieces',
     originalPrice: 240,
+    prepTimeMinutes: 25,
     description: 'Tender chicken strips marinated in traditional tandoori spices and seared golden.',
     imageUrl: TANDOORI_STRIPS_IMAGE_URL,
     available: true,
@@ -578,6 +621,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Starters',
     quantityLabel: '6 pieces',
     originalPrice: 270,
+    prepTimeMinutes: 25,
     description: 'Crispy spiced chicken strips dusted with house peri peri seasoning.',
     imageUrl: PERI_PERI_STRIPS_IMAGE_URL,
     available: true,
@@ -591,6 +635,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Main Course – Lunch & Dinner',
     quantityLabel: '2 chicken pieces',
     originalPrice: 150,
+    prepTimeMinutes: 60,
     description: 'Fragrant short-grain jeera samba rice layered with slow-cooked spiced chicken and caramelized onions.',
     imageUrl: BIRYANI_TANDOORI_IMAGE_URL,
     available: true,
@@ -602,6 +647,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Main Course – Lunch & Dinner',
     quantityLabel: '1 plate',
     originalPrice: 60,
+    prepTimeMinutes: 20,
     description: 'Steamed fluffy white rice prepared fresh to order.',
     imageUrl: WHITE_RICE_IMAGE_URL,
     available: true,
@@ -613,6 +659,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Main Course – Lunch & Dinner',
     quantityLabel: '3 pieces',
     originalPrice: 140,
+    prepTimeMinutes: 35,
     description: 'Char-kissed tandoori chicken simmered in a rich aromatic masala.',
     imageUrl: CHICKEN_TANDOORI_MASALA_IMAGE_URL,
     available: true,
@@ -624,6 +671,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Main Course – Lunch & Dinner',
     quantityLabel: '1 piece',
     originalPrice: 15,
+    prepTimeMinutes: 15,
     description: 'Soft whole-wheat homestyle chapati cooked fresh on the tawa.',
     imageUrl: CHAPATI_IMAGE_URL,
     available: true,
@@ -637,6 +685,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Seafood Specials',
     quantityLabel: '1 serving',
     originalPrice: 130,
+    prepTimeMinutes: 30,
     description: 'Fresh mackerel marinated in coastal red masala and pan-seared on a hot tawa.',
     imageUrl: BANGUDE_FISH_TAWA_FRY_IMAGE_URL,
     available: true,
@@ -648,6 +697,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Seafood Specials',
     quantityLabel: '1 serving',
     originalPrice: 150,
+    prepTimeMinutes: 35,
     description: 'Authentic tangy and spicy Mangalorean Bangda (mackerel) coastal fish curry.',
     imageUrl: FISH_PULI_MUNCHI_IMAGE_URL,
     available: true,
@@ -659,6 +709,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Seafood Specials',
     quantityLabel: '1 piece',
     originalPrice: 12,
+    prepTimeMinutes: 20,
     description: 'Delicate, paper-thin lacy rice crepes pairing effortlessly with coastal curries.',
     imageUrl: NEER_DOSA_IMAGE_URL,
     available: true,
@@ -670,6 +721,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Seafood Specials',
     quantityLabel: '1 plate',
     originalPrice: 60,
+    prepTimeMinutes: 20,
     description: 'Steamed white rice ideal alongside Bangda Fish Pulimunchu.',
     imageUrl: WHITE_RICE_IMAGE_URL,
     available: true,
@@ -683,6 +735,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Evening Snacks – Pizza Corner',
     quantityLabel: '8 inches',
     originalPrice: 220,
+    prepTimeMinutes: 30,
     description: 'Hand-stretched 8-inch crust topped with spiced roasted chicken and melted mozzarella.',
     imageUrl: CHICKEN_PIZZA_IMAGE_URL,
     available: true,
@@ -694,6 +747,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Evening Snacks – Pizza Corner',
     quantityLabel: '8 inches',
     originalPrice: 180,
+    prepTimeMinutes: 25,
     description: '8-inch crisp pizza topped with fresh garden vegetables and rich tomato sauce.',
     imageUrl: VEG_PIZZA_IMAGE_URL,
     available: true,
@@ -705,6 +759,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Evening Snacks – Pizza Corner',
     quantityLabel: '8 inches',
     originalPrice: 220,
+    prepTimeMinutes: 30,
     description: '8-inch pizza loaded with marinated cottage cheese cubes and mozzarella.',
     imageUrl: PANEER_PIZZA_IMAGE_URL,
     available: true,
@@ -716,6 +771,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Evening Snacks – Pizza Corner',
     quantityLabel: '3 pieces',
     originalPrice: 220,
+    prepTimeMinutes: 25,
     description: 'Trio of bite-sized chicken pizzas baked golden for evening cravings.',
     imageUrl: MINI_CHICKEN_PIZZA_IMAGE_URL,
     available: true,
@@ -727,6 +783,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Evening Snacks – Pizza Corner',
     quantityLabel: '3 pieces',
     originalPrice: 200,
+    prepTimeMinutes: 25,
     description: 'Three crisp mini vegetable pizzas topped with melted cheese.',
     imageUrl: MINI_VEG_PIZZA_IMAGE_URL,
     available: true,
@@ -740,6 +797,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Burger Corner',
     quantityLabel: '3 pieces/plate',
     originalPrice: 120,
+    prepTimeMinutes: 25,
     description: 'Three slider-sized crispy chicken burgers in toasted brioche buns.',
     imageUrl: MINI_CHICKEN_BURGER_IMAGE_URL,
     available: true,
@@ -751,6 +809,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Burger Corner',
     quantityLabel: '3 pieces/plate',
     originalPrice: 100,
+    prepTimeMinutes: 25,
     description: 'Three golden vegetable patty sliders served with signature sauce.',
     imageUrl: MINI_VEG_BURGER_IMAGE_URL,
     available: true,
@@ -764,6 +823,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Fries Corner',
     quantityLabel: '1 serving',
     originalPrice: 70,
+    prepTimeMinutes: 15,
     description: 'Crisp golden potato fries lightly finished with sea salt.',
     imageUrl: SALTED_FRIES_IMAGE_URL,
     available: true,
@@ -775,6 +835,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Fries Corner',
     quantityLabel: '1 serving',
     originalPrice: 80,
+    prepTimeMinutes: 15,
     description: 'Crispy fries tossed in tangy, smoky peri peri spice blend.',
     imageUrl: PERI_PERI_FRIES_IMAGE_URL,
     available: true,
@@ -786,6 +847,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Fries Corner',
     quantityLabel: '1 serving',
     originalPrice: 160,
+    prepTimeMinutes: 25,
     description: 'Golden fries topped with seasoned chicken, creamy sauce, and melted cheese.',
     imageUrl: LOADED_FRIES_IMAGE_URL,
     available: true,
@@ -799,6 +861,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Pasta Corner',
     quantityLabel: '1 serving',
     originalPrice: 150,
+    prepTimeMinutes: 25,
     description: 'Penne tossed with tender chicken in a velvety garlic herb cream sauce.',
     imageUrl: CHICKEN_PASTA_IMAGE_URL,
     available: true,
@@ -810,6 +873,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Pasta Corner',
     quantityLabel: '1 serving',
     originalPrice: 120,
+    prepTimeMinutes: 25,
     description: 'Creamy white sauce pasta folded with sautéed seasonal vegetables.',
     imageUrl: VEG_PASTA_IMAGE_URL,
     available: true,
@@ -823,6 +887,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Additional Snacks',
     quantityLabel: '1 piece',
     originalPrice: 40,
+    prepTimeMinutes: 15,
     description: 'Classic spiced potato fritter tucked inside soft pav with garlic chutney.',
     imageUrl: VADA_PAV_IMAGE_URL,
     available: true,
@@ -836,6 +901,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Desserts',
     quantityLabel: '100 grams',
     originalPrice: 100,
+    prepTimeMinutes: 10,
     description: 'Slow-simmered red carrot pudding enriched with khoya, ghee, and nuts.',
     imageUrl: GAJAR_HALWA_IMAGE_URL,
     available: true,
@@ -847,6 +913,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Desserts',
     quantityLabel: '100 grams',
     originalPrice: 60,
+    prepTimeMinutes: 10,
     description: 'Silky saffron-cardamom rice pudding chilled in traditional style.',
     imageUrl: SHAHI_FIRNI_IMAGE_URL,
     available: true,
@@ -858,10 +925,25 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     category: 'Desserts',
     quantityLabel: '1 piece',
     originalPrice: 70,
+    prepTimeMinutes: 10,
     description: 'Rich baked Nawabi sweet crafted with slow-cooked milk solids and cardamom.',
     imageUrl: ANDE_KI_MITHAI_IMAGE_URL,
     available: true,
     sortOrder: 26,
+  },
+  {
+    id: 'brownie-bites-with-chocolate-dip',
+    name: 'Brownie Bites with Chocolate Dip',
+    category: 'Desserts',
+    categories: ['Desserts', 'Cakes'],
+    quantityLabel: '1 plate',
+    originalPrice: 170,
+    prepTimeMinutes: 60,
+    description:
+      'Small, soft, rich brownie-style cake pieces cut into bite-sized cubes, served with a separate container of smooth melted chocolate dip. Customers can dip the brownie bites into the chocolate sauce and enjoy.',
+    imageUrl: BROWNIE_BITES_DIP_IMAGE_URL,
+    available: true,
+    sortOrder: 27,
   },
 ];
 
@@ -873,6 +955,7 @@ export const INITIAL_CAKE_MENU: CakeMenuItem[] = [
     quantityLabel: '250 grams',
     originalPrice: 130,
     priceUnit: '250g cake',
+    prepTimeMinutes: 60,
     flavours: ['Red Velvet', 'Chocolate', 'Pineapple', 'Vanilla'],
     notice: 'Minimum ordering notice: one hour before.',
     orderableOnline: true,
@@ -889,6 +972,7 @@ export const INITIAL_CAKE_MENU: CakeMenuItem[] = [
     quantityLabel: '1 piece',
     originalPrice: 40,
     priceUnit: 'per piece',
+    prepTimeMinutes: 45,
     flavours: [],
     notice: 'Freshly coated artisan cake popsicles ready for online ordering.',
     orderableOnline: true,
@@ -905,6 +989,7 @@ export const INITIAL_CAKE_MENU: CakeMenuItem[] = [
     quantityLabel: 'Custom weight (per kg)',
     originalPrice: 500,
     priceUnit: 'per kg',
+    prepTimeMinutes: 180,
     flavours: [],
     notice: 'Party cakes and birthday cakes: order one day before.',
     orderableOnline: false,
@@ -914,5 +999,31 @@ export const INITIAL_CAKE_MENU: CakeMenuItem[] = [
     imageUrl: CUSTOM_PARTY_CAKE_IMAGE_URL,
     available: true,
     sortOrder: 3,
+  },
+  {
+    id: 'chocolate-truffle-cake',
+    name: 'Chocolate Truffle Cake',
+    cakeType: 'truffle',
+    categories: ['Cakes', 'Desserts'],
+    quantityLabel: 'per kg',
+    originalPrice: 800,
+    priceUnit: 'per kg',
+    prepTimeMinutes: 180,
+    weightOptions: [
+      { label: '500 grams', grams: 500, multiplier: 0.5 },
+      { label: '1 kilogram', grams: 1000, multiplier: 1 },
+      { label: '2 kilograms', grams: 2000, multiplier: 2 },
+    ],
+    isPreOrderOnly: true,
+    minAdvanceDays: 1,
+    flavours: [],
+    notice: 'Pre-order only — Order at least 1 day in advance.',
+    orderableOnline: true,
+    eligibleForAutoDiscount: false,
+    description:
+      'A rich, smooth chocolate truffle cake with chocolate ganache and a luxurious chocolate flavour. Made fresh upon advance order.',
+    imageUrl: CHOCOLATE_TRUFFLE_CAKE_IMAGE_URL,
+    available: true,
+    sortOrder: 4,
   },
 ];

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   collection,
@@ -21,14 +21,15 @@ import {
   ORDER_STATUS_SEQUENCE,
   PENDING_APPROVAL_CUSTOMER_MESSAGE,
 } from '../data/catalog';
+import { buildUnexpectedApiResponseError, parseApiResponse } from '../lib/api';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { formatDateTime, formatRupees } from '../lib/pricing';
+import { formatDateTime, formatDeliveryDateDisplay, formatRupees } from '../lib/pricing';
 import type { OrderItemRecord, OrderRecord, OrderStatusHistoryRecord } from '../types';
 
 export function TrackOrderPage() {
   const { orderId: routeOrderId } = useParams<{ orderId?: string }>();
   const navigate = useNavigate();
-  const { user, isCustomerAuthenticated, orders, notifications } = useApp();
+  const { user, isCustomerAuthenticated, orders, notifications, getApiAuthHeaders, clearCart } = useApp();
 
   const [lookupInput, setLookupInput] = useState(routeOrderId || '');
   const [trackedOrder, setTrackedOrder] = useState<OrderRecord | null>(null);
@@ -36,6 +37,12 @@ export function TrackOrderPage() {
   const [statusHistory, setStatusHistory] = useState<OrderStatusHistoryRecord[]>([]);
   const [loadingOrder, setLoadingOrder] = useState(false);
   const [trackError, setTrackError] = useState('');
+  const [reconcilingPayment, setReconcilingPayment] = useState(false);
+  const [reconcileNotice, setReconcileNotice] = useState<{
+    type: 'info' | 'error';
+    text: string;
+  } | null>(null);
+  const autoReconciledOrderIdsRef = useRef<Set<string>>(new Set());
 
   const activeOrderId = routeOrderId || orders[0]?.orderId || '';
 
@@ -144,6 +151,97 @@ export function TrackOrderPage() {
       unsubHistory();
     };
   }, [user, trackedOrder, activeOrderId]);
+
+  const reconcileOrderPayment = React.useCallback(
+    async (orderObj: OrderRecord, isManual: boolean) => {
+      if (!user || reconcilingPayment) return;
+      if (isManual) {
+        setReconcileNotice(null);
+      }
+      setReconcilingPayment(true);
+      try {
+        const headers = await getApiAuthHeaders();
+        const res = await fetch('/api/payments/reconcile', {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({
+            orderId: orderObj.orderId,
+            ...(orderObj.razorpayOrderId ? { razorpayOrderId: orderObj.razorpayOrderId } : {}),
+          }),
+        });
+        const parsed = await parseApiResponse<{
+          ok?: boolean;
+          reconciled?: boolean;
+          alreadyVerified?: boolean;
+          verified?: boolean;
+          status?: string;
+          message?: string;
+          error?: string;
+        }>(res);
+        if (!parsed.isJson || !parsed.data) {
+          if (isManual) {
+            setReconcileNotice({
+              type: 'error',
+              text: buildUnexpectedApiResponseError(res, 'Unable to verify payment status'),
+            });
+          }
+          return;
+        }
+        if (!res.ok) {
+          if (isManual) {
+            setReconcileNotice({
+              type: 'error',
+              text: parsed.data.error || 'Could not reconcile payment status with Razorpay.',
+            });
+          }
+          return;
+        }
+        if (parsed.data.reconciled && parsed.data.verified) {
+          if (!parsed.data.alreadyVerified) {
+            clearCart();
+          }
+          setReconcileNotice({
+            type: 'info',
+            text: parsed.data.message || 'Payment confirmed with Razorpay. Order sent for kitchen review.',
+          });
+        } else if (isManual) {
+          setReconcileNotice({
+            type: 'info',
+            text:
+              parsed.data.message ||
+              `No completed Razorpay payment was found yet (status: ${parsed.data.status || orderObj.status}). You can retry payment at checkout.`,
+          });
+        }
+      } catch (err) {
+        if (isManual) {
+          setReconcileNotice({
+            type: 'error',
+            text: err instanceof Error ? err.message : 'Unable to reach payment verification server.',
+          });
+        }
+      } finally {
+        setReconcilingPayment(false);
+      }
+    },
+    [user, reconcilingPayment, getApiAuthHeaders, clearCart]
+  );
+
+  useEffect(() => {
+    setReconcileNotice(null);
+  }, [activeOrderId]);
+
+  useEffect(() => {
+    if (!user || !isCustomerAuthenticated || !trackedOrder) return;
+    if (trackedOrder.status !== 'PAYMENT PENDING' && trackedOrder.status !== 'PAYMENT FAILED') {
+      return;
+    }
+    if (autoReconciledOrderIdsRef.current.has(trackedOrder.orderId)) {
+      return;
+    }
+    autoReconciledOrderIdsRef.current.add(trackedOrder.orderId);
+    void reconcileOrderPayment(trackedOrder, false);
+  }, [user, isCustomerAuthenticated, trackedOrder, reconcileOrderPayment]);
 
   const handleTrackSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -286,12 +384,32 @@ export function TrackOrderPage() {
                   <p className="text-amber-200/90">
                     This order has not been sent to the kitchen yet. Complete Razorpay payment to submit your order for kitchen approval.
                   </p>
-                  <Link
-                    to="/checkout"
-                    className="inline-flex items-center justify-center px-3 py-1.5 bg-[#E88D14] text-black font-bold rounded-lg text-[11px]"
-                  >
-                    Return to Checkout &amp; Pay
-                  </Link>
+                  <div className="flex flex-wrap gap-2">
+                    <Link
+                      to="/checkout"
+                      className="inline-flex items-center justify-center px-3 py-1.5 bg-[#E88D14] text-black font-bold rounded-lg text-[11px]"
+                    >
+                      Return to Checkout &amp; Pay
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={reconcilingPayment}
+                      onClick={() => trackedOrder && reconcileOrderPayment(trackedOrder, true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 border border-amber-400/50 text-amber-100 font-semibold rounded-lg text-[11px] disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${reconcilingPayment ? 'animate-spin' : ''}`} />
+                      <span>{reconcilingPayment ? 'Verifying...' : 'Verify Payment Status'}</span>
+                    </button>
+                  </div>
+                  {reconcileNotice && (
+                    <p
+                      className={`text-[11px] ${
+                        reconcileNotice.type === 'error' ? 'text-red-300' : 'text-amber-100'
+                      }`}
+                    >
+                      {reconcileNotice.text}
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -304,12 +422,32 @@ export function TrackOrderPage() {
                   <p className="text-red-200/90">
                     Your Razorpay payment did not complete or could not be verified. No order was confirmed. Please try again from your cart.
                   </p>
-                  <Link
-                    to="/cart"
-                    className="inline-flex items-center justify-center px-3 py-1.5 bg-white text-zinc-900 font-bold rounded-lg text-[11px]"
-                  >
-                    Go to Cart
-                  </Link>
+                  <div className="flex flex-wrap gap-2">
+                    <Link
+                      to="/checkout"
+                      className="inline-flex items-center justify-center px-3 py-1.5 bg-[#E88D14] text-black font-bold rounded-lg text-[11px]"
+                    >
+                      Retry Payment
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={reconcilingPayment}
+                      onClick={() => trackedOrder && reconcileOrderPayment(trackedOrder, true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white text-zinc-900 font-bold rounded-lg text-[11px] disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${reconcilingPayment ? 'animate-spin' : ''}`} />
+                      <span>{reconcilingPayment ? 'Checking...' : 'Verify Payment Status'}</span>
+                    </button>
+                  </div>
+                  {reconcileNotice && (
+                    <p
+                      className={`text-[11px] ${
+                        reconcileNotice.type === 'error' ? 'text-red-200' : 'text-amber-100'
+                      }`}
+                    >
+                      {reconcileNotice.text}
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -322,6 +460,11 @@ export function TrackOrderPage() {
                   <p className="leading-relaxed text-zinc-200">
                     {PENDING_APPROVAL_CUSTOMER_MESSAGE}
                   </p>
+                  {trackedOrder.reviewFlagged && trackedOrder.reviewFlagReason && (
+                    <p className="text-[11px] text-amber-200 pt-1">
+                      Note: {trackedOrder.reviewFlagReason}
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -390,7 +533,7 @@ export function TrackOrderPage() {
                 {!hidePrepEstimate && (
                   <span className="inline-flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5 text-[#E88D14]" />
-                    Prep: {trackedOrder.estimatedPrepMinutes} mins
+                    Prep: {trackedOrder.estimatedPrepMinutes} mins (delivery transit separate)
                   </span>
                 )}
                 <span>
@@ -472,17 +615,36 @@ export function TrackOrderPage() {
                   <span className="font-semibold text-zinc-900">Address:</span>{' '}
                   {trackedOrder.deliveryAddressSummary}
                 </p>
+                {trackedOrder.hasPreOrderItems && trackedOrder.preOrderDatesSummary && (
+                  <p className="text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
+                    <span className="font-bold">Scheduled Pre-Order Delivery:</span>{' '}
+                    {trackedOrder.preOrderDatesSummary}
+                  </p>
+                )}
               </div>
 
               <div className="pt-2 border-t border-zinc-100 space-y-1.5 text-xs">
                 {orderItems.length > 0 ? (
                   orderItems.map((item) => (
                     <div key={item.id} className="flex justify-between gap-2">
-                      <span className="text-zinc-700">
-                        {item.quantity} × {item.name}
-                        {item.selectedFlavour ? ` (${item.selectedFlavour})` : ''}
-                      </span>
-                      <span className="font-mono tabular-nums font-semibold text-zinc-900">
+                      <div className="text-zinc-700 min-w-0">
+                        <span>
+                          {item.quantity} × {item.name}
+                          {item.selectedWeightLabel ? ` (${item.selectedWeightLabel})` : ''}
+                          {item.selectedFlavour ? ` · ${item.selectedFlavour}` : ''}
+                        </span>
+                        {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
+                          <p className="text-[11px] font-medium text-zinc-500">
+                            Prep time: {item.prepTimeMinutes} mins
+                          </p>
+                        )}
+                        {item.scheduledDeliveryDate && (
+                          <p className="text-[11px] font-medium text-amber-800">
+                            Scheduled Delivery: {formatDeliveryDateDisplay(item.scheduledDeliveryDate)}
+                          </p>
+                        )}
+                      </div>
+                      <span className="font-mono tabular-nums font-semibold text-zinc-900 shrink-0">
                         {formatRupees(item.lineTotal)}
                       </span>
                     </div>
@@ -653,7 +815,7 @@ export function TrackOrderPage() {
               </div>
 
               {isPaymentPending && (
-                <div className="p-4 bg-amber-950/60 border border-amber-500/40 text-amber-100 rounded-xl text-sm space-y-2">
+                <div className="p-4 bg-amber-950/60 border border-amber-500/40 text-amber-100 rounded-xl text-sm space-y-2.5">
                   <p className="font-semibold flex items-center gap-2">
                     <Clock className="w-4 h-4 text-[#E88D14] shrink-0" />
                     <span>Payment Not Completed Yet</span>
@@ -661,17 +823,37 @@ export function TrackOrderPage() {
                   <p className="text-xs text-amber-200/90">
                     Your order has not been sent to the kitchen yet. Complete Razorpay payment at checkout to submit your order for kitchen approval.
                   </p>
-                  <Link
-                    to="/checkout"
-                    className="inline-flex items-center px-3.5 py-2 bg-[#E88D14] text-black font-bold rounded-lg text-xs"
-                  >
-                    Return to Checkout &amp; Pay
-                  </Link>
+                  <div className="flex flex-wrap gap-2">
+                    <Link
+                      to="/checkout"
+                      className="inline-flex items-center px-3.5 py-2 bg-[#E88D14] text-black font-bold rounded-lg text-xs"
+                    >
+                      Return to Checkout &amp; Pay
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={reconcilingPayment}
+                      onClick={() => trackedOrder && reconcileOrderPayment(trackedOrder, true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-zinc-900 border border-amber-400/50 text-amber-100 font-semibold rounded-lg text-xs disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${reconcilingPayment ? 'animate-spin' : ''}`} />
+                      <span>{reconcilingPayment ? 'Verifying...' : 'Verify Payment Status'}</span>
+                    </button>
+                  </div>
+                  {reconcileNotice && (
+                    <p
+                      className={`text-xs ${
+                        reconcileNotice.type === 'error' ? 'text-red-300' : 'text-amber-100'
+                      }`}
+                    >
+                      {reconcileNotice.text}
+                    </p>
+                  )}
                 </div>
               )}
 
               {isPaymentFailed && (
-                <div className="p-4 bg-red-950/70 border border-red-500/50 text-red-100 rounded-xl text-sm space-y-2">
+                <div className="p-4 bg-red-950/70 border border-red-500/50 text-red-100 rounded-xl text-sm space-y-2.5">
                   <p className="font-semibold flex items-center gap-2">
                     <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
                     <span>Payment Failed — Order Not Confirmed</span>
@@ -679,12 +861,32 @@ export function TrackOrderPage() {
                   <p className="text-xs text-red-200/90">
                     Your Razorpay payment did not succeed or failed signature verification. This order was not placed with the kitchen.
                   </p>
-                  <Link
-                    to="/cart"
-                    className="inline-flex items-center px-3.5 py-2 bg-white text-zinc-900 font-bold rounded-lg text-xs"
-                  >
-                    Return to Cart
-                  </Link>
+                  <div className="flex flex-wrap gap-2">
+                    <Link
+                      to="/checkout"
+                      className="inline-flex items-center px-3.5 py-2 bg-[#E88D14] text-black font-bold rounded-lg text-xs"
+                    >
+                      Retry Payment
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={reconcilingPayment}
+                      onClick={() => trackedOrder && reconcileOrderPayment(trackedOrder, true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white text-zinc-900 font-bold rounded-lg text-xs disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${reconcilingPayment ? 'animate-spin' : ''}`} />
+                      <span>{reconcilingPayment ? 'Checking...' : 'Verify Payment Status'}</span>
+                    </button>
+                  </div>
+                  {reconcileNotice && (
+                    <p
+                      className={`text-xs ${
+                        reconcileNotice.type === 'error' ? 'text-red-200' : 'text-amber-100'
+                      }`}
+                    >
+                      {reconcileNotice.text}
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -697,6 +899,11 @@ export function TrackOrderPage() {
                   <p className="text-xs leading-relaxed text-zinc-200">
                     {PENDING_APPROVAL_CUSTOMER_MESSAGE}
                   </p>
+                  {trackedOrder.reviewFlagged && trackedOrder.reviewFlagReason && (
+                    <p className="text-xs text-amber-200 pt-1">
+                      Note: {trackedOrder.reviewFlagReason}
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -760,7 +967,7 @@ export function TrackOrderPage() {
                 {!hidePrepEstimate && (
                   <span className="inline-flex items-center gap-1.5">
                     <Clock className="w-3.5 h-3.5 text-[#E88D14]" />
-                    Estimated preparation: {trackedOrder.estimatedPrepMinutes} minutes
+                    Estimated preparation: {trackedOrder.estimatedPrepMinutes} minutes (delivery transit separate)
                   </span>
                 )}
                 <span>
@@ -846,6 +1053,12 @@ export function TrackOrderPage() {
                   <span className="font-semibold text-zinc-900">Location:</span>{' '}
                   {trackedOrder.deliveryAddressSummary}
                 </p>
+                {trackedOrder.hasPreOrderItems && trackedOrder.preOrderDatesSummary && (
+                  <p className="text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 font-medium">
+                    <span className="font-bold">Scheduled Pre-Order Delivery:</span>{' '}
+                    {trackedOrder.preOrderDatesSummary}
+                  </p>
+                )}
               </div>
 
               <div className="pt-3 border-t border-zinc-100 space-y-2">
@@ -854,11 +1067,24 @@ export function TrackOrderPage() {
                   <ul className="space-y-2 text-sm">
                     {orderItems.map((item) => (
                       <li key={item.id} className="flex justify-between gap-3">
-                        <span className="text-zinc-700">
-                          {item.quantity} × {item.name}
-                          {item.selectedFlavour ? ` (${item.selectedFlavour})` : ''}
-                        </span>
-                        <span className="font-mono tabular-nums font-medium text-zinc-900">
+                        <div className="text-zinc-700 min-w-0">
+                          <span>
+                            {item.quantity} × {item.name}
+                            {item.selectedWeightLabel ? ` (${item.selectedWeightLabel})` : ''}
+                            {item.selectedFlavour ? ` · ${item.selectedFlavour}` : ''}
+                          </span>
+                          {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
+                            <p className="text-xs font-medium text-zinc-500">
+                              Prep time: {item.prepTimeMinutes} mins
+                            </p>
+                          )}
+                          {item.scheduledDeliveryDate && (
+                            <p className="text-xs font-medium text-amber-800">
+                              Scheduled Delivery: {formatDeliveryDateDisplay(item.scheduledDeliveryDate)}
+                            </p>
+                          )}
+                        </div>
+                        <span className="font-mono tabular-nums font-medium text-zinc-900 shrink-0">
                           {formatRupees(item.lineTotal)}
                         </span>
                       </li>

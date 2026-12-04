@@ -57,7 +57,9 @@ export function inferDefaultStockUnit(
 ): string {
   const cakeType = item.cakeType;
   if (cakeType === 'sicle') return 'Pieces';
-  if (cakeType === 'bento' || cakeType === 'party' || options?.isCake) return 'Cakes';
+  if (cakeType === 'bento' || cakeType === 'party' || cakeType === 'truffle' || options?.isCake) {
+    return 'Cakes';
+  }
 
   const cat = (item.category || '').toLowerCase();
   const label = (item.quantityLabel || '').toLowerCase();

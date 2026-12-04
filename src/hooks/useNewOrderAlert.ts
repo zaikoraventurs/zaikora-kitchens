@@ -45,6 +45,7 @@ export function useNewOrderAlert({
   const [acceptingOrderIds, setAcceptingOrderIds] = useState<Record<string, boolean>>({});
   const [rejectingOrderIds, setRejectingOrderIds] = useState<Record<string, boolean>>({});
   const [syncingRefundIds, setSyncingRefundIds] = useState<Record<string, boolean>>({});
+  const [reconcilingOrderIds, setReconcilingOrderIds] = useState<Record<string, boolean>>({});
   const [orderActionError, setOrderActionError] = useState<{
     orderId: string;
     message: string;
@@ -370,6 +371,66 @@ export function useNewOrderAlert({
     }
   };
 
+  const reconcileOrderPayment = async (
+    order: OrderRecord
+  ): Promise<{
+    ok: boolean;
+    reconciled?: boolean;
+    status?: string;
+    message?: string;
+    error?: string;
+  }> => {
+    if (!user) return { ok: false, error: 'Admin sign-in session required.' };
+    setOrderActionError(null);
+    setReconcilingOrderIds((prev) => ({ ...prev, [order.orderId]: true }));
+    try {
+      const headers = await getAdminApiAuthHeaders();
+      const res = await fetch('/api/payments/reconcile', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          orderId: order.orderId,
+          ...(order.razorpayOrderId ? { razorpayOrderId: order.razorpayOrderId } : {}),
+        }),
+      });
+      const parsed = await parseApiResponse<{
+        ok?: boolean;
+        reconciled?: boolean;
+        status?: string;
+        message?: string;
+        error?: string;
+      }>(res);
+      const data = parsed.data;
+      if (!parsed.isJson || !data) {
+        const msg = buildUnexpectedApiResponseError(res, 'Razorpay reconciliation endpoint unavailable');
+        setOrderActionError({ orderId: order.orderId, message: msg });
+        return { ok: false, error: msg };
+      }
+      if (!res.ok) {
+        const msg = data.error || 'Unable to reconcile payment with Razorpay.';
+        setOrderActionError({ orderId: order.orderId, message: msg });
+        return { ok: false, error: msg };
+      }
+      return {
+        ok: true,
+        reconciled: Boolean(data.reconciled),
+        status: data.status,
+        message: data.message,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Payment reconciliation failed.';
+      setOrderActionError({ orderId: order.orderId, message: msg });
+      return { ok: false, error: msg };
+    } finally {
+      setReconcilingOrderIds((prev) => {
+        const next = { ...prev };
+        delete next[order.orderId];
+        return next;
+      });
+    }
+  };
+
   return {
     allOrders,
     unacceptedOrders,
@@ -377,6 +438,7 @@ export function useNewOrderAlert({
     acceptingOrderIds,
     rejectingOrderIds,
     syncingRefundIds,
+    reconcilingOrderIds,
     orderActionError,
     clearOrderActionError,
     soundState,
@@ -386,5 +448,6 @@ export function useNewOrderAlert({
     acceptOrder,
     rejectOrder,
     syncRefundStatus,
+    reconcileOrderPayment,
   };
 }

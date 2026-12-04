@@ -73,8 +73,14 @@ function buildSettingsSyncPayload(
     contactEmail: (settings.contactEmail || '').trim().slice(0, 120),
     defaultPrepMinutes: Math.min(
       1440,
-      Math.max(5, Math.round(Number(settings.defaultPrepMinutes) || DEFAULT_SETTINGS.defaultPrepMinutes))
+      Math.max(1, Math.round(Number(settings.defaultPrepMinutes) || DEFAULT_SETTINGS.defaultPrepMinutes))
     ),
+    ...(settings.prepCalculationMethod
+      ? { prepCalculationMethod: settings.prepCalculationMethod }
+      : {}),
+    ...(typeof settings.prepBufferMinutes === 'number' && Number.isFinite(settings.prepBufferMinutes)
+      ? { prepBufferMinutes: Math.max(0, Math.min(240, Math.round(settings.prepBufferMinutes))) }
+      : {}),
     deliveryCharge,
     handlingCharge,
     autoDiscountPerItem: Math.min(
@@ -84,9 +90,9 @@ function buildSettingsSyncPayload(
     isAcceptingOrders: Boolean(settings.isAcceptingOrders),
     checkoutChargesConfigured: true,
     collectionNotice: (settings.collectionNotice || DEFAULT_SETTINGS.collectionNotice).slice(0, 240),
-    studioPhone: (settings.studioPhone || '').trim().slice(0, 20),
-    studioEmail: (settings.studioEmail || '').trim().slice(0, 120),
-    studioInstagram: (settings.studioInstagram || '').trim().slice(0, 200),
+    studioPhone: (settings.studioPhone || DEFAULT_SETTINGS.studioPhone || '').trim().slice(0, 20),
+    studioEmail: (settings.studioEmail || DEFAULT_SETTINGS.studioEmail || '').trim().slice(0, 120),
+    studioInstagram: (settings.studioInstagram || DEFAULT_SETTINGS.studioInstagram || '').trim().slice(0, 200),
     updatedAt: serverTimestamp(),
   });
 }

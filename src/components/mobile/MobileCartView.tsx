@@ -14,7 +14,15 @@ import {
   getRemainingAddableQuantity,
   normalizeInventoryFields,
 } from '../../lib/inventory';
-import { calculatePriceBreakdown, formatRupees, sanitizeCouponCode } from '../../lib/pricing';
+import { calculateCartPrepTime } from '../../lib/prepTime';
+import {
+  calculatePriceBreakdown,
+  formatDeliveryDateDisplay,
+  formatRupees,
+  getISTDateString,
+  sanitizeCouponCode,
+  validatePreOrderDeliveryDate,
+} from '../../lib/pricing';
 import type { CouponRecord } from '../../types';
 
 interface MobileCartViewProps {
@@ -41,6 +49,7 @@ export function MobileCartView({
     foodMenu,
     cakeMenu,
     updateCartQuantity,
+    updateCartDeliveryDate,
     removeFromCart,
     settings,
     checkoutCharges,
@@ -57,21 +66,50 @@ export function MobileCartView({
     checkoutCharges
   );
 
-  const hasStockConflict =
-    !settings.isAcceptingOrders ||
-    cart.some((item) => {
+  const prepEstimate = calculateCartPrepTime(
+    cart.map((item) => {
       const liveProduct =
         item.productType === 'cake'
           ? cakeMenu.find((c) => c.id === item.productId)
           : foodMenu.find((f) => f.id === item.productId);
-      if (!liveProduct) return false;
-      const meta = getInventoryStatusMeta(liveProduct, { isCake: item.productType === 'cake' });
-      const totalForProd = getCartQuantityForProduct(cart, item.productType, item.productId);
-      const maxForProd = getMaxOrderableForProduct(liveProduct, {
-        isCake: item.productType === 'cake',
-      });
-      return !meta.orderable || totalForProd > maxForProd;
+      return {
+        prepTimeMinutes: item.prepTimeMinutes ?? liveProduct?.prepTimeMinutes,
+        quantity: item.quantity,
+      };
+    }),
+    {
+      method: settings.prepCalculationMethod,
+      bufferMinutes: settings.prepBufferMinutes,
+      fallbackMinutes: settings.defaultPrepMinutes,
+    }
+  );
+
+  const isRestaurantClosed = !settings.isAcceptingOrders;
+  const minPreOrderDate = getISTDateString(1);
+  const hasStockConflict = cart.some((item) => {
+    const liveProduct =
+      item.productType === 'cake'
+        ? cakeMenu.find((c) => c.id === item.productId)
+        : foodMenu.find((f) => f.id === item.productId);
+    if (!liveProduct) return false;
+    const meta = getInventoryStatusMeta(liveProduct, { isCake: item.productType === 'cake' });
+    const totalForProd = getCartQuantityForProduct(cart, item.productType, item.productId);
+    const maxForProd = getMaxOrderableForProduct(liveProduct, {
+      isCake: item.productType === 'cake',
     });
+    return !meta.orderable || totalForProd > maxForProd;
+  });
+
+  const hasPreOrderDateIssue = cart.some((item) => {
+    const liveCake =
+      item.productType === 'cake'
+        ? cakeMenu.find((c) => c.id === item.productId)
+        : undefined;
+    const isPreOrder = Boolean(item.isPreOrderOnly || liveCake?.isPreOrderOnly);
+    if (!isPreOrder) return false;
+    const minDays = item.minAdvanceDays || liveCake?.minAdvanceDays || 1;
+    return !validatePreOrderDeliveryDate(item.scheduledDeliveryDate, minDays).valid;
+  });
 
   return (
     <div className="md:hidden px-3.5 pt-4 pb-8 space-y-5">
@@ -168,16 +206,81 @@ export function MobileCartView({
                 <div className="flex-1 min-w-0 space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <h2 className="text-sm font-bold text-zinc-900 leading-snug">
-                        {item.name}
-                      </h2>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h2 className="text-sm font-bold text-zinc-900 leading-snug">
+                          {item.name}
+                        </h2>
+                        {(item.isPreOrderOnly ||
+                          (item.productType === 'cake' &&
+                            cakeMenu.find((c) => c.id === item.productId)?.isPreOrderOnly)) && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-bold uppercase">
+                            Pre-Order
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-zinc-500 mt-0.5">
-                        {item.quantityLabel}
+                        {item.selectedWeightLabel || item.quantityLabel}
                         {item.selectedFlavour ? ` · ${item.selectedFlavour}` : ''}
                       </p>
                       <p className="text-xs font-mono tabular-nums text-zinc-500">
                         {formatRupees(item.originalPrice)} / unit
                       </p>
+                      {(() => {
+                        const resolvedPrep = item.prepTimeMinutes ?? liveProduct?.prepTimeMinutes;
+                        return typeof resolvedPrep === 'number' && resolvedPrep > 0 ? (
+                          <p className="text-[11px] font-medium text-amber-800 mt-0.5">
+                            Prep time: {resolvedPrep} minutes
+                          </p>
+                        ) : null;
+                      })()}
+                      {(() => {
+                        const liveCake =
+                          item.productType === 'cake'
+                            ? cakeMenu.find((c) => c.id === item.productId)
+                            : undefined;
+                        const isPreOrder = Boolean(item.isPreOrderOnly || liveCake?.isPreOrderOnly);
+                        if (!isPreOrder) return null;
+                        const minDays = item.minAdvanceDays || liveCake?.minAdvanceDays || 1;
+                        const minAllowedDate = getISTDateString(minDays);
+                        const dateCheck = validatePreOrderDeliveryDate(
+                          item.scheduledDeliveryDate,
+                          minDays
+                        );
+                        return (
+                          <div className="mt-1.5 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] font-semibold text-zinc-700">
+                                Delivery:
+                              </span>
+                              <input
+                                type="date"
+                                min={minAllowedDate || minPreOrderDate}
+                                disabled={isRestaurantClosed}
+                                value={item.scheduledDeliveryDate || ''}
+                                onChange={(e) =>
+                                  updateCartDeliveryDate(item.cartKey, e.target.value)
+                                }
+                                aria-label={`Delivery date for ${item.name}`}
+                                className={`px-2 py-1 border rounded-md text-xs font-mono bg-white ${
+                                  dateCheck.valid
+                                    ? 'border-zinc-300 text-zinc-900'
+                                    : 'border-red-400 text-red-700'
+                                }`}
+                              />
+                              {dateCheck.valid && item.scheduledDeliveryDate && (
+                                <span className="text-[10px] text-emerald-800 font-medium">
+                                  {formatDeliveryDateDisplay(item.scheduledDeliveryDate)}
+                                </span>
+                              )}
+                            </div>
+                            {!dateCheck.valid && (
+                              <p className="text-[10px] font-semibold text-red-600">
+                                {dateCheck.reason}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {stockMeta && stockNorm?.stockMode === 'limited' && (
                         <p
                           className={`text-[11px] font-semibold mt-0.5 ${
@@ -217,9 +320,10 @@ export function MobileCartView({
                     <div className="inline-flex items-center border border-zinc-300 rounded-lg bg-zinc-50">
                       <button
                         type="button"
+                        disabled={isRestaurantClosed}
                         onClick={() => updateCartQuantity(item.cartKey, item.quantity - 1)}
                         aria-label={`Decrease quantity of ${item.name}`}
-                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800"
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800 disabled:opacity-35 disabled:cursor-not-allowed"
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
@@ -228,10 +332,14 @@ export function MobileCartView({
                       </span>
                       <button
                         type="button"
-                        disabled={!stockMeta?.orderable || item.quantity >= maxAllowedForLine}
+                        disabled={
+                          isRestaurantClosed ||
+                          !stockMeta?.orderable ||
+                          item.quantity >= maxAllowedForLine
+                        }
                         onClick={() => updateCartQuantity(item.cartKey, item.quantity + 1)}
                         aria-label={`Increase quantity of ${item.name}`}
-                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800 disabled:opacity-35"
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800 disabled:opacity-35 disabled:cursor-not-allowed"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -256,23 +364,24 @@ export function MobileCartView({
             <div className="flex gap-2">
               <input
                 type="text"
+                disabled={isRestaurantClosed}
                 value={couponInput}
                 onChange={(e) => onCouponInputChange(sanitizeCouponCode(e.target.value))}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    onApplyCoupon();
+                    if (!isRestaurantClosed) onApplyCoupon();
                   }
                 }}
                 placeholder="Type coupon code"
                 aria-label="Coupon code"
-                className="flex-1 min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base font-mono uppercase focus:outline-none focus:border-[#E88D14]"
+                className="flex-1 min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base font-mono uppercase focus:outline-none focus:border-[#E88D14] disabled:bg-zinc-100 disabled:opacity-60"
               />
               <button
                 type="button"
-                disabled={checkingCoupon}
+                disabled={isRestaurantClosed || checkingCoupon}
                 onClick={onApplyCoupon}
-                className="min-h-[44px] px-4 py-2 bg-[#0A0A0B] text-white text-xs font-bold rounded-lg active:bg-[#E88D14] active:text-black transition-colors whitespace-nowrap disabled:opacity-60"
+                className="min-h-[44px] px-4 py-2 bg-[#0A0A0B] text-white text-xs font-bold rounded-lg active:bg-[#E88D14] active:text-black transition-colors whitespace-nowrap disabled:opacity-50"
               >
                 {checkingCoupon ? 'Checking...' : 'Apply'}
               </button>
@@ -363,13 +472,28 @@ export function MobileCartView({
             </div>
 
             <p className="text-[11px] text-zinc-500">
-              Standard preparation time: {settings.defaultPrepMinutes} minutes.
+              {prepEstimate.breakdownNote}.
             </p>
 
-            {hasStockConflict ? (
+            {isRestaurantClosed ? (
+              <div className="space-y-2.5">
+                <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs font-semibold text-red-800">
+                  ZAIKORA KITCHENS is currently CLOSED. Ordering, quantity changes, and checkout are disabled until we reopen.
+                </div>
+                <button
+                  type="button"
+                  disabled
+                  className="w-full min-h-[48px] py-3 px-4 bg-zinc-300 text-zinc-700 font-bold text-sm rounded-xl cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  <span>RESTAURANT CLOSED</span>
+                </button>
+              </div>
+            ) : hasStockConflict || hasPreOrderDateIssue ? (
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-red-700">
-                  Update unavailable/sold-out items before proceeding to checkout.
+                  {hasStockConflict
+                    ? 'Update unavailable/sold-out items before proceeding to checkout.'
+                    : 'Select a valid future delivery date (minimum 1 day advance notice) for pre-order cake items.'}
                 </p>
                 <button
                   type="button"

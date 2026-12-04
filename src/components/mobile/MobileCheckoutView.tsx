@@ -29,8 +29,15 @@ import {
   getRemainingAddableQuantity,
   normalizeInventoryFields,
 } from '../../lib/inventory';
-import { formatRupees, sanitizeCouponCode } from '../../lib/pricing';
+import {
+  formatDeliveryDateDisplay,
+  formatRupees,
+  getISTDateString,
+  sanitizeCouponCode,
+  validatePreOrderDeliveryDate,
+} from '../../lib/pricing';
 import type { PriceBreakdown } from '../../lib/pricing';
+import { calculateCartPrepTime } from '../../lib/prepTime';
 import type { CommunityType, CouponRecord, CustomerAddress, FulfillmentType } from '../../types';
 
 interface MobileCheckoutViewProps {
@@ -115,6 +122,7 @@ export function MobileCheckoutView({
     addresses,
     cart,
     updateCartQuantity,
+    updateCartDeliveryDate,
     removeFromCart,
     settings,
     checkoutCharges,
@@ -124,6 +132,25 @@ export function MobileCheckoutView({
     setDltPhoneSession,
     ensureCustomerProfile,
   } = useApp();
+
+  const prepEstimate = calculateCartPrepTime(
+    cart.map((c) => {
+      const live =
+        c.productType === 'cake'
+          ? cakeMenu.find((m) => m.id === c.productId)
+          : foodMenu.find((m) => m.id === c.productId);
+      return {
+        name: c.name,
+        quantity: c.quantity,
+        prepTimeMinutes: c.prepTimeMinutes ?? live?.prepTimeMinutes,
+      };
+    }),
+    {
+      method: settings.prepCalculationMethod,
+      bufferMinutes: settings.prepBufferMinutes,
+      fallbackMinutes: settings.defaultPrepMinutes,
+    }
+  );
 
   const deliveryOnlyActiveCharges = checkoutCharges.filter(
     (c) => c.enabled && c.appliesOn === 'delivery_only'
@@ -943,12 +970,79 @@ export function MobileCheckoutView({
                     return (
                       <div key={item.cartKey} className="py-2.5 flex items-center justify-between gap-2">
                         <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-zinc-900 truncate">{item.name}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-xs font-bold text-zinc-900 truncate">{item.name}</p>
+                            {(item.isPreOrderOnly ||
+                              (isCake && liveItem && 'isPreOrderOnly' in liveItem && liveItem.isPreOrderOnly)) && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-bold uppercase">
+                                Pre-Order
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-zinc-500 truncate">
-                            {item.quantityLabel}
+                            {item.selectedWeightLabel || item.quantityLabel}
                             {item.selectedFlavour ? ` · ${item.selectedFlavour}` : ''} ·{' '}
                             {formatRupees(item.originalPrice)}
                           </p>
+                          {(() => {
+                            const resolvedPrep = item.prepTimeMinutes ?? liveItem?.prepTimeMinutes;
+                            return resolvedPrep ? (
+                              <p className="text-[10px] font-medium text-amber-800 mt-0.5">
+                                Prep time: {resolvedPrep} minutes
+                              </p>
+                            ) : null;
+                          })()}
+                          {(() => {
+                            const livePreOrder =
+                              isCake && liveItem && 'isPreOrderOnly' in liveItem
+                                ? liveItem
+                                : undefined;
+                            const isPreOrder = Boolean(
+                              item.isPreOrderOnly || livePreOrder?.isPreOrderOnly
+                            );
+                            if (!isPreOrder) return null;
+                            const minDays =
+                              item.minAdvanceDays || livePreOrder?.minAdvanceDays || 1;
+                            const minAllowedDate = getISTDateString(minDays);
+                            const dateCheck = validatePreOrderDeliveryDate(
+                              item.scheduledDeliveryDate,
+                              minDays
+                            );
+                            return (
+                              <div className="mt-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[10px] font-semibold text-zinc-700">
+                                    Delivery:
+                                  </span>
+                                  <input
+                                    type="date"
+                                    min={minAllowedDate}
+                                    disabled={!settings.isAcceptingOrders}
+                                    value={item.scheduledDeliveryDate || ''}
+                                    onChange={(e) =>
+                                      updateCartDeliveryDate(item.cartKey, e.target.value)
+                                    }
+                                    aria-label={`Delivery date for ${item.name}`}
+                                    className={`px-2 py-0.5 border rounded text-[11px] font-mono bg-white ${
+                                      dateCheck.valid
+                                        ? 'border-zinc-300 text-zinc-900'
+                                        : 'border-red-400 text-red-700'
+                                    }`}
+                                  />
+                                  {dateCheck.valid && item.scheduledDeliveryDate && (
+                                    <span className="text-[10px] text-emerald-800 font-medium">
+                                      {formatDeliveryDateDisplay(item.scheduledDeliveryDate)}
+                                    </span>
+                                  )}
+                                </div>
+                                {!dateCheck.valid && (
+                                  <p className="text-[10px] font-semibold text-red-600">
+                                    {dateCheck.reason}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()}
                           {overStock ? (
                             <p className="text-[10px] font-semibold text-red-700 mt-0.5">
                               {stockMeta && !stockMeta.orderable
@@ -967,8 +1061,9 @@ export function MobileCheckoutView({
                           <div className="inline-flex items-center border border-zinc-300 rounded-lg">
                             <button
                               type="button"
+                              disabled={!settings.isAcceptingOrders}
                               onClick={() => updateCartQuantity(item.cartKey, item.quantity - 1)}
-                              className="min-w-[30px] min-h-[30px] flex items-center justify-center text-zinc-700"
+                              className="min-w-[30px] min-h-[30px] flex items-center justify-center text-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <Minus className="w-3 h-3" />
                             </button>
@@ -977,7 +1072,7 @@ export function MobileCheckoutView({
                             </span>
                             <button
                               type="button"
-                              disabled={plusDisabled}
+                              disabled={!settings.isAcceptingOrders || plusDisabled}
                               onClick={() => updateCartQuantity(item.cartKey, item.quantity + 1)}
                               className="min-w-[30px] min-h-[30px] flex items-center justify-center text-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed"
                             >
@@ -1011,22 +1106,23 @@ export function MobileCheckoutView({
                 <div className="flex gap-2">
                   <input
                     type="text"
+                    disabled={!settings.isAcceptingOrders}
                     value={couponInput}
                     onChange={(e) => setCouponInput(sanitizeCouponCode(e.target.value))}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
-                        onApplyCoupon();
+                        if (settings.isAcceptingOrders) onApplyCoupon();
                       }
                     }}
                     placeholder="Enter coupon code"
-                    className="flex-1 min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base font-mono uppercase"
+                    className="flex-1 min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base font-mono uppercase disabled:bg-zinc-100 disabled:opacity-60"
                   />
                   <button
                     type="button"
-                    disabled={checkingCoupon}
+                    disabled={!settings.isAcceptingOrders || checkingCoupon}
                     onClick={onApplyCoupon}
-                    className="min-h-[44px] px-4 bg-[#0A0A0B] text-white text-xs font-bold rounded-lg whitespace-nowrap"
+                    className="min-h-[44px] px-4 bg-[#0A0A0B] text-white text-xs font-bold rounded-lg whitespace-nowrap disabled:opacity-50"
                   >
                     {checkingCoupon ? 'Checking...' : 'Apply'}
                   </button>
@@ -1105,21 +1201,44 @@ export function MobileCheckoutView({
 
                 <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-lg flex items-start gap-2 text-[11px] text-zinc-700">
                   <Clock className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
-                  <span>
-                    Estimated preparation time: <strong>{settings.defaultPrepMinutes} minutes</strong>.
-                  </span>
+                  <div className="space-y-1">
+                    <p>
+                      Estimated preparation time:{' '}
+                      <strong>{prepEstimate.estimatedMinutes} minutes</strong> (delivery transit separate).{' '}
+                      <span className="text-zinc-500">{prepEstimate.breakdownNote}</span>
+                    </p>
+                    {cart.some((c) => c.scheduledDeliveryDate) && (
+                      <p className="text-amber-900 font-medium">
+                        Pre-order delivery:{' '}
+                        {Array.from(
+                          new Set(
+                            cart
+                              .map((c) => c.scheduledDeliveryDate)
+                              .filter((d): d is string => Boolean(d))
+                              .map((d) => formatDeliveryDateDisplay(d))
+                          )
+                        ).join(', ')}
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 {!serverConfig.razorpayConfigured && (
                   <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900 flex items-start gap-2">
                     <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                     <span>
-                      Razorpay keys are not configured on the server yet. Placing the order records it as PAYMENT PENDING without confirming it.
+                      Razorpay keys (<code>RAZORPAY_KEY_ID</code>, <code>RAZORPAY_KEY_SECRET</code>) are not configured on this deployed server yet. Add them in your hosting Environment Variables / Secrets and redeploy to enable payments.
                     </span>
                   </div>
                 )}
 
-                {hasStockConflict && (
+                {!settings.isAcceptingOrders && (
+                  <div className="p-3 bg-red-50 border border-red-300 rounded-lg text-[11px] text-red-900 font-semibold">
+                    ZAIKORA KITCHENS is currently CLOSED. New orders and payments are disabled until we reopen.
+                  </div>
+                )}
+
+                {hasStockConflict && settings.isAcceptingOrders && (
                   <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-[11px] text-red-800 space-y-1">
                     <p className="font-bold">Cart requires update before payment:</p>
                     <ul className="list-disc pl-4 space-y-0.5">
@@ -1132,16 +1251,18 @@ export function MobileCheckoutView({
 
                 <button
                   type="submit"
-                  disabled={submitting || hasStockConflict}
+                  disabled={submitting || hasStockConflict || !settings.isAcceptingOrders}
                   className="w-full min-h-[50px] py-3.5 px-4 bg-[#E88D14] text-black font-bold text-sm rounded-xl active:bg-[#f39c25] transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
                   <CreditCard className="w-4 h-4" />
                   <span>
                     {submitting
                       ? 'Processing Order...'
-                      : hasStockConflict
-                        ? 'Update Cart Stock to Pay'
-                        : `Place Order & Pay ${formatRupees(breakdown.finalAmount)}`}
+                      : !settings.isAcceptingOrders
+                        ? 'Restaurant Closed — Ordering Disabled'
+                        : hasStockConflict
+                          ? 'Update Cart Stock to Pay'
+                          : `Place Order & Pay ${formatRupees(breakdown.finalAmount)}`}
                   </span>
                 </button>
 

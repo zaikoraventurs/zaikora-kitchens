@@ -150,7 +150,7 @@ export function MobileHomeView() {
         </div>
         <div className="shrink-0 flex items-center gap-1 text-[11px] font-semibold text-zinc-700 bg-zinc-100 px-2 py-1 rounded-md">
           <Clock className="w-3.5 h-3.5 text-[#D97706]" />
-          <span className="font-mono tabular-nums">{settings.defaultPrepMinutes}m</span>
+          <span>Fresh Prep</span>
         </div>
       </section>
 
@@ -234,6 +234,9 @@ export function MobileHomeView() {
                         <p className="text-sm font-semibold text-zinc-900 truncate">{item.name}</p>
                         <p className="text-xs text-zinc-500 truncate">
                           {item.category} · {item.quantityLabel}
+                          {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0
+                            ? ` · ${item.prepTimeMinutes}m prep`
+                            : ''}
                         </p>
                         {stockMeta.code !== 'AVAILABLE' && (
                           <p
@@ -256,10 +259,12 @@ export function MobileHomeView() {
                         {!canOrder ? (
                           <span
                             className={`text-[11px] font-bold ${
-                              stockMeta.code === 'SOLD_OUT' ? 'text-red-600' : 'text-zinc-400'
+                              !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
+                                ? 'text-red-600'
+                                : 'text-zinc-400'
                             }`}
                           >
-                            {!settings.isAcceptingOrders ? 'Paused' : stockMeta.customerBadge}
+                            {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
                           </span>
                         ) : qty === 0 ? (
                           <button
@@ -271,6 +276,9 @@ export function MobileHomeView() {
                                 productType: 'food',
                                 name: item.name,
                                 quantityLabel: item.quantityLabel,
+                                ...(typeof item.prepTimeMinutes === 'number'
+                                  ? { prepTimeMinutes: item.prepTimeMinutes }
+                                  : {}),
                                 originalPrice: item.originalPrice,
                                 eligibleForAutoDiscount: true,
                                 imageUrl: resolvedSrc,
@@ -481,6 +489,12 @@ export function MobileHomeView() {
                     <h3 className="text-sm font-bold text-zinc-900 truncate mt-0.5">
                       {item.name}
                     </h3>
+                    {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
+                      <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
+                        <Clock className="w-3 h-3 text-[#D97706]" />
+                        <span>Prep: {item.prepTimeMinutes} min</span>
+                      </p>
+                    )}
                     {stockMeta.code !== 'AVAILABLE' && (
                       <p
                         className={`text-[11px] font-bold mt-0.5 truncate ${
@@ -509,10 +523,12 @@ export function MobileHomeView() {
                     {!canOrder ? (
                       <span
                         className={`text-[11px] font-bold ${
-                          stockMeta.code === 'SOLD_OUT' ? 'text-red-600' : 'text-zinc-400'
+                          !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
+                            ? 'text-red-600'
+                            : 'text-zinc-400'
                         }`}
                       >
-                        {!settings.isAcceptingOrders ? 'Paused' : stockMeta.customerBadge}
+                        {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
                       </span>
                     ) : qty === 0 ? (
                       <button
@@ -524,6 +540,9 @@ export function MobileHomeView() {
                             productType: 'food',
                             name: item.name,
                             quantityLabel: item.quantityLabel,
+                            ...(typeof item.prepTimeMinutes === 'number'
+                              ? { prepTimeMinutes: item.prepTimeMinutes }
+                              : {}),
                             originalPrice: item.originalPrice,
                             eligibleForAutoDiscount: true,
                             imageUrl: resolvedSrc,
