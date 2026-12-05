@@ -23,6 +23,7 @@ import {
 } from '../data/catalog';
 import { buildUnexpectedApiResponseError, parseApiResponse } from '../lib/api';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { formatPrepTimeLabel } from '../lib/prepTime';
 import { formatDateTime, formatDeliveryDateDisplay, formatRupees } from '../lib/pricing';
 import type { OrderItemRecord, OrderRecord, OrderStatusHistoryRecord } from '../types';
 
@@ -533,7 +534,7 @@ export function TrackOrderPage() {
                 {!hidePrepEstimate && (
                   <span className="inline-flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5 text-[#E88D14]" />
-                    Prep: {trackedOrder.estimatedPrepMinutes} mins (delivery transit separate)
+                    Prep: {formatPrepTimeLabel(trackedOrder.estimatedPrepMinutes)} (delivery transit separate)
                   </span>
                 )}
                 <span>
@@ -635,7 +636,7 @@ export function TrackOrderPage() {
                         </span>
                         {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                           <p className="text-[11px] font-medium text-zinc-500">
-                            Prep time: {item.prepTimeMinutes} mins
+                            Prep time: {formatPrepTimeLabel(item.prepTimeMinutes)}
                           </p>
                         )}
                         {item.scheduledDeliveryDate && (
@@ -967,7 +968,7 @@ export function TrackOrderPage() {
                 {!hidePrepEstimate && (
                   <span className="inline-flex items-center gap-1.5">
                     <Clock className="w-3.5 h-3.5 text-[#E88D14]" />
-                    Estimated preparation: {trackedOrder.estimatedPrepMinutes} minutes (delivery transit separate)
+                    Estimated preparation: {formatPrepTimeLabel(trackedOrder.estimatedPrepMinutes)} (delivery transit separate)
                   </span>
                 )}
                 <span>
@@ -1075,7 +1076,7 @@ export function TrackOrderPage() {
                           </span>
                           {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                             <p className="text-xs font-medium text-zinc-500">
-                              Prep time: {item.prepTimeMinutes} mins
+                              Prep time: {formatPrepTimeLabel(item.prepTimeMinutes)}
                             </p>
                           )}
                           {item.scheduledDeliveryDate && (

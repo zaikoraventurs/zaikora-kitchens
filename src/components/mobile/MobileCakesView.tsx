@@ -441,7 +441,7 @@ export function MobileCakesView({
                   {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                     <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
                       <Clock className="w-3 h-3 text-[#D97706]" />
-                      <span>Prep time: {item.prepTimeMinutes} minutes</span>
+                      <span>Prep time: {formatPrepTimeLabel(item.prepTimeMinutes)}</span>
                     </p>
                   )}
                   {item.description && (

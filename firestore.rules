@@ -616,19 +616,36 @@ service cloud.firestore {
         && isValidPhoneAccount(incoming())
         && incoming().phoneId == existing().phoneId
         && incoming().phone == existing().phone
-        && incoming().pinSalt == existing().pinSalt
-        && incoming().pinHash == existing().pinHash
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
           (
-            incoming().lastUid == request.auth.uid
+            incoming().pinSalt == existing().pinSalt
+            && incoming().pinHash == existing().pinHash
+            && incoming().lastUid == request.auth.uid
             && incoming().loginCount >= existing().loginCount
             && incoming().loginCount <= existing().loginCount + 1
             && incoming().orderCount >= existing().orderCount
             && incoming().orderCount <= existing().orderCount + 1
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'marketingConsent', 'lastUid', 'loginCount', 'orderCount', 'updatedAt'])
+          ) ||
+          (
+            incoming().lastUid == request.auth.uid
+            && existing().email is string && existing().email.size() > 0
+            && incoming().name == existing().name
+            && incoming().email == existing().email
+            && incoming().loginCount >= existing().loginCount
+            && incoming().loginCount <= existing().loginCount + 1
+            && incoming().orderCount == existing().orderCount
+            && incoming().diff(existing()).affectedKeys().hasOnly(['pinSalt', 'pinHash', 'lastUid', 'loginCount', 'updatedAt'])
+          ) ||
+          (
+            existing().lastUid == request.auth.uid
+            && incoming().lastUid == request.auth.uid
+            && incoming().loginCount == existing().loginCount
+            && incoming().orderCount == existing().orderCount
+            && incoming().diff(existing()).affectedKeys().hasOnly(['pinSalt', 'pinHash', 'updatedAt'])
           )
         );
       allow delete: if isValidPhoneId(phoneId) && isSignedIn() && existing().lastUid == request.auth.uid;

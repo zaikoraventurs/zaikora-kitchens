@@ -166,6 +166,7 @@ const firebaseConfig = loadFirebaseConfig();
 
 // In-memory rate limiting for failed 4-digit PIN attempts (keyed by 91XXXXXXXXXX)
 const pinFailStore = new Map<string, { count: number; lockUntil: number }>();
+const pinResetFailStore = new Map<string, { count: number; lockUntil: number }>();
 
 const recentWebhookLogs: Array<{
   eventId: string;
@@ -722,7 +723,7 @@ export function createApiApp(): express.Express {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // Normalize Netlify Functions proxy prefix (/.netlify/functions/api/* -> /api/*)
+  // Normalize Netlify Functions proxy prefix (/.netlify/functions/api/* or stripped prefix -> /api/*)
   app.use((req, _res, next) => {
     if (req.url.startsWith('/.netlify/functions/api')) {
       const stripped = req.url.slice('/.netlify/functions/api'.length);
@@ -733,6 +734,14 @@ export function createApiApp(): express.Express {
       } else {
         req.url = `/api${stripped.startsWith('/') ? stripped : `/${stripped}`}`;
       }
+    } else if (
+      !req.url.startsWith('/api/') &&
+      req.url !== '/api' &&
+      /^\/(accounting|admin\/(unlock|lock|session|orders|customers|upload-authorize)|auth|orders\/(challenge|prepare)|payments|security|support|health|config|media\/report-error|create-order|verify-payment|webhook)(\/|\?|$)/.test(
+        req.url
+      )
+    ) {
+      req.url = `/api${req.url}`;
     }
     next();
   });
@@ -1574,6 +1583,516 @@ export function createApiApp(): express.Express {
       res.status(502).json({
         updated: false,
         error: err instanceof Error ? err.message : 'Unable to update profile details.',
+      });
+    }
+  });
+
+  // Forgot 4-digit customer password: verify Mobile + Registered Name + Registered Email and set new 4-digit PIN
+  app.post('/api/auth/reset-pin', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ reset: false, error: 'Invalid request origin.' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ reset: false, error: 'Firebase session token is required.' });
+      return;
+    }
+
+    const idToken = authHeader.slice(7).trim();
+    const fbUser = await verifyFirebaseBearerToken(idToken);
+    if (!fbUser?.uid || !SAFE_ID_REGEX.test(fbUser.uid)) {
+      res.status(401).json({ reset: false, error: 'Invalid Firebase session token.' });
+      return;
+    }
+
+    const { mobile, name, email, newPin } = req.body as {
+      mobile?: unknown;
+      name?: unknown;
+      email?: unknown;
+      newPin?: unknown;
+    };
+
+    if (typeof mobile !== 'string' || typeof newPin !== 'string') {
+      res.status(400).json({
+        reset: false,
+        error: 'Registered +91 mobile number and a new 4-digit password are required.',
+      });
+      return;
+    }
+
+    const normalizedMobile = normalizeIndianMobile(mobile);
+    if (!normalizedMobile) {
+      res.status(400).json({
+        reset: false,
+        error: 'Please enter a valid 10-digit Indian mobile number starting with 6–9.',
+      });
+      return;
+    }
+
+    const failState = pinResetFailStore.get(normalizedMobile);
+    if (failState && failState.lockUntil > Date.now()) {
+      const waitSec = Math.ceil((failState.lockUntil - Date.now()) / 1000);
+      res.status(429).json({
+        reset: false,
+        error: `Too many failed reset attempts. Please wait ${waitSec} seconds or contact ZAIKORA KITCHENS at +91 8970007665.`,
+      });
+      return;
+    }
+
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 100) : '';
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase().slice(0, 160) : '';
+    const cleanNewPin = newPin.replace(/\D/g, '');
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+    if (!cleanName) {
+      res.status(400).json({ reset: false, error: 'Please enter your registered full name.' });
+      return;
+    }
+    if (!cleanEmail || !emailPattern.test(cleanEmail)) {
+      res.status(400).json({ reset: false, error: 'Please enter your registered email address.' });
+      return;
+    }
+    if (!/^\d{4}$/.test(cleanNewPin)) {
+      res.status(400).json({
+        reset: false,
+        error: 'New account password must be exactly 4 numeric digits.',
+      });
+      return;
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId) {
+      res.status(500).json({ reset: false, error: 'Firebase project configuration missing.' });
+      return;
+    }
+
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/phone_accounts/${encodeURIComponent(normalizedMobile)}`;
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
+    const docResourcePath = `projects/${projectId}/databases/${databaseId}/documents/phone_accounts/${normalizedMobile}`;
+    const e164Phone = `+${normalizedMobile}`;
+
+    try {
+      const getRes = await fetch(docUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+
+      if (getRes.status === 404) {
+        res.status(404).json({
+          reset: false,
+          error: `No customer account found for ${e164Phone}. Select Create Account to register.`,
+        });
+        return;
+      }
+      if (!getRes.ok) {
+        const errText = await getRes.text();
+        res.status(502).json({
+          reset: false,
+          error: `Unable to look up account in Firestore: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      const existingDoc = (await getRes.json()) as {
+        fields?: Record<
+          string,
+          { stringValue?: string; integerValue?: string; booleanValue?: boolean }
+        >;
+      };
+      const fields = existingDoc.fields || {};
+      const storedName = fields.name?.stringValue || '';
+      const storedEmail = (fields.email?.stringValue || '').trim().toLowerCase();
+      const storedMarketingConsent =
+        typeof fields.marketingConsent?.booleanValue === 'boolean'
+          ? fields.marketingConsent.booleanValue
+          : false;
+      const existingLoginCount = Number(fields.loginCount?.integerValue || '1');
+      const existingOrderCount = Number(fields.orderCount?.integerValue || '0');
+
+      if (!storedEmail) {
+        res.status(400).json({
+          reset: false,
+          requiresAdminSupport: true,
+          error:
+            'This account has no recovery email on file. Please call or WhatsApp +91 8970007665 so ZAIKORA KITCHENS Admin can reset your 4-digit password.',
+        });
+        return;
+      }
+
+      const normName = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
+      const emailMatches = cleanEmail === storedEmail;
+      const nameMatches = normName(cleanName) === normName(storedName);
+
+      if (!emailMatches || !nameMatches) {
+        const nextCount = (failState?.count || 0) + 1;
+        logSecurityEvent({
+          req,
+          category: 'auth',
+          eventType: 'CUSTOMER_PIN_RESET_FAILED',
+          severity: nextCount >= PIN_MAX_ATTEMPTS ? 'warning' : 'info',
+          endpoint: '/api/auth/reset-pin',
+          accountIdentifier: e164Phone,
+          actionTaken: 'Rejected customer password reset due to mismatched name or email',
+          result: `Attempt ${nextCount}/${PIN_MAX_ATTEMPTS}`,
+          suspicious: nextCount >= PIN_MAX_ATTEMPTS,
+        });
+        if (nextCount >= PIN_MAX_ATTEMPTS) {
+          pinResetFailStore.set(normalizedMobile, {
+            count: nextCount,
+            lockUntil: Date.now() + PIN_LOCKOUT_MS * 2,
+          });
+          res.status(429).json({
+            reset: false,
+            error:
+              'Too many unsuccessful verification attempts. Please wait 2 minutes or contact +91 8970007665 for Admin reset.',
+          });
+          return;
+        }
+        pinResetFailStore.set(normalizedMobile, { count: nextCount, lockUntil: 0 });
+        res.status(401).json({
+          reset: false,
+          error:
+            'Full name or email did not match the registered account for this mobile number. Check your details or contact +91 8970007665.',
+        });
+        return;
+      }
+
+      const newSalt = crypto.randomBytes(16).toString('hex');
+      const newHash = crypto.scryptSync(cleanNewPin, newSalt, 32).toString('hex');
+      const nextLoginCount = Math.max(1, existingLoginCount + 1);
+
+      const updateCommitRes = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              currentDocument: { exists: true },
+              updateMask: {
+                fieldPaths: ['pinSalt', 'pinHash', 'lastUid', 'loginCount'],
+              },
+              update: {
+                name: docResourcePath,
+                fields: {
+                  pinSalt: { stringValue: newSalt },
+                  pinHash: { stringValue: newHash },
+                  lastUid: { stringValue: fbUser.uid },
+                  loginCount: { integerValue: String(nextLoginCount) },
+                },
+              },
+              updateTransforms: [
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            },
+          ],
+        }),
+      });
+
+      if (!updateCommitRes.ok) {
+        const errText = await updateCommitRes.text();
+        res.status(502).json({
+          reset: false,
+          error: `Unable to reset 4-digit password in Firestore: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      pinFailStore.delete(normalizedMobile);
+      pinResetFailStore.delete(normalizedMobile);
+      logSecurityEvent({
+        req,
+        category: 'auth',
+        eventType: 'CUSTOMER_PIN_RESET_SUCCESS',
+        severity: 'info',
+        endpoint: '/api/auth/reset-pin',
+        accountIdentifier: e164Phone,
+        actionTaken: 'Customer reset forgotten 4-digit password using verified registered name & email',
+        result: 'Password updated and signed in',
+        suspicious: false,
+      });
+
+      const sessionToken = signPinSessionToken(e164Phone, storedName, storedEmail);
+      res.cookie(SESSION_COOKIE_NAME, sessionToken, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'none',
+        partitioned: true,
+        maxAge: SESSION_TTL_MS,
+        path: '/',
+      });
+
+      res.json({
+        reset: true,
+        verified: true,
+        phone: e164Phone,
+        name: storedName,
+        email: storedEmail,
+        marketingConsent: storedMarketingConsent,
+        loginCount: nextLoginCount,
+        orderCount: existingOrderCount,
+        sessionToken,
+      });
+    } catch (err) {
+      res.status(502).json({
+        reset: false,
+        error: err instanceof Error ? err.message : 'Unable to reset password right now.',
+      });
+    }
+  });
+
+  // Change 4-digit PIN for already logged-in customer (My Account)
+  app.post('/api/auth/change-pin', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ changed: false, error: 'Invalid request origin.' });
+      return;
+    }
+
+    const authUser = await verifyRequestAuth(req);
+    const fbToken = authUser?.firebaseIdToken;
+    const fbUid = authUser?.firebaseUid;
+    if (!authUser || !authUser.phoneNumber || !fbToken || !fbUid || !SAFE_ID_REGEX.test(fbUid)) {
+      res.status(401).json({
+        changed: false,
+        error: 'Please sign in to change your 4-digit account password.',
+      });
+      return;
+    }
+
+    const phoneId = normalizeIndianMobile(authUser.phoneNumber);
+    if (!phoneId) {
+      res.status(400).json({ changed: false, error: 'Current account mobile number is invalid.' });
+      return;
+    }
+
+    const { currentPin, newPin } = req.body as { currentPin?: unknown; newPin?: unknown };
+    const cleanCurrent = typeof currentPin === 'string' ? currentPin.replace(/\D/g, '') : '';
+    const cleanNew = typeof newPin === 'string' ? newPin.replace(/\D/g, '') : '';
+
+    if (!/^\d{4}$/.test(cleanCurrent) || !/^\d{4}$/.test(cleanNew)) {
+      res.status(400).json({
+        changed: false,
+        error: 'Both current and new passwords must be exactly 4 digits.',
+      });
+      return;
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId) {
+      res.status(500).json({ changed: false, error: 'Firebase project configuration missing.' });
+      return;
+    }
+
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/phone_accounts/${encodeURIComponent(phoneId)}`;
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
+    const docResourcePath = `projects/${projectId}/databases/${databaseId}/documents/phone_accounts/${phoneId}`;
+
+    try {
+      const getRes = await fetch(docUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${fbToken}` },
+      });
+      if (!getRes.ok) {
+        res.status(404).json({ changed: false, error: 'Account record not found.' });
+        return;
+      }
+
+      const existingDoc = (await getRes.json()) as {
+        fields?: Record<string, { stringValue?: string }>;
+      };
+      const fields = existingDoc.fields || {};
+      const storedSalt = fields.pinSalt?.stringValue || '';
+      const storedHash = fields.pinHash?.stringValue || '';
+      const candidateBuf = crypto.scryptSync(cleanCurrent, storedSalt, 32);
+      const expectedBuf = Buffer.from(storedHash, 'hex');
+      const isMatch =
+        storedSalt.length >= 16 &&
+        storedHash.length >= 32 &&
+        candidateBuf.length === expectedBuf.length &&
+        crypto.timingSafeEqual(candidateBuf, expectedBuf);
+
+      if (!isMatch) {
+        res.status(401).json({
+          changed: false,
+          error: 'Current 4-digit password is incorrect.',
+        });
+        return;
+      }
+
+      const newSalt = crypto.randomBytes(16).toString('hex');
+      const newHash = crypto.scryptSync(cleanNew, newSalt, 32).toString('hex');
+
+      const updateRes = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${fbToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              currentDocument: { exists: true },
+              updateMask: { fieldPaths: ['pinSalt', 'pinHash'] },
+              update: {
+                name: docResourcePath,
+                fields: {
+                  pinSalt: { stringValue: newSalt },
+                  pinHash: { stringValue: newHash },
+                },
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+        }),
+      });
+
+      if (!updateRes.ok) {
+        const errText = await updateRes.text();
+        res.status(502).json({
+          changed: false,
+          error: `Unable to update password: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      res.json({ changed: true });
+    } catch (err) {
+      res.status(502).json({
+        changed: false,
+        error: err instanceof Error ? err.message : 'Unable to change password.',
+      });
+    }
+  });
+
+  // Admin-assisted Customer 4-Digit Password Reset (Admin Dashboard -> Customers)
+  app.post('/api/admin/customers/reset-pin', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ reset: false, error: 'Invalid request origin.' });
+      return;
+    }
+
+    const adminSession = verifyAdminRequest(req);
+    if (!adminSession || !['super_admin', 'admin', 'manager'].includes(adminSession.role)) {
+      res.status(401).json({ reset: false, error: 'Authorised admin session required.' });
+      return;
+    }
+
+    const fbHeader = req.headers['x-firebase-auth'];
+    const firebaseIdToken = typeof fbHeader === 'string' ? fbHeader.trim() : '';
+    const fbAdminUser = firebaseIdToken ? await verifyFirebaseBearerToken(firebaseIdToken) : null;
+    if (!fbAdminUser?.uid || fbAdminUser.uid !== adminSession.uid) {
+      res.status(401).json({ reset: false, error: 'Admin Firebase session token required.' });
+      return;
+    }
+
+    const { phone, newPin } = req.body as { phone?: unknown; newPin?: unknown };
+    const normalizedMobile = typeof phone === 'string' ? normalizeIndianMobile(phone) : null;
+    const cleanNewPin = typeof newPin === 'string' ? newPin.replace(/\D/g, '') : '';
+
+    if (!normalizedMobile) {
+      res.status(400).json({ reset: false, error: 'Valid +91 customer mobile number required.' });
+      return;
+    }
+    if (!/^\d{4}$/.test(cleanNewPin)) {
+      res.status(400).json({ reset: false, error: 'Temporary password must be exactly 4 digits.' });
+      return;
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId) {
+      res.status(500).json({ reset: false, error: 'Firebase project configuration missing.' });
+      return;
+    }
+
+    const baseDocsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+    const docUrl = `${baseDocsUrl}/phone_accounts/${encodeURIComponent(normalizedMobile)}`;
+    const commitUrl = `${baseDocsUrl}:commit`;
+    const docResourcePath = `projects/${projectId}/databases/${databaseId}/documents/phone_accounts/${normalizedMobile}`;
+    const e164Phone = `+${normalizedMobile}`;
+
+    try {
+      const getRes = await fetch(docUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${firebaseIdToken}` },
+      });
+      if (getRes.status === 404) {
+        res.status(404).json({
+          reset: false,
+          error: `No login password record found for ${e164Phone}. Customer may have placed a legacy order without registering a 4-digit PIN yet.`,
+        });
+        return;
+      }
+      if (!getRes.ok) {
+        const errText = await getRes.text();
+        res.status(502).json({
+          reset: false,
+          error: `Unable to read customer record: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      const existingDoc = (await getRes.json()) as {
+        fields?: Record<string, { stringValue?: string }>;
+      };
+      const customerName = existingDoc.fields?.name?.stringValue || 'Customer';
+      const newSalt = crypto.randomBytes(16).toString('hex');
+      const newHash = crypto.scryptSync(cleanNewPin, newSalt, 32).toString('hex');
+
+      const updateRes = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${firebaseIdToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              currentDocument: { exists: true },
+              updateMask: { fieldPaths: ['pinSalt', 'pinHash'] },
+              update: {
+                name: docResourcePath,
+                fields: {
+                  pinSalt: { stringValue: newSalt },
+                  pinHash: { stringValue: newHash },
+                },
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+        }),
+      });
+
+      if (!updateRes.ok) {
+        const errText = await updateRes.text();
+        res.status(502).json({
+          reset: false,
+          error: `Unable to update customer password: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      pinFailStore.delete(normalizedMobile);
+      pinResetFailStore.delete(normalizedMobile);
+      logAdminAuditAction({
+        req,
+        adminUid: adminSession.uid,
+        action: 'ADMIN_RESET_CUSTOMER_PIN',
+        target: `phone_accounts/${normalizedMobile}`,
+        details: `Admin reset 4-digit password for ${customerName} (${e164Phone})`,
+      });
+
+      res.json({ reset: true, phone: e164Phone, name: customerName });
+    } catch (err) {
+      res.status(502).json({
+        reset: false,
+        error: err instanceof Error ? err.message : 'Unable to reset customer password.',
       });
     }
   });
@@ -5672,6 +6191,12 @@ ${orderContextSummary}`;
 
   registerAccountingRoutes(app, accountingDeps);
 
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+    });
+  });
+
   return app;
 }
 
@@ -5685,7 +6210,8 @@ async function startServer() {
       }
       next();
     });
-    const { createServer: createViteServer } = await import('vite');
+    const viteModuleName = 'vite';
+    const { createServer: createViteServer } = (await import(viteModuleName)) as typeof import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, allowedHosts: true as const, hmr: false },
       appType: 'spa',

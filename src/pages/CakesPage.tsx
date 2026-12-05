@@ -550,7 +550,7 @@ export function CakesPage() {
                     {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                       <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800">
                         <Clock className="w-3.5 h-3.5 text-[#D97706]" />
-                        <span>Prep time: {item.prepTimeMinutes} minutes</span>
+                        <span>Prep time: {formatPrepTimeLabel(item.prepTimeMinutes)}</span>
                       </p>
                     )}
                     {item.description && (

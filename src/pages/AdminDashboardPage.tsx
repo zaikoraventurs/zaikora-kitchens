@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { signInAnonymously } from 'firebase/auth';
 import {
@@ -26,18 +26,22 @@ import {
   Cake,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Copy,
   Download,
   Eye,
   EyeOff,
   Image as ImageIcon,
+  KeyRound,
   Landmark,
   Lock,
   LogOut,
+  Pencil,
   Plus,
   Power,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Settings,
   Shield,
   Tag,
@@ -73,7 +77,11 @@ import { buildUnexpectedApiResponseError, parseApiResponse } from '../lib/api';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { getInventoryStatusMeta, stripUndefinedFields } from '../lib/inventory';
 import { uploadMediaToFirebaseStorage } from '../lib/mediaStorage';
-import { formatPrepTimeLabel, validatePrepTimeMinutes } from '../lib/prepTime';
+import {
+  PREP_TIME_PRESETS,
+  formatPrepTimeLabel,
+  validatePrepTimeMinutes,
+} from '../lib/prepTime';
 import {
   formatDateTime,
   formatDeliveryDateDisplay,
@@ -324,9 +332,23 @@ export function AdminDashboardPage() {
   // Order Prep / Status editing
   const [prepEdits, setPrepEdits] = useState<Record<string, { minutes: number; note: string }>>({});
 
-  // Food Menu Form
+  // Food Menu Management & Timing Controls
+  const foodFormRef = useRef<HTMLDivElement | null>(null);
   const [foodFormError, setFoodFormError] = useState('');
-  const [foodForm, setFoodForm] = useState({
+  const [foodListError, setFoodListError] = useState('');
+  const [busyFoodId, setBusyFoodId] = useState<string | null>(null);
+  const [foodCategoryFilter, setFoodCategoryFilter] = useState<string>('All');
+  const [foodSearch, setFoodSearch] = useState('');
+  const [inlineFoodPrepInputs, setInlineFoodPrepInputs] = useState<Record<string, string>>({});
+  const [bulkPrepCategory, setBulkPrepCategory] = useState<string>('Desserts');
+  const [bulkPrepMinutes, setBulkPrepMinutes] = useState<string>('10');
+  const [bulkTimingSaving, setBulkTimingSaving] = useState(false);
+  const [lastDeletedFood, setLastDeletedFood] = useState<{
+    item: FoodMenuItem;
+    prevDeletedIds: string[];
+  } | null>(null);
+
+  const createEmptyFoodForm = () => ({
     id: '',
     name: '',
     category: 'Starters',
@@ -342,9 +364,20 @@ export function AdminDashboardPage() {
     sortOrder: 100,
   });
 
-  // Cake Form
+  const [foodForm, setFoodForm] = useState(createEmptyFoodForm);
+
+  // Cake Management & Timing Controls
+  const cakeFormRef = useRef<HTMLDivElement | null>(null);
   const [cakeFormError, setCakeFormError] = useState('');
-  const [cakeForm, setCakeForm] = useState({
+  const [cakeListError, setCakeListError] = useState('');
+  const [busyCakeId, setBusyCakeId] = useState<string | null>(null);
+  const [inlineCakePrepInputs, setInlineCakePrepInputs] = useState<Record<string, string>>({});
+  const [lastDeletedCake, setLastDeletedCake] = useState<{
+    cake: CakeMenuItem;
+    prevDeletedIds: string[];
+  } | null>(null);
+
+  const createEmptyCakeForm = () => ({
     id: '',
     name: '',
     cakeType: 'bento' as CakeType,
@@ -367,6 +400,17 @@ export function AdminDashboardPage() {
     available: true,
     sortOrder: 10,
   });
+
+  const [cakeForm, setCakeForm] = useState(createEmptyCakeForm);
+
+  // Customer Password (4-Digit PIN) Reset inside Customers tab
+  const [resetPinTarget, setResetPinTarget] = useState<{ phone: string; name: string } | null>(
+    null
+  );
+  const [adminCustomerPinInput, setAdminCustomerPinInput] = useState('');
+  const [adminCustomerPinError, setAdminCustomerPinError] = useState('');
+  const [adminCustomerPinMsg, setAdminCustomerPinMsg] = useState('');
+  const [resettingCustomerPin, setResettingCustomerPin] = useState(false);
 
   // Coupon Form (using local calendar dates)
   const [couponForm, setCouponForm] = useState(() => ({
@@ -699,158 +743,703 @@ export function AdminDashboardPage() {
     }
   };
 
+  const extractFriendlyError = (err: unknown, fallback: string): string => {
+    if (err instanceof Error && err.message) {
+      return err.message;
+    }
+    return fallback;
+  };
+
+  const persistRestaurantSettings = async (patch: {
+    whatsappNumber?: string;
+    contactPhone?: string;
+    contactEmail?: string;
+    defaultPrepMinutes?: number;
+    prepCalculationMethod?: 'max' | 'sum' | 'max_plus_buffer';
+    prepBufferMinutes?: number;
+    deliveryCharge?: number;
+    handlingCharge?: number;
+    autoDiscountPerItem?: number;
+    isAcceptingOrders?: boolean;
+    collectionNotice?: string;
+    studioPhone?: string;
+    studioEmail?: string;
+    studioInstagram?: string;
+    deletedFoodIds?: string[];
+    deletedCakeIds?: string[];
+  }) => {
+    const deliveryRow = checkoutCharges.find((c) => c.id === 'delivery');
+    const handlingRow = checkoutCharges.find((c) => c.id === 'handling');
+    const syncedDelivery = checkoutChargesSynced
+      ? deliveryRow && deliveryRow.enabled && deliveryRow.type === 'fixed'
+        ? Math.max(0, Math.round(deliveryRow.amount))
+        : 0
+      : Math.max(0, Math.round(Number(patch.deliveryCharge ?? settings.deliveryCharge ?? 30)));
+    const syncedHandling = checkoutChargesSynced
+      ? handlingRow && handlingRow.enabled && handlingRow.type === 'fixed'
+        ? Math.max(0, Math.round(handlingRow.amount))
+        : 0
+      : Math.max(0, Math.round(Number(patch.handlingCharge ?? settings.handlingCharge ?? 10)));
+
+    const deletedFoodIds = Array.from(
+      new Set((patch.deletedFoodIds ?? settings.deletedFoodIds ?? []).filter(Boolean))
+    ).slice(0, 200);
+    const deletedCakeIds = Array.from(
+      new Set((patch.deletedCakeIds ?? settings.deletedCakeIds ?? []).filter(Boolean))
+    ).slice(0, 200);
+
+    await setDoc(
+      doc(db, 'restaurant_settings', 'config'),
+      stripUndefinedFields({
+        brandName: (settings.brandName || BRAND_NAME).slice(0, 60),
+        tagline: (settings.tagline || BRAND_TAGLINE).slice(0, 80),
+        whatsappNumber: (patch.whatsappNumber ?? settings.whatsappNumber ?? '').trim().slice(0, 20),
+        contactPhone: (patch.contactPhone ?? settings.contactPhone ?? '').trim().slice(0, 20),
+        contactEmail: (patch.contactEmail ?? settings.contactEmail ?? '').trim().slice(0, 120),
+        defaultPrepMinutes: Math.min(
+          1440,
+          Math.max(1, Math.round(Number(patch.defaultPrepMinutes ?? settings.defaultPrepMinutes ?? 30)))
+        ),
+        prepCalculationMethod:
+          patch.prepCalculationMethod ?? settings.prepCalculationMethod ?? 'max',
+        prepBufferMinutes: Math.min(
+          240,
+          Math.max(0, Math.round(Number(patch.prepBufferMinutes ?? settings.prepBufferMinutes ?? 10)))
+        ),
+        deliveryCharge: syncedDelivery,
+        handlingCharge: syncedHandling,
+        autoDiscountPerItem: Math.min(
+          100,
+          Math.max(0, Math.round(Number(patch.autoDiscountPerItem ?? settings.autoDiscountPerItem ?? 0)))
+        ),
+        isAcceptingOrders: patch.isAcceptingOrders ?? settings.isAcceptingOrders,
+        ...(settings.checkoutChargesConfigured ? { checkoutChargesConfigured: true } : {}),
+        collectionNotice: (patch.collectionNotice ?? settings.collectionNotice ?? '')
+          .trim()
+          .slice(0, 240),
+        studioPhone: (patch.studioPhone ?? settings.studioPhone ?? '+91 7483000209')
+          .trim()
+          .slice(0, 20),
+        studioEmail: (patch.studioEmail ?? settings.studioEmail ?? 'pixelcraftstudio039@gmail.com')
+          .trim()
+          .slice(0, 120),
+        studioInstagram: (
+          patch.studioInstagram ??
+          settings.studioInstagram ??
+          'https://www.instagram.com/pixel_craft1studio/'
+        )
+          .trim()
+          .slice(0, 200),
+        deletedFoodIds,
+        deletedCakeIds,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  };
+
+  const buildSanitizedFoodDocPayload = (
+    item: FoodMenuItem,
+    overrides: Partial<FoodMenuItem> = {}
+  ): Record<string, unknown> => {
+    const merged: FoodMenuItem = { ...item, ...overrides };
+    const cleanCats = Array.isArray(merged.categories)
+      ? Array.from(
+          new Set(merged.categories.map((c) => String(c || '').trim()).filter(Boolean))
+        ).slice(0, 6)
+      : undefined;
+    const prepMinutes = Math.min(
+      1440,
+      Math.max(
+        1,
+        Math.round(Number(merged.prepTimeMinutes ?? settings.defaultPrepMinutes ?? 30))
+      )
+    );
+    const payload: Record<string, unknown> = {
+      id: merged.id.trim().slice(0, 120),
+      name: (merged.name || 'Menu Item').trim().slice(0, 100),
+      category: (merged.category || 'Starters').trim().slice(0, 80),
+      ...(cleanCats && cleanCats.length > 0 ? { categories: cleanCats } : {}),
+      quantityLabel: (merged.quantityLabel || '1 serving').trim().slice(0, 60),
+      originalPrice: Math.min(50000, Math.max(1, Math.round(Number(merged.originalPrice || 100)))),
+      prepTimeMinutes: prepMinutes,
+      ...(typeof merged.isPreOrderOnly === 'boolean'
+        ? { isPreOrderOnly: merged.isPreOrderOnly }
+        : {}),
+      ...(merged.minAdvanceDays !== undefined
+        ? { minAdvanceDays: Math.min(60, Math.max(0, Math.round(Number(merged.minAdvanceDays || 0)))) }
+        : {}),
+      ...(merged.description ? { description: String(merged.description).trim().slice(0, 300) } : {}),
+      ...(merged.imageUrl ? { imageUrl: String(merged.imageUrl).trim().slice(0, 1000) } : {}),
+      ...(merged.imageDerivativeUrl
+        ? { imageDerivativeUrl: String(merged.imageDerivativeUrl).trim().slice(0, 1000) }
+        : {}),
+      ...(merged.mediaId ? { mediaId: String(merged.mediaId).trim().slice(0, 128) } : {}),
+      available: Boolean(merged.available),
+      sortOrder: Math.min(10000, Math.max(0, Math.round(Number(merged.sortOrder ?? 100)))),
+      updatedAt: serverTimestamp(),
+    };
+    if (merged.stockMode === 'unlimited' || merged.stockMode === 'limited') {
+      payload.stockMode = merged.stockMode;
+    }
+    if (typeof merged.stockQuantity === 'number' && Number.isFinite(merged.stockQuantity)) {
+      payload.stockQuantity = Math.min(100000, Math.max(0, Math.round(merged.stockQuantity)));
+    }
+    if (merged.stockUnit && String(merged.stockUnit).trim()) {
+      payload.stockUnit = String(merged.stockUnit).trim().slice(0, 40);
+    }
+    if (
+      typeof merged.lowStockThreshold === 'number' &&
+      Number.isFinite(merged.lowStockThreshold)
+    ) {
+      payload.lowStockThreshold = Math.min(
+        10000,
+        Math.max(0, Math.round(merged.lowStockThreshold))
+      );
+    }
+    if (typeof merged.soldOut === 'boolean') {
+      payload.soldOut = merged.soldOut;
+    }
+    if (merged.lastStockUpdatedAt instanceof Timestamp) {
+      payload.lastStockUpdatedAt = merged.lastStockUpdatedAt;
+    }
+    if (merged.lastStockUpdatedBy) {
+      payload.lastStockUpdatedBy = String(merged.lastStockUpdatedBy).trim().slice(0, 128);
+    }
+    if (merged.lastStockOrderId) {
+      payload.lastStockOrderId = String(merged.lastStockOrderId).trim().slice(0, 128);
+    }
+    return stripUndefinedFields(payload);
+  };
+
+  const buildSanitizedCakeDocPayload = (
+    cake: CakeMenuItem,
+    overrides: Partial<CakeMenuItem> = {}
+  ): Record<string, unknown> => {
+    const merged: CakeMenuItem = { ...cake, ...overrides };
+    const cleanCats = Array.isArray(merged.categories)
+      ? Array.from(
+          new Set(merged.categories.map((c) => String(c || '').trim()).filter(Boolean))
+        ).slice(0, 6)
+      : undefined;
+    const cleanFlavours = Array.isArray(merged.flavours)
+      ? merged.flavours.map((f) => String(f || '').trim()).filter(Boolean).slice(0, 12)
+      : undefined;
+    const cleanWeightOpts = Array.isArray(merged.weightOptions)
+      ? merged.weightOptions
+          .filter(
+            (w) =>
+              w &&
+              typeof w.label === 'string' &&
+              w.label.trim().length > 0 &&
+              Number.isFinite(Number(w.grams)) &&
+              Number(w.grams) >= 50 &&
+              Number.isFinite(Number(w.multiplier)) &&
+              Number(w.multiplier) > 0
+          )
+          .slice(0, 8)
+          .map((w) => ({
+            label: w.label.trim().slice(0, 40),
+            grams: Math.min(20000, Math.max(50, Math.round(Number(w.grams)))),
+            multiplier: Math.min(20, Math.max(0.01, Number(w.multiplier))),
+          }))
+      : undefined;
+
+    const prepMinutes = Math.min(
+      1440,
+      Math.max(1, Math.round(Number(merged.prepTimeMinutes ?? 60)))
+    );
+
+    const payload: Record<string, unknown> = {
+      id: merged.id.trim().slice(0, 120),
+      name: (merged.name || 'Cake Item').trim().slice(0, 100),
+      cakeType: merged.cakeType,
+      ...(cleanCats && cleanCats.length > 0 ? { categories: cleanCats } : {}),
+      quantityLabel: (merged.quantityLabel || '1 unit').trim().slice(0, 60),
+      originalPrice: Math.min(100000, Math.max(1, Math.round(Number(merged.originalPrice || 130)))),
+      ...(merged.priceUnit ? { priceUnit: String(merged.priceUnit).trim().slice(0, 40) } : {}),
+      ...(cleanWeightOpts && cleanWeightOpts.length > 0 ? { weightOptions: cleanWeightOpts } : {}),
+      prepTimeMinutes: prepMinutes,
+      ...(typeof merged.isPreOrderOnly === 'boolean'
+        ? { isPreOrderOnly: merged.isPreOrderOnly }
+        : {}),
+      ...(merged.minAdvanceDays !== undefined
+        ? { minAdvanceDays: Math.min(60, Math.max(0, Math.round(Number(merged.minAdvanceDays || 0)))) }
+        : {}),
+      ...(cleanFlavours ? { flavours: cleanFlavours } : {}),
+      ...(merged.notice ? { notice: String(merged.notice).trim().slice(0, 200) } : {}),
+      orderableOnline: Boolean(merged.orderableOnline),
+      eligibleForAutoDiscount: Boolean(merged.eligibleForAutoDiscount),
+      ...(merged.description ? { description: String(merged.description).trim().slice(0, 400) } : {}),
+      ...(merged.imageUrl ? { imageUrl: String(merged.imageUrl).trim().slice(0, 1000) } : {}),
+      ...(merged.imageDerivativeUrl
+        ? { imageDerivativeUrl: String(merged.imageDerivativeUrl).trim().slice(0, 1000) }
+        : {}),
+      ...(merged.mediaId ? { mediaId: String(merged.mediaId).trim().slice(0, 128) } : {}),
+      available: Boolean(merged.available),
+      sortOrder: Math.min(10000, Math.max(0, Math.round(Number(merged.sortOrder ?? 10)))),
+      updatedAt: serverTimestamp(),
+    };
+    if (merged.stockMode === 'unlimited' || merged.stockMode === 'limited') {
+      payload.stockMode = merged.stockMode;
+    }
+    if (typeof merged.stockQuantity === 'number' && Number.isFinite(merged.stockQuantity)) {
+      payload.stockQuantity = Math.min(100000, Math.max(0, Math.round(merged.stockQuantity)));
+    }
+    if (merged.stockUnit && String(merged.stockUnit).trim()) {
+      payload.stockUnit = String(merged.stockUnit).trim().slice(0, 40);
+    }
+    if (
+      typeof merged.lowStockThreshold === 'number' &&
+      Number.isFinite(merged.lowStockThreshold)
+    ) {
+      payload.lowStockThreshold = Math.min(
+        10000,
+        Math.max(0, Math.round(merged.lowStockThreshold))
+      );
+    }
+    if (typeof merged.soldOut === 'boolean') {
+      payload.soldOut = merged.soldOut;
+    }
+    if (merged.lastStockUpdatedAt instanceof Timestamp) {
+      payload.lastStockUpdatedAt = merged.lastStockUpdatedAt;
+    }
+    if (merged.lastStockUpdatedBy) {
+      payload.lastStockUpdatedBy = String(merged.lastStockUpdatedBy).trim().slice(0, 128);
+    }
+    if (merged.lastStockOrderId) {
+      payload.lastStockOrderId = String(merged.lastStockOrderId).trim().slice(0, 128);
+    }
+    return stripUndefinedFields(payload);
+  };
+
   const handleSeedOfficialFoodMenu = async () => {
+    setFoodListError('');
     try {
       const batch = writeBatch(db);
       for (const item of INITIAL_FOOD_MENU) {
         batch.set(
           doc(db, 'food_menu', item.id),
-          {
-            ...stripUndefinedFields(item as unknown as Record<string, unknown>),
-            updatedAt: serverTimestamp(),
-          },
+          buildSanitizedFoodDocPayload(item),
           { merge: true }
         );
       }
       await batch.commit();
+      if ((settings.deletedFoodIds || []).length > 0) {
+        await persistRestaurantSettings({ deletedFoodIds: [] });
+      }
+      setLastDeletedFood(null);
+      await recordAdminAudit(
+        'SYNC_OFFICIAL_FOOD_MENU',
+        'food_menu',
+        `Synced ${INITIAL_FOOD_MENU.length} official dishes to Firestore`
+      );
       showNotice(`Official ${INITIAL_FOOD_MENU.length}-item Food Menu synced to Firestore.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'food_menu');
+      const msg = extractFriendlyError(err, 'Failed to sync official food menu.');
+      setFoodListError(msg);
+      showNotice(msg);
     }
   };
 
   const handleSeedOfficialCakeMenu = async () => {
+    setCakeListError('');
     try {
       const batch = writeBatch(db);
       for (const cake of INITIAL_CAKE_MENU) {
         batch.set(
           doc(db, 'cake_menu', cake.id),
-          {
-            ...stripUndefinedFields(cake as unknown as Record<string, unknown>),
-            updatedAt: serverTimestamp(),
-          },
+          buildSanitizedCakeDocPayload(cake),
           { merge: true }
         );
       }
       await batch.commit();
+      if ((settings.deletedCakeIds || []).length > 0) {
+        await persistRestaurantSettings({ deletedCakeIds: [] });
+      }
+      setLastDeletedCake(null);
+      await recordAdminAudit(
+        'SYNC_OFFICIAL_CAKE_MENU',
+        'cake_menu',
+        `Synced ${INITIAL_CAKE_MENU.length} official cakes to Firestore`
+      );
       showNotice('Official Cakes catalog synced to Firestore.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'cake_menu');
+      const msg = extractFriendlyError(err, 'Failed to sync official cakes catalog.');
+      setCakeListError(msg);
+      showNotice(msg);
     }
+  };
+
+  const handleStartEditFoodItem = (item: FoodMenuItem) => {
+    setFoodFormError('');
+    setFoodListError('');
+    setFoodForm({
+      id: item.id,
+      name: item.name,
+      category: item.category,
+      categoriesCsv: getProductCategories(item).join(', '),
+      quantityLabel: item.quantityLabel,
+      originalPrice: item.originalPrice,
+      prepTimeMinutes: item.prepTimeMinutes ? String(item.prepTimeMinutes) : '30',
+      description: item.description || '',
+      imageUrl: item.imageUrl || '',
+      imageDerivativeUrl: item.imageDerivativeUrl || '',
+      mediaId: item.mediaId || '',
+      available: item.available,
+      sortOrder: item.sortOrder,
+    });
+    requestAnimationFrame(() => {
+      foodFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const handleCancelEditFoodItem = () => {
+    setFoodFormError('');
+    setFoodForm(createEmptyFoodForm());
   };
 
   const handleSaveFoodItem = async (e: React.FormEvent) => {
     e.preventDefault();
     setFoodFormError('');
+    setFoodListError('');
     const id =
       foodForm.id.trim() ||
       foodForm.name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '');
-    if (!id || !foodForm.name.trim()) return;
+        .replace(/^-|-$/g, '')
+        .slice(0, 100);
+    if (!id || !foodForm.name.trim()) {
+      setFoodFormError('Please enter a valid item name.');
+      return;
+    }
     const prepCheck = validatePrepTimeMinutes(foodForm.prepTimeMinutes);
     if (!prepCheck.valid) {
       setFoodFormError(prepCheck.error || 'Enter a valid preparation time in minutes (1–1440).');
       return;
     }
+    const priceNum = Math.round(Number(foodForm.originalPrice));
+    if (!Number.isFinite(priceNum) || priceNum < 1 || priceNum > 50000) {
+      setFoodFormError('Original price must be between ₹1 and ₹50,000.');
+      return;
+    }
+
+    setBusyFoodId(id);
     try {
       const parsedCats = foodForm.categoriesCsv
         .split(',')
         .map((c) => c.trim())
         .filter(Boolean);
       const uniqueCats = Array.from(new Set([foodForm.category, ...parsedCats])).slice(0, 6);
-      const payload: Record<string, unknown> = {
-        id,
-        name: foodForm.name.trim().slice(0, 100),
-        category: foodForm.category,
-        ...(uniqueCats.length > 1 ? { categories: uniqueCats } : {}),
-        quantityLabel: foodForm.quantityLabel.trim().slice(0, 60),
-        originalPrice: Math.max(1, Math.round(Number(foodForm.originalPrice))),
-        prepTimeMinutes: prepCheck.minutes,
-        description: foodForm.description.trim().slice(0, 300),
-        imageUrl: foodForm.imageUrl.trim().slice(0, 1000),
-        available: foodForm.available,
-        sortOrder: Math.max(0, Math.round(Number(foodForm.sortOrder))),
-        updatedAt: serverTimestamp(),
-      };
-      if (foodForm.imageDerivativeUrl.trim()) {
-        payload.imageDerivativeUrl = foodForm.imageDerivativeUrl.trim().slice(0, 1000);
+      const existing = foodMenu.find((f) => f.id === id);
+
+      const payload = buildSanitizedFoodDocPayload(
+        existing || {
+          id,
+          name: foodForm.name.trim(),
+          category: foodForm.category,
+          quantityLabel: foodForm.quantityLabel.trim() || '1 serving',
+          originalPrice: priceNum,
+          available: foodForm.available,
+          sortOrder: foodForm.sortOrder,
+        },
+        {
+          id,
+          name: foodForm.name.trim().slice(0, 100),
+          category: foodForm.category.trim().slice(0, 80),
+          categories: uniqueCats.length > 0 ? uniqueCats : [foodForm.category],
+          quantityLabel: (foodForm.quantityLabel.trim() || '1 serving').slice(0, 60),
+          originalPrice: priceNum,
+          prepTimeMinutes: prepCheck.minutes,
+          description: foodForm.description.trim().slice(0, 300),
+          imageUrl: foodForm.imageUrl.trim().slice(0, 1000),
+          imageDerivativeUrl: foodForm.imageDerivativeUrl.trim().slice(0, 1000) || undefined,
+          mediaId: foodForm.mediaId.trim().slice(0, 128) || undefined,
+          available: Boolean(foodForm.available),
+          sortOrder: Math.min(10000, Math.max(0, Math.round(Number(foodForm.sortOrder) || 0))),
+        }
+      );
+
+      await setDoc(doc(db, 'food_menu', id), payload, { merge: true });
+
+      const currentDeleted = settings.deletedFoodIds || [];
+      if (currentDeleted.includes(id)) {
+        await persistRestaurantSettings({
+          deletedFoodIds: currentDeleted.filter((dId) => dId !== id),
+        });
       }
-      if (foodForm.mediaId.trim()) {
-        payload.mediaId = foodForm.mediaId.trim().slice(0, 120);
-      }
-      await setDoc(doc(db, 'food_menu', id), stripUndefinedFields(payload), { merge: true });
-      setFoodForm({
-        id: '',
-        name: '',
-        category: 'Starters',
-        categoriesCsv: '',
-        quantityLabel: '1 serving',
-        originalPrice: 100,
-        prepTimeMinutes: '30',
-        description: '',
-        imageUrl: '',
-        imageDerivativeUrl: '',
-        mediaId: '',
-        available: true,
-        sortOrder: 100,
-      });
-      showNotice(`Food item "${foodForm.name}" saved.`);
+
+      const savedName = foodForm.name.trim();
+      setFoodForm(createEmptyFoodForm());
+      await recordAdminAudit(
+        existing ? 'UPDATE_FOOD_ITEM' : 'CREATE_FOOD_ITEM',
+        `food_menu/${id}`,
+        `${existing ? 'Updated' : 'Created'} ${savedName} (${formatPrepTimeLabel(prepCheck.minutes)}, ₹${priceNum})`
+      );
+      showNotice(
+        `Food item "${savedName}" saved (${formatPrepTimeLabel(prepCheck.minutes)} prep time).`
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `food_menu/${id}`);
+      const msg = extractFriendlyError(err, `Failed to save food item "${foodForm.name}".`);
+      setFoodFormError(msg);
+      showNotice(msg);
+    } finally {
+      setBusyFoodId(null);
     }
   };
 
   const handleToggleFoodAvailability = async (item: FoodMenuItem) => {
+    setFoodListError('');
+    setBusyFoodId(item.id);
+    const nextAvailable = !item.available;
     try {
       const ref = doc(db, 'food_menu', item.id);
       const snap = await getDoc(ref);
       if (snap.exists()) {
         await updateDoc(ref, {
-          available: !item.available,
+          available: nextAvailable,
           updatedAt: serverTimestamp(),
         });
       } else {
         await setDoc(
           ref,
-          {
-            ...stripUndefinedFields(item as unknown as Record<string, unknown>),
-            available: !item.available,
-            updatedAt: serverTimestamp(),
-          },
+          buildSanitizedFoodDocPayload(item, { available: nextAvailable }),
           { merge: true }
         );
       }
+      await recordAdminAudit(
+        'TOGGLE_FOOD_STOCK',
+        `food_menu/${item.id}`,
+        `Set ${item.name} availability to ${nextAvailable ? 'In Stock' : 'Hidden'}`
+      );
+      showNotice(`"${item.name}" is now ${nextAvailable ? 'IN STOCK (visible to customers)' : 'HIDDEN (out of stock)'}.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `food_menu/${item.id}`);
+      const msg = extractFriendlyError(err, `Unable to update stock status for "${item.name}".`);
+      setFoodListError(msg);
+      showNotice(msg);
+    } finally {
+      setBusyFoodId(null);
     }
   };
 
-  const handleDeleteFoodItem = async (id: string) => {
-    try {
-      await deleteDoc(doc(db, 'food_menu', id));
-      showNotice('Food item deleted.');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `food_menu/${id}`);
+  const handleQuickUpdateFoodPrepTime = async (item: FoodMenuItem, rawMinutes: string | number) => {
+    setFoodListError('');
+    const prepCheck = validatePrepTimeMinutes(rawMinutes);
+    if (!prepCheck.valid) {
+      const errMsg = prepCheck.error || 'Preparation time must be between 1 and 1440 minutes.';
+      setFoodListError(`${item.name}: ${errMsg}`);
+      showNotice(`${item.name}: ${errMsg}`);
+      return;
     }
+    setBusyFoodId(item.id);
+    try {
+      const ref = doc(db, 'food_menu', item.id);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          prepTimeMinutes: prepCheck.minutes,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(
+          ref,
+          buildSanitizedFoodDocPayload(item, { prepTimeMinutes: prepCheck.minutes }),
+          { merge: true }
+        );
+      }
+      setInlineFoodPrepInputs((prev) => ({
+        ...prev,
+        [item.id]: String(prepCheck.minutes),
+      }));
+      await recordAdminAudit(
+        'UPDATE_FOOD_PREP_TIME',
+        `food_menu/${item.id}`,
+        `Set ${item.name} prep time to ${prepCheck.minutes} min (${formatPrepTimeLabel(prepCheck.minutes)})`
+      );
+      showNotice(
+        `"${item.name}" prep timing set to ${formatPrepTimeLabel(prepCheck.minutes)}.`
+      );
+    } catch (err) {
+      const msg = extractFriendlyError(err, `Failed to update timing for "${item.name}".`);
+      setFoodListError(msg);
+      showNotice(msg);
+    } finally {
+      setBusyFoodId(null);
+    }
+  };
+
+  const handleBulkApplyFoodPrepTime = async (targetCategory: string, rawMinutes: string | number) => {
+    setFoodListError('');
+    const prepCheck = validatePrepTimeMinutes(rawMinutes);
+    if (!prepCheck.valid) {
+      const msg = prepCheck.error || 'Enter a valid timing between 1 and 1440 minutes.';
+      setFoodListError(msg);
+      showNotice(msg);
+      return;
+    }
+    const matchingItems = foodMenu.filter((item) => {
+      if (targetCategory === 'ALL') return true;
+      return getProductCategories(item).includes(targetCategory);
+    });
+    if (matchingItems.length === 0) {
+      showNotice(`No active food items found under "${targetCategory}".`);
+      return;
+    }
+
+    setBulkTimingSaving(true);
+    try {
+      const existingSnap = await getDocs(collection(db, 'food_menu'));
+      const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+      const batch = writeBatch(db);
+      for (const item of matchingItems) {
+        const ref = doc(db, 'food_menu', item.id);
+        if (existingIds.has(item.id)) {
+          batch.update(ref, {
+            prepTimeMinutes: prepCheck.minutes,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(
+            ref,
+            buildSanitizedFoodDocPayload(item, { prepTimeMinutes: prepCheck.minutes }),
+            { merge: true }
+          );
+        }
+      }
+      await batch.commit();
+      setInlineFoodPrepInputs((prev) => {
+        const next = { ...prev };
+        for (const item of matchingItems) {
+          next[item.id] = String(prepCheck.minutes);
+        }
+        return next;
+      });
+      await recordAdminAudit(
+        'BULK_FOOD_PREP_TIME',
+        'food_menu',
+        `Set ${matchingItems.length} item(s) in ${targetCategory} to ${prepCheck.minutes} min`
+      );
+      showNotice(
+        `Updated ${matchingItems.length} ${targetCategory === 'ALL' ? 'food' : targetCategory} item(s) to ${formatPrepTimeLabel(prepCheck.minutes)}.`
+      );
+    } catch (err) {
+      const msg = extractFriendlyError(err, 'Unable to apply category timing update.');
+      setFoodListError(msg);
+      showNotice(msg);
+    } finally {
+      setBulkTimingSaving(false);
+    }
+  };
+
+  const handleDeleteFoodItem = async (item: FoodMenuItem) => {
+    setFoodListError('');
+    setBusyFoodId(item.id);
+    const prevDeletedIds = settings.deletedFoodIds || [];
+    try {
+      await deleteDoc(doc(db, 'food_menu', item.id));
+      const nextDeletedIds = Array.from(new Set([...prevDeletedIds, item.id])).slice(0, 200);
+      await persistRestaurantSettings({ deletedFoodIds: nextDeletedIds });
+      if (foodForm.id === item.id) {
+        setFoodForm(createEmptyFoodForm());
+      }
+      setLastDeletedFood({ item, prevDeletedIds });
+      await recordAdminAudit('DELETE_FOOD_ITEM', `food_menu/${item.id}`, `Deleted ${item.name}`);
+      showNotice(`"${item.name}" deleted from the live website menu.`);
+    } catch (err) {
+      const msg = extractFriendlyError(err, `Unable to delete "${item.name}".`);
+      setFoodListError(msg);
+      showNotice(msg);
+    } finally {
+      setBusyFoodId(null);
+    }
+  };
+
+  const handleUndoDeleteFood = async () => {
+    if (!lastDeletedFood) return;
+    const { item, prevDeletedIds } = lastDeletedFood;
+    setFoodListError('');
+    setBusyFoodId(item.id);
+    try {
+      await setDoc(doc(db, 'food_menu', item.id), buildSanitizedFoodDocPayload(item), {
+        merge: true,
+      });
+      await persistRestaurantSettings({ deletedFoodIds: prevDeletedIds });
+      setLastDeletedFood(null);
+      await recordAdminAudit('RESTORE_FOOD_ITEM', `food_menu/${item.id}`, `Restored ${item.name}`);
+      showNotice(`"${item.name}" restored to the live menu.`);
+    } catch (err) {
+      const msg = extractFriendlyError(err, `Unable to restore "${item.name}".`);
+      setFoodListError(msg);
+      showNotice(msg);
+    } finally {
+      setBusyFoodId(null);
+    }
+  };
+
+  const handleStartEditCakeItem = (cake: CakeMenuItem) => {
+    setCakeFormError('');
+    setCakeListError('');
+    setCakeForm({
+      id: cake.id,
+      name: cake.name,
+      cakeType: cake.cakeType,
+      categoriesCsv: getProductCategories(cake).join(', '),
+      quantityLabel: cake.quantityLabel,
+      originalPrice: cake.originalPrice,
+      prepTimeMinutes: cake.prepTimeMinutes ? String(cake.prepTimeMinutes) : '60',
+      priceUnit: cake.priceUnit || '',
+      flavoursCsv: (cake.flavours || []).join(', '),
+      notice: cake.notice || '',
+      isPreOrderOnly: Boolean(cake.isPreOrderOnly),
+      minAdvanceDays: cake.minAdvanceDays || 1,
+      weightOptions: cake.weightOptions,
+      orderableOnline: cake.orderableOnline,
+      eligibleForAutoDiscount: cake.eligibleForAutoDiscount,
+      description: cake.description || '',
+      imageUrl: cake.imageUrl || '',
+      imageDerivativeUrl: cake.imageDerivativeUrl || '',
+      mediaId: cake.mediaId || '',
+      available: cake.available,
+      sortOrder: cake.sortOrder,
+    });
+    requestAnimationFrame(() => {
+      cakeFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const handleCancelEditCakeItem = () => {
+    setCakeFormError('');
+    setCakeForm(createEmptyCakeForm());
   };
 
   const handleSaveCakeItem = async (e: React.FormEvent) => {
     e.preventDefault();
     setCakeFormError('');
+    setCakeListError('');
     const id =
       cakeForm.id.trim() ||
       cakeForm.name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '');
-    if (!id || !cakeForm.name.trim()) return;
-    const prepCheck = validatePrepTimeMinutes(cakeForm.prepTimeMinutes);
-    if (!prepCheck.valid) {
-      setCakeFormError(prepCheck.error || 'Enter a valid cake preparation time in minutes (1–1440).');
+        .replace(/^-|-$/g, '')
+        .slice(0, 100);
+    if (!id || !cakeForm.name.trim()) {
+      setCakeFormError('Please enter a valid cake name.');
       return;
     }
+    const prepCheck = validatePrepTimeMinutes(cakeForm.prepTimeMinutes);
+    if (!prepCheck.valid) {
+      setCakeFormError(
+        prepCheck.error || 'Enter a valid cake preparation time in minutes (1–1440).'
+      );
+      return;
+    }
+    const priceNum = Math.round(Number(cakeForm.originalPrice));
+    if (!Number.isFinite(priceNum) || priceNum < 1 || priceNum > 100000) {
+      setCakeFormError('Original price must be between ₹1 and ₹1,00,000.');
+      return;
+    }
+
     const flavours = cakeForm.flavoursCsv
       .split(',')
       .map((s) => s.trim())
@@ -861,68 +1450,246 @@ export function AdminDashboardPage() {
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 6);
+
+    setBusyCakeId(id);
     try {
-      const payload: Record<string, unknown> = {
-        id,
-        name: cakeForm.name.trim().slice(0, 100),
-        cakeType: cakeForm.cakeType,
-        ...(parsedCategories.length > 0 ? { categories: parsedCategories } : {}),
-        quantityLabel: cakeForm.quantityLabel.trim().slice(0, 60),
-        originalPrice: Math.max(1, Math.round(Number(cakeForm.originalPrice))),
-        prepTimeMinutes: prepCheck.minutes,
-        priceUnit: cakeForm.priceUnit.trim().slice(0, 40),
-        flavours,
-        notice: cakeForm.notice.trim().slice(0, 200),
-        isPreOrderOnly: Boolean(cakeForm.isPreOrderOnly),
-        ...(cakeForm.isPreOrderOnly
-          ? { minAdvanceDays: Math.max(1, Math.min(30, Math.round(Number(cakeForm.minAdvanceDays) || 1))) }
-          : {}),
-        ...(Array.isArray(cakeForm.weightOptions) && cakeForm.weightOptions.length > 0
-          ? { weightOptions: cakeForm.weightOptions }
-          : {}),
-        orderableOnline: cakeForm.orderableOnline,
-        eligibleForAutoDiscount: cakeForm.eligibleForAutoDiscount,
-        description: cakeForm.description.trim().slice(0, 400),
-        imageUrl: cakeForm.imageUrl.trim().slice(0, 1000),
-        available: cakeForm.available,
-        sortOrder: Math.max(0, Math.round(Number(cakeForm.sortOrder))),
-        updatedAt: serverTimestamp(),
-      };
-      if (cakeForm.imageDerivativeUrl.trim()) {
-        payload.imageDerivativeUrl = cakeForm.imageDerivativeUrl.trim().slice(0, 1000);
+      const existing = cakeMenu.find((c) => c.id === id);
+      const payload = buildSanitizedCakeDocPayload(
+        existing || {
+          id,
+          name: cakeForm.name.trim(),
+          cakeType: cakeForm.cakeType,
+          quantityLabel: cakeForm.quantityLabel.trim() || '1 cake',
+          originalPrice: priceNum,
+          orderableOnline: cakeForm.orderableOnline,
+          eligibleForAutoDiscount: cakeForm.eligibleForAutoDiscount,
+          available: cakeForm.available,
+          sortOrder: cakeForm.sortOrder,
+        },
+        {
+          id,
+          name: cakeForm.name.trim().slice(0, 100),
+          cakeType: cakeForm.cakeType,
+          categories: parsedCategories.length > 0 ? parsedCategories : ['Cakes'],
+          quantityLabel: (cakeForm.quantityLabel.trim() || '1 cake').slice(0, 60),
+          originalPrice: priceNum,
+          prepTimeMinutes: prepCheck.minutes,
+          priceUnit: cakeForm.priceUnit.trim().slice(0, 40) || undefined,
+          flavours,
+          notice: cakeForm.notice.trim().slice(0, 200) || undefined,
+          isPreOrderOnly: Boolean(cakeForm.isPreOrderOnly),
+          minAdvanceDays: cakeForm.isPreOrderOnly
+            ? Math.max(1, Math.min(30, Math.round(Number(cakeForm.minAdvanceDays) || 1)))
+            : undefined,
+          weightOptions: cakeForm.weightOptions,
+          orderableOnline: Boolean(cakeForm.orderableOnline),
+          eligibleForAutoDiscount: Boolean(cakeForm.eligibleForAutoDiscount),
+          description: cakeForm.description.trim().slice(0, 400) || undefined,
+          imageUrl: cakeForm.imageUrl.trim().slice(0, 1000) || undefined,
+          imageDerivativeUrl: cakeForm.imageDerivativeUrl.trim().slice(0, 1000) || undefined,
+          mediaId: cakeForm.mediaId.trim().slice(0, 128) || undefined,
+          available: Boolean(cakeForm.available),
+          sortOrder: Math.min(10000, Math.max(0, Math.round(Number(cakeForm.sortOrder) || 0))),
+        }
+      );
+
+      await setDoc(doc(db, 'cake_menu', id), payload, { merge: true });
+
+      const currentDeletedCakes = settings.deletedCakeIds || [];
+      if (currentDeletedCakes.includes(id)) {
+        await persistRestaurantSettings({
+          deletedCakeIds: currentDeletedCakes.filter((dId) => dId !== id),
+        });
       }
-      if (cakeForm.mediaId.trim()) {
-        payload.mediaId = cakeForm.mediaId.trim().slice(0, 120);
-      }
-      await setDoc(doc(db, 'cake_menu', id), stripUndefinedFields(payload), { merge: true });
-      showNotice(`Cake "${cakeForm.name}" saved.`);
+
+      const savedName = cakeForm.name.trim();
+      setCakeForm(createEmptyCakeForm());
+      await recordAdminAudit(
+        existing ? 'UPDATE_CAKE_ITEM' : 'CREATE_CAKE_ITEM',
+        `cake_menu/${id}`,
+        `${existing ? 'Updated' : 'Created'} ${savedName} (${formatPrepTimeLabel(prepCheck.minutes)})`
+      );
+      showNotice(
+        `Cake "${savedName}" saved (${formatPrepTimeLabel(prepCheck.minutes)} prep time).`
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `cake_menu/${id}`);
+      const msg = extractFriendlyError(err, `Failed to save cake "${cakeForm.name}".`);
+      setCakeFormError(msg);
+      showNotice(msg);
+    } finally {
+      setBusyCakeId(null);
     }
   };
 
   const handleToggleCakeAvailability = async (cake: CakeMenuItem) => {
+    setCakeListError('');
+    setBusyCakeId(cake.id);
+    const nextAvailable = !cake.available;
     try {
       const ref = doc(db, 'cake_menu', cake.id);
       const snap = await getDoc(ref);
       if (snap.exists()) {
         await updateDoc(ref, {
-          available: !cake.available,
+          available: nextAvailable,
           updatedAt: serverTimestamp(),
         });
       } else {
         await setDoc(
           ref,
-          {
-            ...stripUndefinedFields(cake as unknown as Record<string, unknown>),
-            available: !cake.available,
-            updatedAt: serverTimestamp(),
-          },
+          buildSanitizedCakeDocPayload(cake, { available: nextAvailable }),
           { merge: true }
         );
       }
+      await recordAdminAudit(
+        'TOGGLE_CAKE_STOCK',
+        `cake_menu/${cake.id}`,
+        `Set ${cake.name} status to ${nextAvailable ? 'Active' : 'Hidden'}`
+      );
+      showNotice(`Cake "${cake.name}" is now ${nextAvailable ? 'ACTIVE' : 'HIDDEN'}.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `cake_menu/${cake.id}`);
+      const msg = extractFriendlyError(err, `Unable to update "${cake.name}".`);
+      setCakeListError(msg);
+      showNotice(msg);
+    } finally {
+      setBusyCakeId(null);
+    }
+  };
+
+  const handleQuickUpdateCakePrepTime = async (cake: CakeMenuItem, rawMinutes: string | number) => {
+    setCakeListError('');
+    const prepCheck = validatePrepTimeMinutes(rawMinutes);
+    if (!prepCheck.valid) {
+      const msg = prepCheck.error || 'Preparation time must be between 1 and 1440 minutes.';
+      setCakeListError(`${cake.name}: ${msg}`);
+      showNotice(`${cake.name}: ${msg}`);
+      return;
+    }
+    setBusyCakeId(cake.id);
+    try {
+      const ref = doc(db, 'cake_menu', cake.id);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          prepTimeMinutes: prepCheck.minutes,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(
+          ref,
+          buildSanitizedCakeDocPayload(cake, { prepTimeMinutes: prepCheck.minutes }),
+          { merge: true }
+        );
+      }
+      setInlineCakePrepInputs((prev) => ({
+        ...prev,
+        [cake.id]: String(prepCheck.minutes),
+      }));
+      await recordAdminAudit(
+        'UPDATE_CAKE_PREP_TIME',
+        `cake_menu/${cake.id}`,
+        `Set ${cake.name} prep time to ${prepCheck.minutes} min`
+      );
+      showNotice(`"${cake.name}" prep timing set to ${formatPrepTimeLabel(prepCheck.minutes)}.`);
+    } catch (err) {
+      const msg = extractFriendlyError(err, `Unable to update timing for "${cake.name}".`);
+      setCakeListError(msg);
+      showNotice(msg);
+    } finally {
+      setBusyCakeId(null);
+    }
+  };
+
+  const handleDeleteCakeItem = async (cake: CakeMenuItem) => {
+    setCakeListError('');
+    setBusyCakeId(cake.id);
+    const prevDeletedIds = settings.deletedCakeIds || [];
+    try {
+      await deleteDoc(doc(db, 'cake_menu', cake.id));
+      const nextDeletedIds = Array.from(new Set([...prevDeletedIds, cake.id])).slice(0, 200);
+      await persistRestaurantSettings({ deletedCakeIds: nextDeletedIds });
+      if (cakeForm.id === cake.id) {
+        setCakeForm(createEmptyCakeForm());
+      }
+      setLastDeletedCake({ cake, prevDeletedIds });
+      await recordAdminAudit('DELETE_CAKE_ITEM', `cake_menu/${cake.id}`, `Deleted ${cake.name}`);
+      showNotice(`Cake "${cake.name}" deleted from the live website catalog.`);
+    } catch (err) {
+      const msg = extractFriendlyError(err, `Unable to delete cake "${cake.name}".`);
+      setCakeListError(msg);
+      showNotice(msg);
+    } finally {
+      setBusyCakeId(null);
+    }
+  };
+
+  const handleUndoDeleteCake = async () => {
+    if (!lastDeletedCake) return;
+    const { cake, prevDeletedIds } = lastDeletedCake;
+    setCakeListError('');
+    setBusyCakeId(cake.id);
+    try {
+      await setDoc(doc(db, 'cake_menu', cake.id), buildSanitizedCakeDocPayload(cake), {
+        merge: true,
+      });
+      await persistRestaurantSettings({ deletedCakeIds: prevDeletedIds });
+      setLastDeletedCake(null);
+      await recordAdminAudit('RESTORE_CAKE_ITEM', `cake_menu/${cake.id}`, `Restored ${cake.name}`);
+      showNotice(`Cake "${cake.name}" restored to the catalog.`);
+    } catch (err) {
+      const msg = extractFriendlyError(err, `Unable to restore cake "${cake.name}".`);
+      setCakeListError(msg);
+      showNotice(msg);
+    } finally {
+      setBusyCakeId(null);
+    }
+  };
+
+  const handleAdminResetCustomerPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPinTarget) return;
+    setAdminCustomerPinError('');
+    setAdminCustomerPinMsg('');
+    const digits = adminCustomerPinInput.replace(/\D/g, '');
+    if (digits.length !== 4) {
+      setAdminCustomerPinError('Please enter a 4-digit password (0–9).');
+      return;
+    }
+    setResettingCustomerPin(true);
+    try {
+      const headers = await getAdminApiAuthHeaders();
+      const res = await fetch('/api/admin/customers/reset-pin', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          phone: resetPinTarget.phone,
+          newPin: digits,
+        }),
+      });
+      const parsed = await parseApiResponse<{
+        reset?: boolean;
+        phone?: string;
+        name?: string;
+        error?: string;
+      }>(res);
+      if (!parsed.isJson || !parsed.data || !res.ok || !parsed.data.reset) {
+        setAdminCustomerPinError(
+          parsed.data?.error ||
+            buildUnexpectedApiResponseError(res, 'Unable to reset customer 4-digit password.')
+        );
+        return;
+      }
+      const confirmation = `4-digit password for ${resetPinTarget.name} (${resetPinTarget.phone}) updated to ${digits}. Share this temporary PIN with the customer.`;
+      setAdminCustomerPinMsg(confirmation);
+      setAdminCustomerPinInput('');
+      setResetPinTarget(null);
+      showNotice(`Password reset saved for ${resetPinTarget.name}.`);
+    } catch (err) {
+      setAdminCustomerPinError(
+        extractFriendlyError(err, 'Unable to reset customer 4-digit password.')
+      );
+    } finally {
+      setResettingCustomerPin(false);
     }
   };
 
@@ -1026,42 +1793,22 @@ export function AdminDashboardPage() {
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const deliveryRow = checkoutCharges.find((c) => c.id === 'delivery');
-      const handlingRow = checkoutCharges.find((c) => c.id === 'handling');
-      const syncedDelivery = checkoutChargesSynced
-        ? deliveryRow && deliveryRow.enabled && deliveryRow.type === 'fixed'
-          ? Math.max(0, Math.round(deliveryRow.amount))
-          : 0
-        : Math.max(0, Math.round(Number(settingsForm.deliveryCharge)));
-      const syncedHandling = checkoutChargesSynced
-        ? handlingRow && handlingRow.enabled && handlingRow.type === 'fixed'
-          ? Math.max(0, Math.round(handlingRow.amount))
-          : 0
-        : Math.max(0, Math.round(Number(settingsForm.handlingCharge)));
-
-      await setDoc(
-        doc(db, 'restaurant_settings', 'config'),
-        stripUndefinedFields({
-          brandName: BRAND_NAME,
-          tagline: 'TASTE. TRUST. REPEAT.',
-          whatsappNumber: settingsForm.whatsappNumber.trim().slice(0, 20),
-          contactPhone: settingsForm.contactPhone.trim().slice(0, 20),
-          contactEmail: settingsForm.contactEmail.trim().slice(0, 120),
-          defaultPrepMinutes: Math.min(1440, Math.max(1, Math.round(Number(settingsForm.defaultPrepMinutes || 30)))),
-          prepCalculationMethod: settingsForm.prepCalculationMethod || 'max',
-          prepBufferMinutes: Math.min(240, Math.max(0, Math.round(Number(settingsForm.prepBufferMinutes || 0)))),
-          deliveryCharge: syncedDelivery,
-          handlingCharge: syncedHandling,
-          autoDiscountPerItem: Math.max(0, Math.round(Number(settingsForm.autoDiscountPerItem))),
-          isAcceptingOrders: settingsForm.isAcceptingOrders,
-          ...(settings.checkoutChargesConfigured ? { checkoutChargesConfigured: true } : {}),
-          collectionNotice: settingsForm.collectionNotice.trim().slice(0, 240),
-          studioPhone: settingsForm.studioPhone.trim().slice(0, 20),
-          studioEmail: settingsForm.studioEmail.trim().slice(0, 120),
-          studioInstagram: settingsForm.studioInstagram.trim().slice(0, 200),
-          updatedAt: serverTimestamp(),
-        })
-      );
+      await persistRestaurantSettings({
+        whatsappNumber: settingsForm.whatsappNumber,
+        contactPhone: settingsForm.contactPhone,
+        contactEmail: settingsForm.contactEmail,
+        defaultPrepMinutes: settingsForm.defaultPrepMinutes,
+        prepCalculationMethod: settingsForm.prepCalculationMethod,
+        prepBufferMinutes: settingsForm.prepBufferMinutes,
+        deliveryCharge: settingsForm.deliveryCharge,
+        handlingCharge: settingsForm.handlingCharge,
+        autoDiscountPerItem: settingsForm.autoDiscountPerItem,
+        isAcceptingOrders: settingsForm.isAcceptingOrders,
+        collectionNotice: settingsForm.collectionNotice,
+        studioPhone: settingsForm.studioPhone,
+        studioEmail: settingsForm.studioEmail,
+        studioInstagram: settingsForm.studioInstagram,
+      });
       await recordAdminAudit(
         'UPDATE_SETTINGS',
         'restaurant_settings/config',
@@ -1069,7 +1816,8 @@ export function AdminDashboardPage() {
       );
       showNotice('Restaurant settings saved.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'restaurant_settings/config');
+      const msg = extractFriendlyError(err, 'Unable to save restaurant settings.');
+      showNotice(msg);
     }
   };
 
@@ -1077,52 +1825,7 @@ export function AdminDashboardPage() {
     if (togglingRestaurantStatus || !user || !isAdmin) return;
     setTogglingRestaurantStatus(true);
     try {
-      const deliveryRow = checkoutCharges.find((c) => c.id === 'delivery');
-      const handlingRow = checkoutCharges.find((c) => c.id === 'handling');
-      const syncedDelivery = checkoutChargesSynced
-        ? deliveryRow && deliveryRow.enabled && deliveryRow.type === 'fixed'
-          ? Math.max(0, Math.round(deliveryRow.amount))
-          : 0
-        : Math.max(0, Math.round(Number(settings.deliveryCharge ?? 30)));
-      const syncedHandling = checkoutChargesSynced
-        ? handlingRow && handlingRow.enabled && handlingRow.type === 'fixed'
-          ? Math.max(0, Math.round(handlingRow.amount))
-          : 0
-        : Math.max(0, Math.round(Number(settings.handlingCharge ?? 10)));
-
-      await setDoc(
-        doc(db, 'restaurant_settings', 'config'),
-        stripUndefinedFields({
-          brandName: (settings.brandName || BRAND_NAME).slice(0, 60),
-          tagline: (settings.tagline || BRAND_TAGLINE).slice(0, 80),
-          whatsappNumber: (settings.whatsappNumber || '').trim().slice(0, 20),
-          contactPhone: (settings.contactPhone || '').trim().slice(0, 20),
-          contactEmail: (settings.contactEmail || '').trim().slice(0, 120),
-          defaultPrepMinutes: Math.min(
-            1440,
-            Math.max(1, Math.round(Number(settings.defaultPrepMinutes || 30)))
-          ),
-          prepCalculationMethod: settings.prepCalculationMethod || 'max',
-          prepBufferMinutes: Math.min(
-            240,
-            Math.max(0, Math.round(Number(settings.prepBufferMinutes ?? 10)))
-          ),
-          deliveryCharge: syncedDelivery,
-          handlingCharge: syncedHandling,
-          autoDiscountPerItem: Math.min(
-            100,
-            Math.max(0, Math.round(Number(settings.autoDiscountPerItem ?? 0)))
-          ),
-          isAcceptingOrders: nextOpen,
-          ...(settings.checkoutChargesConfigured ? { checkoutChargesConfigured: true } : {}),
-          collectionNotice: (settings.collectionNotice || '').trim().slice(0, 240),
-          studioPhone: (settings.studioPhone || '+91 7483000209').trim().slice(0, 20),
-          studioEmail: (settings.studioEmail || 'pixelcraftstudio039@gmail.com').trim().slice(0, 120),
-          studioInstagram: (settings.studioInstagram || 'https://www.instagram.com/pixel_craft1studio/').trim().slice(0, 200),
-          updatedAt: serverTimestamp(),
-        })
-      );
-
+      await persistRestaurantSettings({ isAcceptingOrders: nextOpen });
       setSettingsForm((prev) => ({ ...prev, isAcceptingOrders: nextOpen }));
       await recordAdminAudit(
         nextOpen ? 'MASTER_RESTAURANT_OPEN' : 'MASTER_RESTAURANT_CLOSE',
@@ -1137,7 +1840,8 @@ export function AdminDashboardPage() {
           : 'Restaurant is now CLOSED — all ordering and payments are blocked globally.'
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'restaurant_settings/config');
+      const msg = extractFriendlyError(err, 'Unable to toggle restaurant status.');
+      showNotice(msg);
     } finally {
       setTogglingRestaurantStatus(false);
     }
@@ -1966,6 +2670,49 @@ export function AdminDashboardPage() {
             ))}
           </div>
 
+          <div className="bg-white border border-zinc-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-[#D97706]" />
+                <p className="text-sm font-bold text-zinc-900">
+                  Kitchen Prep &amp; High-Demand Delivery Timings
+                </p>
+              </div>
+              <p className="text-xs text-zinc-600">
+                Change preparation time per dish (10 min for Dessert Corner, 1 hr for Chicken Biryani, or 2–5 hrs during high demand) in Food Menu &amp; Orders.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setFoodCategoryFilter('Desserts');
+                  setActiveTab('food');
+                }}
+                className="px-3.5 py-2 bg-[#0A0A0B] text-white text-xs font-semibold rounded-lg hover:bg-zinc-800"
+              >
+                Dessert Corner Timings (10 min)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFoodCategoryFilter('All');
+                  setActiveTab('food');
+                }}
+                className="px-3.5 py-2 bg-[#E88D14] text-black text-xs font-semibold rounded-lg"
+              >
+                Manage Food Menu &amp; Timings
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('orders')}
+                className="px-3.5 py-2 bg-white border border-zinc-300 text-zinc-800 text-xs font-semibold rounded-lg hover:bg-zinc-50"
+              >
+                Active Order Timings
+              </button>
+            </div>
+          </div>
+
           {(!foodMenuSynced || !cakeMenuSynced) && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="text-sm text-amber-950">
@@ -2295,58 +3042,81 @@ export function AdminDashboardPage() {
                         )}
                       </div>
                     ) : order.adminAccepted === true && !isOrderCompletedOrClosed(order.status) ? (
-                      <div className="pt-3 border-t border-zinc-100 grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-                        <div className="lg:col-span-2">
-                          <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
-                            Prep Mins
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={1440}
-                            value={edit.minutes}
-                            onChange={(e) =>
-                              setPrepEdits((prev) => ({
-                                ...prev,
-                                [order.orderId]: { ...edit, minutes: Number(e.target.value) },
-                              }))
-                            }
-                            className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs font-mono"
-                          />
-                        </div>
-                        <div className="lg:col-span-4">
-                          <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
-                            Customer Ready-Sooner / Kitchen Note
-                          </label>
-                          <input
-                            type="text"
-                            maxLength={200}
-                            value={edit.note}
-                            onChange={(e) =>
-                              setPrepEdits((prev) => ({
-                                ...prev,
-                                [order.orderId]: { ...edit, note: e.target.value },
-                              }))
-                            }
-                            placeholder="e.g. Ready 15 mins early"
-                            className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
-                          />
-                        </div>
-                        <div className="lg:col-span-6 flex flex-wrap gap-2">
-                          {nextStages.map((nextStatus) => (
-                            <button
-                              key={nextStatus}
-                              type="button"
-                              onClick={() => handleUpdateOrderStatus(order, nextStatus)}
-                              className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                                order.status === nextStatus
-                                  ? 'bg-[#E88D14] text-black border-[#E88D14]'
-                                  : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-zinc-100'
-                              }`}
-                            >
-                              {nextStatus}
-                            </button>
-                          ))}
+                      <div className="pt-3 border-t border-zinc-100 space-y-3">
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+                          <div className="lg:col-span-3">
+                            <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
+                              Order Prep / Delivery Time ({formatPrepTimeLabel(edit.minutes || 30)})
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={1440}
+                              value={edit.minutes}
+                              onChange={(e) =>
+                                setPrepEdits((prev) => ({
+                                  ...prev,
+                                  [order.orderId]: { ...edit, minutes: Number(e.target.value) },
+                                }))
+                              }
+                              className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs font-mono"
+                            />
+                            <div className="flex flex-wrap gap-1 mt-1.5">
+                              {[10, 30, 60, 120, 180, 300].map((m) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() =>
+                                    setPrepEdits((prev) => ({
+                                      ...prev,
+                                      [order.orderId]: { ...edit, minutes: m },
+                                    }))
+                                  }
+                                  className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${
+                                    Number(edit.minutes) === m
+                                      ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
+                                      : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-zinc-100'
+                                  }`}
+                                >
+                                  {m >= 60 ? `${m / 60}h` : `${m}m`}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="lg:col-span-4">
+                            <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
+                              Customer Timing / High-Demand Kitchen Note
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={200}
+                              value={edit.note}
+                              onChange={(e) =>
+                                setPrepEdits((prev) => ({
+                                  ...prev,
+                                  [order.orderId]: { ...edit, note: e.target.value },
+                                }))
+                              }
+                              placeholder="e.g. High demand · ready in 2 hrs"
+                              className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                            />
+                          </div>
+                          <div className="lg:col-span-5 flex flex-wrap gap-2">
+                            {nextStages.map((nextStatus) => (
+                              <button
+                                key={nextStatus}
+                                type="button"
+                                onClick={() => handleUpdateOrderStatus(order, nextStatus)}
+                                className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                                  order.status === nextStatus
+                                    ? 'bg-[#E88D14] text-black border-[#E88D14]'
+                                    : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-zinc-100'
+                                }`}
+                              >
+                                {nextStatus}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </div>
                     ) : order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED' ? (
@@ -2382,62 +3152,103 @@ export function AdminDashboardPage() {
       )}
 
       {/* TAB 3: FOOD MENU MANAGEMENT */}
-      {activeTab === 'food' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          <div className="lg:col-span-5 bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-zinc-900">Add / Edit Food Item</h2>
-              <button
-                type="button"
-                onClick={handleSeedOfficialFoodMenu}
-                className="text-xs font-semibold text-[#D97706] hover:underline"
-              >
-                Sync {INITIAL_FOOD_MENU.length} Official Items
-              </button>
-            </div>
-            <form onSubmit={handleSaveFoodItem} className="space-y-3">
-              {foodFormError && (
-                <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
-                  {foodFormError}
-                </div>
-              )}
-              <div>
-                <label className="block text-xs font-semibold text-zinc-700 mb-1">Item Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={foodForm.name}
-                  onChange={(e) => setFoodForm((p) => ({ ...p, name: e.target.value }))}
-                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
+      {activeTab === 'food' && (() => {
+        const filteredFoodMenu = foodMenu.filter((item) => {
+          const itemCats = getProductCategories(item);
+          if (foodCategoryFilter !== 'All' && !itemCats.includes(foodCategoryFilter)) {
+            return false;
+          }
+          const q = foodSearch.trim().toLowerCase();
+          if (q) {
+            return (
+              item.name.toLowerCase().includes(q) ||
+              item.category.toLowerCase().includes(q) ||
+              itemCats.some((c) => c.toLowerCase().includes(q))
+            );
+          }
+          return true;
+        });
+
+        const parsedFormPrep = Number(foodForm.prepTimeMinutes);
+
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div
+              ref={foodFormRef}
+              className="lg:col-span-5 bg-white border border-zinc-200 rounded-xl p-6 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">Primary Category</label>
-                  <select
-                    value={foodForm.category}
-                    onChange={(e) => setFoodForm((p) => ({ ...p, category: e.target.value }))}
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                  <h2 className="text-lg font-bold text-zinc-900">
+                    {foodForm.id ? 'Edit Food Item' : 'Add Food Item'}
+                  </h2>
+                  {foodForm.id && (
+                    <p className="text-[11px] font-semibold text-[#D97706] mt-0.5">
+                      Editing: {foodForm.name || foodForm.id}
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {foodForm.id && (
+                    <button
+                      type="button"
+                      onClick={handleCancelEditFoodItem}
+                      className="px-2.5 py-1 text-xs font-semibold border border-zinc-300 text-zinc-700 rounded-md hover:bg-zinc-50"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleSeedOfficialFoodMenu}
+                    className="text-xs font-semibold text-[#D97706] hover:underline"
                   >
-                    {FOOD_CATEGORIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
+                    Sync {INITIAL_FOOD_MENU.length} Official Items
+                  </button>
                 </div>
+              </div>
+              <form onSubmit={handleSaveFoodItem} className="space-y-3">
+                {foodFormError && (
+                  <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                    {foodFormError}
+                  </div>
+                )}
                 <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">Quantity</label>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">Item Name *</label>
                   <input
                     type="text"
                     required
-                    value={foodForm.quantityLabel}
-                    onChange={(e) => setFoodForm((p) => ({ ...p, quantityLabel: e.target.value }))}
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                    value={foodForm.name}
+                    onChange={(e) => setFoodForm((p) => ({ ...p, name: e.target.value }))}
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm"
                   />
                 </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">Primary Category</label>
+                    <select
+                      value={foodForm.category}
+                      onChange={(e) => setFoodForm((p) => ({ ...p, category: e.target.value }))}
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                    >
+                      {FOOD_CATEGORIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c === 'Desserts' ? 'Desserts (Dessert Corner)' : c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">Quantity</label>
+                    <input
+                      type="text"
+                      required
+                      value={foodForm.quantityLabel}
+                      onChange={(e) => setFoodForm((p) => ({ ...p, quantityLabel: e.target.value }))}
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                    />
+                  </div>
+                </div>
                 <div>
                   <label className="block text-xs font-semibold text-zinc-700 mb-1">
                     Also Display Under (comma-sep)
@@ -2450,10 +3261,18 @@ export function AdminDashboardPage() {
                     className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                    Preparation Time (Minutes) *
-                  </label>
+
+                <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-lg space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-zinc-800">
+                      Preparation / Delivery Time (Minutes) *
+                    </label>
+                    {Number.isFinite(parsedFormPrep) && parsedFormPrep >= 1 && (
+                      <span className="text-[11px] font-bold text-[#D97706]">
+                        {formatPrepTimeLabel(parsedFormPrep)}
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="number"
                     min={1}
@@ -2461,288 +3280,535 @@ export function AdminDashboardPage() {
                     required
                     value={foodForm.prepTimeMinutes}
                     onChange={(e) => setFoodForm((p) => ({ ...p, prepTimeMinutes: e.target.value }))}
-                    placeholder="e.g. 30"
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs font-mono"
+                    placeholder="e.g. 10, 60, 120, 300"
+                    className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs font-mono"
                   />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                    Original Price (₹)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={foodForm.originalPrice}
-                    onChange={(e) =>
-                      setFoodForm((p) => ({ ...p, originalPrice: Number(e.target.value) }))
-                    }
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">Sort Order</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={foodForm.sortOrder}
-                    onChange={(e) =>
-                      setFoodForm((p) => ({ ...p, sortOrder: Number(e.target.value) }))
-                    }
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm font-mono"
-                  />
-                </div>
-              </div>
-              <div className="space-y-2.5">
-                <label className="block text-xs font-semibold text-zinc-700">
-                  Dish Photograph (Phone Gallery / Media Library)
-                </label>
-
-                {foodForm.imageUrl && (
-                  <div className="w-full h-36 rounded-xl overflow-hidden border border-zinc-200 bg-zinc-100">
-                    <FoodImage
-                      src={foodForm.imageUrl}
-                      derivativeSrc={foodForm.imageDerivativeUrl || undefined}
-                      alt={foodForm.name || 'Food item preview'}
-                      className="w-full h-full object-contain"
-                    />
-                  </div>
-                )}
-
-                <label className="w-full py-2.5 px-3 bg-zinc-900 text-white text-xs font-semibold rounded-lg hover:bg-zinc-800 cursor-pointer flex items-center justify-center gap-2">
-                  <Upload className="w-3.5 h-3.5 text-[#E88D14]" />
-                  <span>
-                    {uploadingPhoto
-                      ? `Uploading (${uploadProgress}%)...`
-                      : 'Upload Photo from Phone Gallery'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,image/*"
-                    disabled={uploadingPhoto}
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) {
-                        handlePhotoUpload(
-                          file,
-                          'food',
-                          foodForm.name || file.name,
-                          (res) =>
-                            setFoodForm((p) => ({
-                              ...p,
-                              imageUrl: res.imageUrl,
-                              imageDerivativeUrl: res.imageDerivativeUrl,
-                              mediaId: res.mediaId,
-                            }))
-                        );
-                      }
-                      e.target.value = '';
-                    }}
-                  />
-                </label>
-
-                {mediaLibrary.some((m) => m.mediaType === 'image') && (
-                  <select
-                    value={foodForm.mediaId}
-                    onChange={(e) => {
-                      const selected = mediaLibrary.find((m) => m.mediaId === e.target.value);
-                      if (selected) {
-                        setFoodForm((p) => ({
-                          ...p,
-                          imageUrl: selected.downloadUrl,
-                          imageDerivativeUrl: selected.derivativeUrl || '',
-                          mediaId: selected.mediaId,
-                        }));
-                      }
-                    }}
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs bg-white"
-                  >
-                    <option value="">Or pick saved photo from Media Library...</option>
-                    {mediaLibrary
-                      .filter((m) => m.mediaType === 'image')
-                      .map((m) => (
-                        <option key={m.mediaId} value={m.mediaId}>
-                          {m.displayLabel} ({m.fileFormat})
-                        </option>
-                      ))}
-                  </select>
-                )}
-
-                <input
-                  type="text"
-                  value={foodForm.imageUrl}
-                  onChange={(e) =>
-                    setFoodForm((p) => ({
-                      ...p,
-                      imageUrl: e.target.value,
-                      imageDerivativeUrl: '',
-                      mediaId: '',
-                    }))
-                  }
-                  placeholder="Stored image URL (auto-filled on upload)"
-                  className="w-full px-3 py-1.5 border border-zinc-200 rounded-lg text-[11px] text-zinc-600"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-zinc-700 mb-1">Description</label>
-                <textarea
-                  rows={2}
-                  value={foodForm.description}
-                  onChange={(e) => setFoodForm((p) => ({ ...p, description: e.target.value }))}
-                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
-                />
-              </div>
-              <button
-                type="submit"
-                className="w-full py-2.5 bg-[#E88D14] text-black text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Save Food Item</span>
-              </button>
-            </form>
-          </div>
-
-          <div className="lg:col-span-7 bg-white border border-zinc-200 rounded-xl p-6 space-y-3">
-            <h2 className="text-lg font-bold text-zinc-900">
-              Current Food Menu ({foodMenu.length})
-            </h2>
-            <div className="divide-y divide-zinc-100 max-h-[600px] overflow-y-auto">
-              {foodMenu.map((item) => (
-                <div key={item.id} className="py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-zinc-900">
-                      {item.name}{' '}
-                      <span className="text-xs font-normal text-zinc-500">({item.quantityLabel})</span>
-                    </p>
-                      <p className="text-xs text-zinc-500">
-                        {getProductCategories(item).join(' · ')} · Original ₹{item.originalPrice} ·{' '}
-                        {formatPrepTimeLabel(item.prepTimeMinutes || settings.defaultPrepMinutes || 30)}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {PREP_TIME_PRESETS.map((preset) => (
                       <button
+                        key={preset.minutes}
                         type="button"
                         onClick={() =>
-                          setFoodForm({
-                            id: item.id,
-                            name: item.name,
-                            category: item.category,
-                            categoriesCsv: getProductCategories(item).join(', '),
-                            quantityLabel: item.quantityLabel,
-                            originalPrice: item.originalPrice,
-                            prepTimeMinutes: item.prepTimeMinutes ? String(item.prepTimeMinutes) : '30',
-                            description: item.description || '',
-                            imageUrl: item.imageUrl || '',
-                            imageDerivativeUrl: item.imageDerivativeUrl || '',
-                            mediaId: item.mediaId || '',
-                            available: item.available,
-                            sortOrder: item.sortOrder,
-                          })
+                          setFoodForm((p) => ({ ...p, prepTimeMinutes: String(preset.minutes) }))
                         }
-                      className="px-2.5 py-1 text-xs border border-zinc-300 rounded-md"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleFoodAvailability(item)}
-                      className={`px-2.5 py-1 text-xs font-semibold rounded-md ${
-                        item.available
-                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                          : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
-                      }`}
-                    >
-                      {item.available ? 'In Stock' : 'Hidden'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteFoodItem(item.id)}
-                      className="p-1.5 text-zinc-400 hover:text-red-600"
-                      aria-label={`Delete ${item.name}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                        className={`px-2 py-1 text-[11px] font-semibold rounded border ${
+                          Number(foodForm.prepTimeMinutes) === preset.minutes
+                            ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
+                            : 'bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-100'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-zinc-500">
+                    Use 10 min for Dessert Corner, 60 min (1 hr) for Biryani, or 120–300 min (2–5 hrs) for high demand.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Original Price (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={foodForm.originalPrice}
+                      onChange={(e) =>
+                        setFoodForm((p) => ({ ...p, originalPrice: Number(e.target.value) }))
+                      }
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">Sort Order</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={foodForm.sortOrder}
+                      onChange={(e) =>
+                        setFoodForm((p) => ({ ...p, sortOrder: Number(e.target.value) }))
+                      }
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm font-mono"
+                    />
                   </div>
                 </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+                <div className="space-y-2.5">
+                  <label className="block text-xs font-semibold text-zinc-700">
+                    Dish Photograph (Phone Gallery / Media Library)
+                  </label>
 
-      {/* TAB 4: CAKES MANAGEMENT */}
-      {activeTab === 'cakes' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          <div className="lg:col-span-5 bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-zinc-900">Manage Cake Item</h2>
-              <button
-                type="button"
-                onClick={handleSeedOfficialCakeMenu}
-                className="text-xs font-semibold text-[#D97706] hover:underline"
-              >
-                Sync Official Cakes
-              </button>
-            </div>
-            <form onSubmit={handleSaveCakeItem} className="space-y-3">
-              {cakeFormError && (
-                <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
-                  {cakeFormError}
-                </div>
-              )}
-              <div>
-                <label className="block text-xs font-semibold text-zinc-700 mb-1">Cake Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={cakeForm.name}
-                  onChange={(e) => setCakeForm((p) => ({ ...p, name: e.target.value }))}
-                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">Type</label>
-                  <select
-                    value={cakeForm.cakeType}
+                  {foodForm.imageUrl && (
+                    <div className="w-full h-36 rounded-xl overflow-hidden border border-zinc-200 bg-zinc-100">
+                      <FoodImage
+                        src={foodForm.imageUrl}
+                        derivativeSrc={foodForm.imageDerivativeUrl || undefined}
+                        alt={foodForm.name || 'Food item preview'}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  )}
+
+                  <label className="w-full py-2.5 px-3 bg-zinc-900 text-white text-xs font-semibold rounded-lg hover:bg-zinc-800 cursor-pointer flex items-center justify-center gap-2">
+                    <Upload className="w-3.5 h-3.5 text-[#E88D14]" />
+                    <span>
+                      {uploadingPhoto
+                        ? `Uploading (${uploadProgress}%)...`
+                        : 'Upload Photo from Phone Gallery'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/*"
+                      disabled={uploadingPhoto}
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          handlePhotoUpload(
+                            file,
+                            'food',
+                            foodForm.name || file.name,
+                            (res) =>
+                              setFoodForm((p) => ({
+                                ...p,
+                                imageUrl: res.imageUrl,
+                                imageDerivativeUrl: res.imageDerivativeUrl,
+                                mediaId: res.mediaId,
+                              }))
+                          );
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+
+                  {mediaLibrary.some((m) => m.mediaType === 'image') && (
+                    <select
+                      value={foodForm.mediaId}
+                      onChange={(e) => {
+                        const selected = mediaLibrary.find((m) => m.mediaId === e.target.value);
+                        if (selected) {
+                          setFoodForm((p) => ({
+                            ...p,
+                            imageUrl: selected.downloadUrl,
+                            imageDerivativeUrl: selected.derivativeUrl || '',
+                            mediaId: selected.mediaId,
+                          }));
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs bg-white"
+                    >
+                      <option value="">Or pick saved photo from Media Library...</option>
+                      {mediaLibrary
+                        .filter((m) => m.mediaType === 'image')
+                        .map((m) => (
+                          <option key={m.mediaId} value={m.mediaId}>
+                            {m.displayLabel} ({m.fileFormat})
+                          </option>
+                        ))}
+                    </select>
+                  )}
+
+                  <input
+                    type="text"
+                    value={foodForm.imageUrl}
                     onChange={(e) =>
-                      setCakeForm((p) => ({
+                      setFoodForm((p) => ({
                         ...p,
-                        cakeType: e.target.value as CakeType,
+                        imageUrl: e.target.value,
+                        imageDerivativeUrl: '',
+                        mediaId: '',
                       }))
                     }
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
-                  >
-                    <option value="bento">Bento Cake</option>
-                    <option value="sicle">Cake Sicles</option>
-                    <option value="truffle">Chocolate Truffle Cake (Pre-Order)</option>
-                    <option value="party">Party Cake (WhatsApp)</option>
-                  </select>
+                    placeholder="Stored image URL (auto-filled on upload)"
+                    className="w-full px-3 py-1.5 border border-zinc-200 rounded-lg text-[11px] text-zinc-600"
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                    Original Price (₹)
-                  </label>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">Description</label>
+                  <textarea
+                    rows={2}
+                    value={foodForm.description}
+                    onChange={(e) => setFoodForm((p) => ({ ...p, description: e.target.value }))}
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs font-medium text-zinc-800">
+                  <input
+                    type="checkbox"
+                    checked={foodForm.available}
+                    onChange={(e) => setFoodForm((p) => ({ ...p, available: e.target.checked }))}
+                  />
+                  <span>In Stock &amp; Visible to Customers</span>
+                </label>
+                <button
+                  type="submit"
+                  disabled={busyFoodId !== null}
+                  className="w-full py-2.5 bg-[#E88D14] text-black text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{foodForm.id ? 'Update Food Item' : 'Save Food Item'}</span>
+                </button>
+              </form>
+            </div>
+
+            <div className="lg:col-span-7 bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-lg font-bold text-zinc-900">
+                  Current Food Menu ({filteredFoodMenu.length}
+                  {foodCategoryFilter !== 'All' || foodSearch ? ` of ${foodMenu.length}` : ''})
+                </h2>
+                <input
+                  type="search"
+                  value={foodSearch}
+                  onChange={(e) => setFoodSearch(e.target.value)}
+                  placeholder="Search dish or category..."
+                  className="px-3 py-1.5 border border-zinc-300 rounded-lg text-xs w-full sm:w-56"
+                />
+              </div>
+
+              {/* Bulk Timing & Dessert Corner Control */}
+              <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-amber-950 inline-flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-[#D97706]" />
+                    <span>Quick Kitchen &amp; High-Demand Category Timing</span>
+                  </p>
+                  <button
+                    type="button"
+                    disabled={bulkTimingSaving}
+                    onClick={() => {
+                      setBulkPrepCategory('Desserts');
+                      setBulkPrepMinutes('10');
+                      handleBulkApplyFoodPrepTime('Desserts', 10);
+                    }}
+                    className="px-2.5 py-1 bg-[#0A0A0B] text-white text-[11px] font-semibold rounded-md hover:bg-zinc-800 disabled:opacity-60"
+                  >
+                    Set Dessert Corner to 10 min
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={bulkPrepCategory}
+                    onChange={(e) => setBulkPrepCategory(e.target.value)}
+                    className="px-2.5 py-1.5 bg-white border border-zinc-300 rounded-lg text-xs font-medium"
+                  >
+                    {FOOD_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c === 'Desserts' ? 'Dessert Corner (Desserts)' : c}
+                      </option>
+                    ))}
+                    <option value="ALL">All Food Categories</option>
+                  </select>
                   <input
                     type="number"
                     min={1}
-                    required
-                    value={cakeForm.originalPrice}
-                    onChange={(e) =>
-                      setCakeForm((p) => ({ ...p, originalPrice: Number(e.target.value) }))
-                    }
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm font-mono"
+                    max={1440}
+                    value={bulkPrepMinutes}
+                    onChange={(e) => setBulkPrepMinutes(e.target.value)}
+                    className="w-24 px-2.5 py-1.5 bg-white border border-zinc-300 rounded-lg text-xs font-mono"
+                    aria-label="Category preparation minutes"
                   />
+                  <div className="flex flex-wrap gap-1">
+                    {PREP_TIME_PRESETS.map((preset) => (
+                      <button
+                        key={preset.minutes}
+                        type="button"
+                        onClick={() => setBulkPrepMinutes(String(preset.minutes))}
+                        className={`px-2 py-1 text-[11px] font-semibold rounded border ${
+                          Number(bulkPrepMinutes) === preset.minutes
+                            ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
+                            : 'bg-white text-zinc-700 border-zinc-300'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={bulkTimingSaving}
+                    onClick={() => handleBulkApplyFoodPrepTime(bulkPrepCategory, bulkPrepMinutes)}
+                    className="px-3 py-1.5 bg-[#E88D14] text-black text-xs font-bold rounded-lg disabled:opacity-60"
+                  >
+                    {bulkTimingSaving ? 'Applying...' : 'Apply Timing'}
+                  </button>
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-3">
+
+              {/* Category Filter Chips */}
+              <div className="flex flex-wrap gap-1.5">
+                {['All', ...FOOD_CATEGORIES].map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setFoodCategoryFilter(cat)}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border ${
+                      foodCategoryFilter === cat
+                        ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
+                        : 'bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-50'
+                    }`}
+                  >
+                    {cat === 'Desserts' ? 'Dessert Corner (Desserts)' : cat}
+                  </button>
+                ))}
+              </div>
+
+              {foodListError && (
+                <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                  {foodListError}
+                </div>
+              )}
+
+              {lastDeletedFood && (
+                <div className="p-3 bg-zinc-900 text-white rounded-lg text-xs flex items-center justify-between gap-3">
+                  <span>Deleted &ldquo;{lastDeletedFood.item.name}&rdquo; from live menu.</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleUndoDeleteFood}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#E88D14] text-black font-bold rounded"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Undo Delete</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLastDeletedFood(null)}
+                      className="text-zinc-400 hover:text-white"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="divide-y divide-zinc-100 max-h-[680px] overflow-y-auto">
+                {filteredFoodMenu.map((item) => {
+                  const currentPrep = item.prepTimeMinutes || settings.defaultPrepMinutes || 30;
+                  const draftPrep = inlineFoodPrepInputs[item.id] ?? String(currentPrep);
+                  const rowBusy = busyFoodId === item.id;
+                  const isEditingThis = foodForm.id === item.id;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={`py-3.5 space-y-2.5 ${isEditingThis ? 'bg-amber-50/40 px-2 rounded-lg' : ''}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <p className="text-sm font-semibold text-zinc-900">
+                            {item.name}{' '}
+                            <span className="text-xs font-normal text-zinc-500">
+                              ({item.quantityLabel})
+                            </span>
+                          </p>
+                          <p className="text-xs text-zinc-500">
+                            {getProductCategories(item).join(' · ')} · Original ₹{item.originalPrice} ·{' '}
+                            <span className="font-semibold text-zinc-800">
+                              Prep: {formatPrepTimeLabel(currentPrep)}
+                            </span>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleStartEditFoodItem(item)}
+                            className={`px-2.5 py-1.5 text-xs font-semibold border rounded-md inline-flex items-center gap-1 disabled:opacity-50 ${
+                              isEditingThis
+                                ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
+                                : 'border-zinc-300 text-zinc-800 hover:bg-zinc-50'
+                            }`}
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>{isEditingThis ? 'Editing' : 'Edit'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleToggleFoodAvailability(item)}
+                            className={`px-2.5 py-1.5 text-xs font-semibold rounded-md disabled:opacity-50 ${
+                              item.available
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                                : 'bg-zinc-100 text-zinc-700 border border-zinc-300 hover:bg-zinc-200'
+                            }`}
+                          >
+                            {rowBusy ? 'Saving...' : item.available ? 'In Stock' : 'Hidden'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleDeleteFoodItem(item)}
+                            className="px-2 py-1.5 text-xs text-red-600 border border-red-200 rounded-md hover:bg-red-50 inline-flex items-center gap-1 disabled:opacity-50"
+                            aria-label={`Delete ${item.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Per-item fast timing controls (10 min up to 5 hrs or custom) */}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-zinc-500 font-medium mr-1">Set Prep Time:</span>
+                        {[10, 30, 60, 120, 180, 300].map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleQuickUpdateFoodPrepTime(item, m)}
+                            className={`px-2 py-0.5 rounded border font-semibold disabled:opacity-50 ${
+                              currentPrep === m
+                                ? 'bg-[#E88D14] text-black border-[#E88D14]'
+                                : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-100'
+                            }`}
+                          >
+                            {m >= 60 ? `${m / 60}h` : `${m}m`}
+                          </button>
+                        ))}
+                        <div className="inline-flex items-center gap-1 ml-1">
+                          <input
+                            type="number"
+                            min={1}
+                            max={1440}
+                            value={draftPrep}
+                            onChange={(e) =>
+                              setInlineFoodPrepInputs((prev) => ({
+                                ...prev,
+                                [item.id]: e.target.value,
+                              }))
+                            }
+                            className="w-16 px-2 py-0.5 border border-zinc-300 rounded font-mono text-[11px]"
+                            aria-label={`Custom prep minutes for ${item.name}`}
+                          />
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleQuickUpdateFoodPrepTime(item, draftPrep)}
+                            className="px-2 py-0.5 bg-zinc-900 text-white rounded font-semibold hover:bg-zinc-800 disabled:opacity-50"
+                          >
+                            Save Min
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+                {filteredFoodMenu.length === 0 && (
+                  <p className="py-8 text-center text-xs text-zinc-500">
+                    No matching dishes found.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* TAB 4: CAKES MANAGEMENT */}
+      {activeTab === 'cakes' && (() => {
+        const parsedCakePrep = Number(cakeForm.prepTimeMinutes);
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div
+              ref={cakeFormRef}
+              className="lg:col-span-5 bg-white border border-zinc-200 rounded-xl p-6 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                    Preparation Time (Minutes) *
-                  </label>
+                  <h2 className="text-lg font-bold text-zinc-900">
+                    {cakeForm.id ? 'Edit Cake Item' : 'Manage Cake Item'}
+                  </h2>
+                  {cakeForm.id && (
+                    <p className="text-[11px] font-semibold text-[#D97706] mt-0.5">
+                      Editing: {cakeForm.name || cakeForm.id}
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {cakeForm.id && (
+                    <button
+                      type="button"
+                      onClick={handleCancelEditCakeItem}
+                      className="px-2.5 py-1 text-xs font-semibold border border-zinc-300 text-zinc-700 rounded-md hover:bg-zinc-50"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleSeedOfficialCakeMenu}
+                    className="text-xs font-semibold text-[#D97706] hover:underline"
+                  >
+                    Sync Official Cakes
+                  </button>
+                </div>
+              </div>
+              <form onSubmit={handleSaveCakeItem} className="space-y-3">
+                {cakeFormError && (
+                  <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                    {cakeFormError}
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">Cake Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={cakeForm.name}
+                    onChange={(e) => setCakeForm((p) => ({ ...p, name: e.target.value }))}
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">Type</label>
+                    <select
+                      value={cakeForm.cakeType}
+                      onChange={(e) =>
+                        setCakeForm((p) => ({
+                          ...p,
+                          cakeType: e.target.value as CakeType,
+                        }))
+                      }
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                    >
+                      <option value="bento">Bento Cake</option>
+                      <option value="sicle">Cake Sicles</option>
+                      <option value="truffle">Chocolate Truffle Cake (Pre-Order)</option>
+                      <option value="party">Party Cake (WhatsApp)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Original Price (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={cakeForm.originalPrice}
+                      onChange={(e) =>
+                        setCakeForm((p) => ({ ...p, originalPrice: Number(e.target.value) }))
+                      }
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-lg space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-zinc-800">
+                      Cake Preparation Time (Minutes) *
+                    </label>
+                    {Number.isFinite(parsedCakePrep) && parsedCakePrep >= 1 && (
+                      <span className="text-[11px] font-bold text-[#D97706]">
+                        {formatPrepTimeLabel(parsedCakePrep)}
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="number"
                     min={1}
@@ -2753,257 +3819,351 @@ export function AdminDashboardPage() {
                       setCakeForm((p) => ({ ...p, prepTimeMinutes: e.target.value }))
                     }
                     placeholder="e.g. 60"
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs font-mono"
+                    className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs font-mono"
                   />
+                  <div className="flex flex-wrap gap-1.5">
+                    {PREP_TIME_PRESETS.map((preset) => (
+                      <button
+                        key={preset.minutes}
+                        type="button"
+                        onClick={() =>
+                          setCakeForm((p) => ({ ...p, prepTimeMinutes: String(preset.minutes) }))
+                        }
+                        className={`px-2 py-1 text-[11px] font-semibold rounded border ${
+                          Number(cakeForm.prepTimeMinutes) === preset.minutes
+                            ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
+                            : 'bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-100'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                    Categories (comma-sep)
-                  </label>
-                  <input
-                    type="text"
-                    value={cakeForm.categoriesCsv}
-                    onChange={(e) => setCakeForm((p) => ({ ...p, categoriesCsv: e.target.value }))}
-                    placeholder="Cakes, Desserts"
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                    Price Unit (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={cakeForm.priceUnit}
-                    onChange={(e) => setCakeForm((p) => ({ ...p, priceUnit: e.target.value }))}
-                    placeholder="e.g. per kg"
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                  Flavours (comma-separated)
-                </label>
-                <input
-                  type="text"
-                  value={cakeForm.flavoursCsv}
-                  onChange={(e) => setCakeForm((p) => ({ ...p, flavoursCsv: e.target.value }))}
-                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                  Ordering Notice
-                </label>
-                <input
-                  type="text"
-                  value={cakeForm.notice}
-                  onChange={(e) => setCakeForm((p) => ({ ...p, notice: e.target.value }))}
-                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
-                />
-              </div>
-              <div className="space-y-2.5">
-                <label className="block text-xs font-semibold text-zinc-700">
-                  Cake Photograph (Phone Gallery / Media Library)
-                </label>
-
-                {cakeForm.imageUrl && (
-                  <div className="w-full h-36 rounded-xl overflow-hidden border border-zinc-200 bg-zinc-100">
-                    <FoodImage
-                      src={cakeForm.imageUrl}
-                      derivativeSrc={cakeForm.imageDerivativeUrl || undefined}
-                      alt={cakeForm.name || 'Cake preview'}
-                      className="w-full h-full object-contain"
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Categories (comma-sep)
+                    </label>
+                    <input
+                      type="text"
+                      value={cakeForm.categoriesCsv}
+                      onChange={(e) => setCakeForm((p) => ({ ...p, categoriesCsv: e.target.value }))}
+                      placeholder="Cakes, Desserts"
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
                     />
                   </div>
-                )}
-
-                <label className="w-full py-2.5 px-3 bg-zinc-900 text-white text-xs font-semibold rounded-lg hover:bg-zinc-800 cursor-pointer flex items-center justify-center gap-2">
-                  <Upload className="w-3.5 h-3.5 text-[#E88D14]" />
-                  <span>
-                    {uploadingPhoto
-                      ? `Uploading (${uploadProgress}%)...`
-                      : 'Upload Cake Photo from Phone Gallery'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,image/*"
-                    disabled={uploadingPhoto}
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) {
-                        handlePhotoUpload(
-                          file,
-                          'cake',
-                          cakeForm.name || file.name,
-                          (res) =>
-                            setCakeForm((p) => ({
-                              ...p,
-                              imageUrl: res.imageUrl,
-                              imageDerivativeUrl: res.imageDerivativeUrl,
-                              mediaId: res.mediaId,
-                            }))
-                        );
-                      }
-                      e.target.value = '';
-                    }}
-                  />
-                </label>
-
-                {mediaLibrary.some((m) => m.mediaType === 'image') && (
-                  <select
-                    value={cakeForm.mediaId}
-                    onChange={(e) => {
-                      const selected = mediaLibrary.find((m) => m.mediaId === e.target.value);
-                      if (selected) {
-                        setCakeForm((p) => ({
-                          ...p,
-                          imageUrl: selected.downloadUrl,
-                          imageDerivativeUrl: selected.derivativeUrl || '',
-                          mediaId: selected.mediaId,
-                        }));
-                      }
-                    }}
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs bg-white"
-                  >
-                    <option value="">Or pick saved photo from Media Library...</option>
-                    {mediaLibrary
-                      .filter((m) => m.mediaType === 'image')
-                      .map((m) => (
-                        <option key={m.mediaId} value={m.mediaId}>
-                          {m.displayLabel} ({m.fileFormat})
-                        </option>
-                      ))}
-                  </select>
-                )}
-
-                <input
-                  type="text"
-                  value={cakeForm.imageUrl}
-                  onChange={(e) =>
-                    setCakeForm((p) => ({
-                      ...p,
-                      imageUrl: e.target.value,
-                      imageDerivativeUrl: '',
-                      mediaId: '',
-                    }))
-                  }
-                  placeholder="Stored image URL (auto-filled on upload)"
-                  className="w-full px-3 py-1.5 border border-zinc-200 rounded-lg text-[11px] text-zinc-600"
-                />
-              </div>
-              <div className="flex flex-wrap gap-4 text-xs">
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={cakeForm.orderableOnline}
-                    onChange={(e) =>
-                      setCakeForm((p) => ({ ...p, orderableOnline: e.target.checked }))
-                    }
-                  />
-                  <span>Orderable Online</span>
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={cakeForm.isPreOrderOnly}
-                    onChange={(e) =>
-                      setCakeForm((p) => ({ ...p, isPreOrderOnly: e.target.checked }))
-                    }
-                  />
-                  <span>Pre-Order Only (Min 1 Day Notice)</span>
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={cakeForm.eligibleForAutoDiscount}
-                    onChange={(e) =>
-                      setCakeForm((p) => ({ ...p, eligibleForAutoDiscount: e.target.checked }))
-                    }
-                  />
-                  <span>₹10 Auto Discount</span>
-                </label>
-              </div>
-              <button
-                type="submit"
-                className="w-full py-2.5 bg-[#E88D14] text-black text-xs font-semibold rounded-lg"
-              >
-                Save Cake Item
-              </button>
-            </form>
-          </div>
-
-          <div className="lg:col-span-7 bg-white border border-zinc-200 rounded-xl p-6 space-y-3">
-            <h2 className="text-lg font-bold text-zinc-900">Cakes Catalog ({cakeMenu.length})</h2>
-            <div className="divide-y divide-zinc-100">
-              {cakeMenu.map((cake) => (
-                <div key={cake.id} className="py-3.5 flex items-center justify-between gap-3">
                   <div>
-                    <p className="text-sm font-semibold text-zinc-900">
-                      {cake.name} — ₹{cake.originalPrice} {cake.priceUnit || ''}
-                    </p>
-                    <p className="text-xs text-zinc-500">
-                      {cake.isPreOrderOnly
-                        ? 'Pre-Order Only (Min 1 Day Notice)'
-                        : cake.orderableOnline
-                        ? 'Online Checkout'
-                        : 'WhatsApp Enquiry Only'}{' '}
-                      · {cake.prepTimeMinutes ? `${cake.prepTimeMinutes} min prep` : '60 min prep'} ·{' '}
-                      {cake.notice}
-                    </p>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Price Unit (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={cakeForm.priceUnit}
+                      onChange={(e) => setCakeForm((p) => ({ ...p, priceUnit: e.target.value }))}
+                      placeholder="e.g. per kg"
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                    />
                   </div>
-                  <div className="flex items-center gap-2">
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Flavours (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={cakeForm.flavoursCsv}
+                    onChange={(e) => setCakeForm((p) => ({ ...p, flavoursCsv: e.target.value }))}
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Ordering Notice
+                  </label>
+                  <input
+                    type="text"
+                    value={cakeForm.notice}
+                    onChange={(e) => setCakeForm((p) => ({ ...p, notice: e.target.value }))}
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div className="space-y-2.5">
+                  <label className="block text-xs font-semibold text-zinc-700">
+                    Cake Photograph (Phone Gallery / Media Library)
+                  </label>
+
+                  {cakeForm.imageUrl && (
+                    <div className="w-full h-36 rounded-xl overflow-hidden border border-zinc-200 bg-zinc-100">
+                      <FoodImage
+                        src={cakeForm.imageUrl}
+                        derivativeSrc={cakeForm.imageDerivativeUrl || undefined}
+                        alt={cakeForm.name || 'Cake preview'}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  )}
+
+                  <label className="w-full py-2.5 px-3 bg-zinc-900 text-white text-xs font-semibold rounded-lg hover:bg-zinc-800 cursor-pointer flex items-center justify-center gap-2">
+                    <Upload className="w-3.5 h-3.5 text-[#E88D14]" />
+                    <span>
+                      {uploadingPhoto
+                        ? `Uploading (${uploadProgress}%)...`
+                        : 'Upload Cake Photo from Phone Gallery'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/*"
+                      disabled={uploadingPhoto}
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          handlePhotoUpload(
+                            file,
+                            'cake',
+                            cakeForm.name || file.name,
+                            (res) =>
+                              setCakeForm((p) => ({
+                                ...p,
+                                imageUrl: res.imageUrl,
+                                imageDerivativeUrl: res.imageDerivativeUrl,
+                                mediaId: res.mediaId,
+                              }))
+                          );
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+
+                  {mediaLibrary.some((m) => m.mediaType === 'image') && (
+                    <select
+                      value={cakeForm.mediaId}
+                      onChange={(e) => {
+                        const selected = mediaLibrary.find((m) => m.mediaId === e.target.value);
+                        if (selected) {
+                          setCakeForm((p) => ({
+                            ...p,
+                            imageUrl: selected.downloadUrl,
+                            imageDerivativeUrl: selected.derivativeUrl || '',
+                            mediaId: selected.mediaId,
+                          }));
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs bg-white"
+                    >
+                      <option value="">Or pick saved photo from Media Library...</option>
+                      {mediaLibrary
+                        .filter((m) => m.mediaType === 'image')
+                        .map((m) => (
+                          <option key={m.mediaId} value={m.mediaId}>
+                            {m.displayLabel} ({m.fileFormat})
+                          </option>
+                        ))}
+                    </select>
+                  )}
+
+                  <input
+                    type="text"
+                    value={cakeForm.imageUrl}
+                    onChange={(e) =>
+                      setCakeForm((p) => ({
+                        ...p,
+                        imageUrl: e.target.value,
+                        imageDerivativeUrl: '',
+                        mediaId: '',
+                      }))
+                    }
+                    placeholder="Stored image URL (auto-filled on upload)"
+                    className="w-full px-3 py-1.5 border border-zinc-200 rounded-lg text-[11px] text-zinc-600"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-4 text-xs">
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={cakeForm.orderableOnline}
+                      onChange={(e) =>
+                        setCakeForm((p) => ({ ...p, orderableOnline: e.target.checked }))
+                      }
+                    />
+                    <span>Orderable Online</span>
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={cakeForm.isPreOrderOnly}
+                      onChange={(e) =>
+                        setCakeForm((p) => ({ ...p, isPreOrderOnly: e.target.checked }))
+                      }
+                    />
+                    <span>Pre-Order Only (Min 1 Day Notice)</span>
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={cakeForm.eligibleForAutoDiscount}
+                      onChange={(e) =>
+                        setCakeForm((p) => ({ ...p, eligibleForAutoDiscount: e.target.checked }))
+                      }
+                    />
+                    <span>₹10 Auto Discount</span>
+                  </label>
+                </div>
+                <button
+                  type="submit"
+                  disabled={busyCakeId !== null}
+                  className="w-full py-2.5 bg-[#E88D14] text-black text-xs font-semibold rounded-lg disabled:opacity-60"
+                >
+                  {cakeForm.id ? 'Update Cake Item' : 'Save Cake Item'}
+                </button>
+              </form>
+            </div>
+
+            <div className="lg:col-span-7 bg-white border border-zinc-200 rounded-xl p-6 space-y-3">
+              <h2 className="text-lg font-bold text-zinc-900">Cakes Catalog ({cakeMenu.length})</h2>
+              {cakeListError && (
+                <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                  {cakeListError}
+                </div>
+              )}
+              {lastDeletedCake && (
+                <div className="p-3 bg-zinc-900 text-white rounded-lg text-xs flex items-center justify-between gap-3">
+                  <span>Deleted &ldquo;{lastDeletedCake.cake.name}&rdquo; from cakes catalog.</span>
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() =>
-                        setCakeForm({
-                          id: cake.id,
-                          name: cake.name,
-                          cakeType: cake.cakeType,
-                          categoriesCsv: getProductCategories(cake).join(', '),
-                          quantityLabel: cake.quantityLabel,
-                          originalPrice: cake.originalPrice,
-                          prepTimeMinutes: cake.prepTimeMinutes ? String(cake.prepTimeMinutes) : '60',
-                          priceUnit: cake.priceUnit || '',
-                          flavoursCsv: (cake.flavours || []).join(', '),
-                          notice: cake.notice || '',
-                          isPreOrderOnly: Boolean(cake.isPreOrderOnly),
-                          minAdvanceDays: cake.minAdvanceDays || 1,
-                          weightOptions: cake.weightOptions,
-                          orderableOnline: cake.orderableOnline,
-                          eligibleForAutoDiscount: cake.eligibleForAutoDiscount,
-                          description: cake.description || '',
-                          imageUrl: cake.imageUrl || '',
-                          imageDerivativeUrl: cake.imageDerivativeUrl || '',
-                          mediaId: cake.mediaId || '',
-                          available: cake.available,
-                          sortOrder: cake.sortOrder,
-                        })
-                      }
-                      className="px-2.5 py-1 text-xs border border-zinc-300 rounded-md"
+                      onClick={handleUndoDeleteCake}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#E88D14] text-black font-bold rounded"
                     >
-                      Edit
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Undo Delete</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleToggleCakeAvailability(cake)}
-                      className={`px-2.5 py-1 text-xs font-semibold rounded-md ${
-                        cake.available
-                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                          : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
-                      }`}
+                      onClick={() => setLastDeletedCake(null)}
+                      className="text-zinc-400 hover:text-white"
                     >
-                      {cake.available ? 'Active' : 'Hidden'}
+                      Dismiss
                     </button>
                   </div>
                 </div>
-              ))}
+              )}
+              <div className="divide-y divide-zinc-100">
+                {cakeMenu.map((cake) => {
+                  const currentPrep = cake.prepTimeMinutes || 60;
+                  const draftPrep = inlineCakePrepInputs[cake.id] ?? String(currentPrep);
+                  const rowBusy = busyCakeId === cake.id;
+                  const isEditingThis = cakeForm.id === cake.id;
+                  return (
+                    <div
+                      key={cake.id}
+                      className={`py-3.5 space-y-2 ${isEditingThis ? 'bg-amber-50/40 px-2 rounded-lg' : ''}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <p className="text-sm font-semibold text-zinc-900">
+                            {cake.name} — ₹{cake.originalPrice} {cake.priceUnit || ''}
+                          </p>
+                          <p className="text-xs text-zinc-500">
+                            {cake.isPreOrderOnly
+                              ? 'Pre-Order Only (Min 1 Day Notice)'
+                              : cake.orderableOnline
+                              ? 'Online Checkout'
+                              : 'WhatsApp Enquiry Only'}{' '}
+                            · <span className="font-semibold text-zinc-800">{formatPrepTimeLabel(currentPrep)} prep</span>
+                            {cake.notice ? ` · ${cake.notice}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleStartEditCakeItem(cake)}
+                            className={`px-2.5 py-1.5 text-xs font-semibold border rounded-md inline-flex items-center gap-1 disabled:opacity-50 ${
+                              isEditingThis
+                                ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
+                                : 'border-zinc-300 text-zinc-800 hover:bg-zinc-50'
+                            }`}
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>{isEditingThis ? 'Editing' : 'Edit'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleToggleCakeAvailability(cake)}
+                            className={`px-2.5 py-1.5 text-xs font-semibold rounded-md disabled:opacity-50 ${
+                              cake.available
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                                : 'bg-zinc-100 text-zinc-700 border border-zinc-300 hover:bg-zinc-200'
+                            }`}
+                          >
+                            {rowBusy ? 'Saving...' : cake.available ? 'Active' : 'Hidden'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleDeleteCakeItem(cake)}
+                            className="px-2 py-1.5 text-xs text-red-600 border border-red-200 rounded-md hover:bg-red-50 inline-flex items-center gap-1 disabled:opacity-50"
+                            aria-label={`Delete ${cake.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-zinc-500 font-medium mr-1">Set Prep Time:</span>
+                        {[30, 60, 120, 180, 300].map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleQuickUpdateCakePrepTime(cake, m)}
+                            className={`px-2 py-0.5 rounded border font-semibold disabled:opacity-50 ${
+                              currentPrep === m
+                                ? 'bg-[#E88D14] text-black border-[#E88D14]'
+                                : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-100'
+                            }`}
+                          >
+                            {m >= 60 ? `${m / 60}h` : `${m}m`}
+                          </button>
+                        ))}
+                        <div className="inline-flex items-center gap-1 ml-1">
+                          <input
+                            type="number"
+                            min={1}
+                            max={1440}
+                            value={draftPrep}
+                            onChange={(e) =>
+                              setInlineCakePrepInputs((prev) => ({
+                                ...prev,
+                                [cake.id]: e.target.value,
+                              }))
+                            }
+                            className="w-16 px-2 py-0.5 border border-zinc-300 rounded font-mono text-[11px]"
+                            aria-label={`Custom prep minutes for ${cake.name}`}
+                          />
+                          <button
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => handleQuickUpdateCakePrepTime(cake, draftPrep)}
+                            className="px-2 py-0.5 bg-zinc-900 text-white rounded font-semibold hover:bg-zinc-800 disabled:opacity-50"
+                          >
+                            Save Min
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* TAB 2B: INVENTORY / LIMITED STOCK MANAGEMENT */}
       {activeTab === 'inventory' && (
@@ -3276,9 +4436,26 @@ export function AdminDashboardPage() {
 
         return (
           <div className="bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
-            <h2 className="text-lg font-bold text-zinc-900">
-              Registered Customers ({customerRows.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-bold text-zinc-900">
+                Registered Customers ({customerRows.length})
+              </h2>
+              <p className="text-xs text-zinc-500">
+                If a customer forgets their 4-digit password, they can self-reset on Sign In or you can issue a new PIN here.
+              </p>
+            </div>
+            {adminCustomerPinMsg && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900 flex items-center justify-between gap-3">
+                <span className="font-semibold">{adminCustomerPinMsg}</span>
+                <button
+                  type="button"
+                  onClick={() => setAdminCustomerPinMsg('')}
+                  className="text-emerald-700 hover:underline font-medium"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
             {customerRows.length === 0 ? (
               <p className="text-xs text-zinc-500">No registered customers yet.</p>
             ) : (
@@ -3291,7 +4468,7 @@ export function AdminDashboardPage() {
                       <th className="py-2 pr-4 font-medium">Ordered (How Many Times)</th>
                       <th className="py-2 pr-4 font-medium">Signed In</th>
                       <th className="py-2 pr-4 font-medium">Total Spend</th>
-                      <th className="py-2 font-medium">Details</th>
+                      <th className="py-2 font-medium">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
@@ -3306,6 +4483,7 @@ export function AdminDashboardPage() {
                         .filter((o) => o.paymentStatus === 'successful' || o.paymentStatus === 'verified')
                         .reduce((s, o) => s + o.finalAmount, 0);
                       const isExpanded = selectedCustomerId === c.uid;
+                      const isResettingThis = Boolean(c.phone && resetPinTarget?.phone === c.phone);
                       return (
                         <React.Fragment key={c.key}>
                           <tr>
@@ -3326,15 +4504,85 @@ export function AdminDashboardPage() {
                               {formatRupees(totalSpend)}
                             </td>
                             <td className="py-2.5">
-                              <button
-                                type="button"
-                                onClick={() => handleInspectCustomer(c.uid)}
-                                className="text-xs font-semibold text-[#D97706] hover:underline"
-                              >
-                                {isExpanded ? 'Hide' : 'Addresses & Orders'}
-                              </button>
+                              <div className="flex flex-wrap items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() => handleInspectCustomer(c.uid)}
+                                  className="text-xs font-semibold text-[#D97706] hover:underline"
+                                >
+                                  {isExpanded ? 'Hide Details' : 'Addresses & Orders'}
+                                </button>
+                                {c.phone && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAdminCustomerPinError('');
+                                      setAdminCustomerPinInput('');
+                                      setResetPinTarget(
+                                        isResettingThis
+                                          ? null
+                                          : { phone: c.phone, name: c.name }
+                                      );
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 border border-zinc-300 rounded-md text-[11px] font-semibold text-zinc-800 hover:bg-zinc-50"
+                                  >
+                                    <KeyRound className="w-3 h-3 text-[#D97706]" />
+                                    <span>{isResettingThis ? 'Cancel PIN Reset' : 'Reset PIN'}</span>
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
+                          {isResettingThis && (
+                            <tr>
+                              <td colSpan={6} className="bg-amber-50/70 p-4 border-y border-amber-200">
+                                <form
+                                  onSubmit={handleAdminResetCustomerPin}
+                                  className="flex flex-wrap items-center gap-3"
+                                >
+                                  <div className="text-xs text-amber-950 font-semibold">
+                                    Set Temporary 4-Digit Password for {c.name} ({c.phone}):
+                                  </div>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    maxLength={4}
+                                    required
+                                    value={adminCustomerPinInput}
+                                    onChange={(e) =>
+                                      setAdminCustomerPinInput(
+                                        e.target.value.replace(/\D/g, '').slice(0, 4)
+                                      )
+                                    }
+                                    placeholder="e.g. 2468"
+                                    className="w-28 px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-mono tracking-[0.25em]"
+                                  />
+                                  <button
+                                    type="submit"
+                                    disabled={resettingCustomerPin}
+                                    className="px-3.5 py-1.5 bg-[#0A0A0B] text-white text-xs font-semibold rounded-lg disabled:opacity-60"
+                                  >
+                                    {resettingCustomerPin ? 'Updating...' : 'Save New 4-Digit PIN'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setResetPinTarget(null);
+                                      setAdminCustomerPinError('');
+                                    }}
+                                    className="px-3 py-1.5 bg-white border border-zinc-300 text-zinc-700 text-xs font-semibold rounded-lg"
+                                  >
+                                    Cancel
+                                  </button>
+                                  {adminCustomerPinError && (
+                                    <span className="text-xs font-medium text-red-700">
+                                      {adminCustomerPinError}
+                                    </span>
+                                  )}
+                                </form>
+                              </td>
+                            </tr>
+                          )}
                           {isExpanded && (
                             <tr>
                               <td colSpan={6} className="bg-zinc-50 p-4 space-y-3">

@@ -3,6 +3,7 @@ import { ArrowRight, Package } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { useApp } from '../context/AppContext';
 import { BRAND_NAME, isOrderCompletedOrClosed } from '../data/catalog';
+import { formatPrepTimeLabel } from '../lib/prepTime';
 import { formatDateTime, formatRupees } from '../lib/pricing';
 
 export function OrdersPage() {
@@ -95,7 +96,7 @@ export function OrdersPage() {
                         order.status !== 'PAYMENT PENDING' &&
                         order.status !== 'PAYMENT FAILED' && (
                           <p className="text-[11px] font-medium text-amber-800">
-                            Est. kitchen prep: {order.estimatedPrepMinutes} mins (delivery separate)
+                            Est. kitchen prep: {formatPrepTimeLabel(order.estimatedPrepMinutes)} (delivery separate)
                           </p>
                         )}
                       {order.hasPreOrderItems && order.preOrderDatesSummary && (
@@ -279,7 +280,7 @@ export function OrdersPage() {
                         order.status !== 'PAYMENT PENDING' &&
                         order.status !== 'PAYMENT FAILED' && (
                           <p className="text-[11px] font-medium text-amber-800">
-                            Est. kitchen prep: {order.estimatedPrepMinutes} mins (delivery separate)
+                            Est. kitchen prep: {formatPrepTimeLabel(order.estimatedPrepMinutes)} (delivery separate)
                           </p>
                         )}
                       {order.hasPreOrderItems && order.preOrderDatesSummary && (

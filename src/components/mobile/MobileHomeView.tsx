@@ -14,6 +14,7 @@ import {
   getDishAuthenticDefaultImage,
 } from '../../data/catalog';
 import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../../lib/inventory';
+import { formatPrepTimeLabel } from '../../lib/prepTime';
 import { formatRupees } from '../../lib/pricing';
 
 const MOBILE_CATEGORY_DEFS: Array<{
@@ -65,7 +66,7 @@ const MOBILE_CATEGORY_DEFS: Array<{
     categoryKey: 'Additional Snacks',
   },
   {
-    label: 'Desserts',
+    label: 'Dessert Corner',
     to: `/menu?category=${encodeURIComponent('Desserts')}`,
     categoryKey: 'Desserts',
   },
@@ -235,7 +236,7 @@ export function MobileHomeView() {
                         <p className="text-xs text-zinc-500 truncate">
                           {item.category} · {item.quantityLabel}
                           {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0
-                            ? ` · ${item.prepTimeMinutes}m prep`
+                            ? ` · ${formatPrepTimeLabel(item.prepTimeMinutes)} prep`
                             : ''}
                         </p>
                         {stockMeta.code !== 'AVAILABLE' && (
@@ -492,7 +493,7 @@ export function MobileHomeView() {
                     {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                       <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
                         <Clock className="w-3 h-3 text-[#D97706]" />
-                        <span>Prep: {item.prepTimeMinutes} min</span>
+                        <span>Prep: {formatPrepTimeLabel(item.prepTimeMinutes)}</span>
                       </p>
                     )}
                     {stockMeta.code !== 'AVAILABLE' && (

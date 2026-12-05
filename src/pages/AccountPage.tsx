@@ -12,6 +12,7 @@ import {
   Bell,
   CheckCircle2,
   CreditCard,
+  KeyRound,
   LogOut,
   MapPin,
   Package,
@@ -74,6 +75,12 @@ export function AccountPage() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSavedMsg, setProfileSavedMsg] = useState('');
   const [profileErrorMsg, setProfileErrorMsg] = useState('');
+
+  const [currentPinInput, setCurrentPinInput] = useState('');
+  const [newPinInput, setNewPinInput] = useState('');
+  const [savingPin, setSavingPin] = useState(false);
+  const [pinSavedMsg, setPinSavedMsg] = useState('');
+  const [pinErrorMsg, setPinErrorMsg] = useState('');
 
   useEffect(() => {
     if (!profileInitializedRef.current.name) {
@@ -215,6 +222,45 @@ export function AccountPage() {
       );
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleChangePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setPinSavedMsg('');
+    setPinErrorMsg('');
+
+    const cur = currentPinInput.replace(/\D/g, '');
+    const nxt = newPinInput.replace(/\D/g, '');
+    if (!/^\d{4}$/.test(cur) || !/^\d{4}$/.test(nxt)) {
+      setPinErrorMsg('Both current and new passwords must be 4 numeric digits.');
+      return;
+    }
+
+    setSavingPin(true);
+    try {
+      const headers = await getApiAuthHeaders();
+      const res = await fetch('/api/auth/change-pin', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ currentPin: cur, newPin: nxt }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { changed?: boolean; error?: string };
+      if (!res.ok || !data.changed) {
+        setPinErrorMsg(data.error || `Unable to update password (HTTP ${res.status}).`);
+        return;
+      }
+      setCurrentPinInput('');
+      setNewPinInput('');
+      setPinSavedMsg('4-digit password changed successfully.');
+    } catch (err) {
+      setPinErrorMsg(
+        err instanceof Error && err.message ? err.message : 'Unable to reach server.'
+      );
+    } finally {
+      setSavingPin(false);
     }
   };
 
@@ -383,6 +429,14 @@ export function AccountPage() {
         onLogout={handleLogout}
         totalTimesOrdered={totalTimesOrdered}
         totalTimesSignedIn={totalTimesSignedIn}
+        currentPinInput={currentPinInput}
+        onCurrentPinInputChange={setCurrentPinInput}
+        newPinInput={newPinInput}
+        onNewPinInputChange={setNewPinInput}
+        savingPin={savingPin}
+        pinSavedMsg={pinSavedMsg}
+        pinErrorMsg={pinErrorMsg}
+        onChangePin={handleChangePin}
       />
       <div className="hidden md:block max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-8">
       {/* Header */}
@@ -537,6 +591,76 @@ export function AccountPage() {
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     {profileSavedMsg}
+                  </span>
+                )}
+              </div>
+            </form>
+          </section>
+
+          {/* Change 4-Digit Password */}
+          <section className="bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#D97706]" />
+                <h2 className="text-lg font-bold text-zinc-900">Change 4-Digit Password</h2>
+              </div>
+              <span className="text-[11px] text-zinc-500">Account Security</span>
+            </div>
+
+            {pinErrorMsg && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <span>{pinErrorMsg}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleChangePin} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="account-current-pin" className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Current 4-Digit Password
+                  </label>
+                  <input
+                    id="account-current-pin"
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    required
+                    value={currentPinInput}
+                    onChange={(e) => setCurrentPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="••••"
+                    className="w-full px-3.5 py-2 border border-zinc-300 rounded-lg text-sm font-mono tracking-[0.3em]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="account-new-pin" className="block text-xs font-semibold text-zinc-700 mb-1">
+                    New 4-Digit Password
+                  </label>
+                  <input
+                    id="account-new-pin"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    required
+                    value={newPinInput}
+                    onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="e.g. 2468"
+                    className="w-full px-3.5 py-2 border border-zinc-300 rounded-lg text-sm font-mono tracking-[0.3em]"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={savingPin}
+                  className="px-4 py-2 bg-[#0A0A0B] text-white text-xs font-semibold rounded-lg hover:bg-[#E88D14] hover:text-black transition-colors disabled:opacity-60"
+                >
+                  {savingPin ? 'Updating Password...' : 'Update 4-Digit Password'}
+                </button>
+                {pinSavedMsg && (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {pinSavedMsg}
                   </span>
                 )}
               </div>

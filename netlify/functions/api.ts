@@ -5,7 +5,16 @@ import { createApiApp } from '../../server.ts';
 const apiApp = createApiApp();
 
 export const handler = serverless(apiApp, {
-  request(req: express.Request & { rawLambdaBody?: Buffer }, event: { body?: unknown; isBase64Encoded?: boolean }) {
+  request(
+    req: express.Request & { rawLambdaBody?: Buffer; url?: string },
+    event: {
+      body?: unknown;
+      isBase64Encoded?: boolean;
+      rawUrl?: string;
+      rawPath?: string;
+      path?: string;
+    }
+  ) {
     if (event && typeof event.body === 'string') {
       req.rawLambdaBody = Buffer.from(
         event.body,
@@ -13,6 +22,17 @@ export const handler = serverless(apiApp, {
       );
     } else if (event && Buffer.isBuffer(event.body)) {
       req.rawLambdaBody = event.body;
+    }
+
+    if (event?.rawUrl) {
+      try {
+        const parsed = new URL(event.rawUrl);
+        if (parsed.pathname.startsWith('/api/')) {
+          req.url = `${parsed.pathname}${parsed.search || ''}`;
+        }
+      } catch {
+        // Ignore malformed rawUrl
+      }
     }
   },
 });

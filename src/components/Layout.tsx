@@ -233,7 +233,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
         <div className="border-t border-zinc-800/80 py-5 px-4 sm:px-6">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-zinc-500">
-            <span>© {new Date().getFullYear()} {BRAND_NAME}. All rights reserved.</span>
+            <span>© 2026-2027 {BRAND_NAME}. All rights reserved.</span>
             <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
               <Link to="/terms" className="hover:text-[#E88D14] transition-colors">
                 Terms &amp; Conditions

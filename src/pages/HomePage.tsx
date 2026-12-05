@@ -20,6 +20,7 @@ import {
   getDishAuthenticDefaultImage,
 } from '../data/catalog';
 import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../lib/inventory';
+import { formatPrepTimeLabel } from '../lib/prepTime';
 import { formatRupees } from '../lib/pricing';
 
 export function HomePage() {
@@ -249,7 +250,7 @@ export function HomePage() {
                     {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                       <p className="inline-flex items-center gap-1 mt-1 text-xs font-semibold text-amber-800">
                         <Clock className="w-3.5 h-3.5 text-[#D97706]" />
-                        <span>Prep time: {item.prepTimeMinutes} minutes</span>
+                        <span>Prep time: {formatPrepTimeLabel(item.prepTimeMinutes)}</span>
                       </p>
                     )}
                     {item.description && (

@@ -19,7 +19,7 @@ import {
   getRemainingAddableQuantity,
   normalizeInventoryFields,
 } from '../lib/inventory';
-import { calculateCartPrepTime } from '../lib/prepTime';
+import { calculateCartPrepTime, formatPrepTimeLabel } from '../lib/prepTime';
 import {
   calculatePriceBreakdown,
   formatDeliveryDateDisplay,
@@ -69,7 +69,7 @@ export function CartPage() {
           ? cakeMenu.find((c) => c.id === item.productId)
           : foodMenu.find((f) => f.id === item.productId);
       return {
-        prepTimeMinutes: item.prepTimeMinutes ?? liveProduct?.prepTimeMinutes,
+        prepTimeMinutes: liveProduct?.prepTimeMinutes ?? item.prepTimeMinutes,
         quantity: item.quantity,
       };
     }),
@@ -289,10 +289,10 @@ export function CartPage() {
                         {formatRupees(item.originalPrice)} / unit
                       </div>
                       {(() => {
-                        const resolvedPrep = item.prepTimeMinutes ?? liveProduct?.prepTimeMinutes;
+                        const resolvedPrep = liveProduct?.prepTimeMinutes ?? item.prepTimeMinutes;
                         return typeof resolvedPrep === 'number' && resolvedPrep > 0 ? (
                           <p className="text-[11px] font-medium text-amber-800">
-                            Preparation time: {resolvedPrep} minutes
+                            Preparation time: {formatPrepTimeLabel(resolvedPrep)}
                           </p>
                         ) : null;
                       })()}

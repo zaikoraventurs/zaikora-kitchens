@@ -37,7 +37,7 @@ import {
   validatePreOrderDeliveryDate,
 } from '../../lib/pricing';
 import type { PriceBreakdown } from '../../lib/pricing';
-import { calculateCartPrepTime } from '../../lib/prepTime';
+import { calculateCartPrepTime, formatPrepTimeLabel } from '../../lib/prepTime';
 import type { CommunityType, CouponRecord, CustomerAddress, FulfillmentType } from '../../types';
 
 interface MobileCheckoutViewProps {
@@ -142,7 +142,7 @@ export function MobileCheckoutView({
       return {
         name: c.name,
         quantity: c.quantity,
-        prepTimeMinutes: c.prepTimeMinutes ?? live?.prepTimeMinutes,
+        prepTimeMinutes: live?.prepTimeMinutes ?? c.prepTimeMinutes,
       };
     }),
     {
@@ -167,7 +167,7 @@ export function MobileCheckoutView({
             .join(' + ');
 
   // Inline Step 1 Sign-In / Create Account state
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login');
   const [loginName, setLoginName] = useState('');
   const [loginMobile, setLoginMobile] = useState('');
   const [loginEmail, setLoginEmail] = useState('');
@@ -199,20 +199,30 @@ export function MobileCheckoutView({
     const cleanedEmail = loginEmail.trim().toLowerCase();
     const cleanedPin = loginPin.replace(/\D/g, '');
 
-    if (authMode === 'register' && !cleanedName) {
-      setLoginError('Please enter your full name.');
+    if ((authMode === 'register' || authMode === 'reset') && !cleanedName) {
+      setLoginError(
+        authMode === 'reset' ? 'Enter your registered full name.' : 'Please enter your full name.'
+      );
       return;
     }
     if (!/^[6-9]\d{9}$/.test(cleanedMobile)) {
       setLoginError('Enter a valid 10-digit Indian mobile number starting with 6–9.');
       return;
     }
-    if (authMode === 'register' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanedEmail)) {
-      setLoginError('Please enter a valid email address.');
+    if ((authMode === 'register' || authMode === 'reset') && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanedEmail)) {
+      setLoginError(
+        authMode === 'reset'
+          ? 'Enter your registered email address.'
+          : 'Please enter a valid email address.'
+      );
       return;
     }
     if (!/^\d{4}$/.test(cleanedPin)) {
-      setLoginError('Enter a 4-digit numeric account password.');
+      setLoginError(
+        authMode === 'reset'
+          ? 'Enter a new 4-digit numeric account password.'
+          : 'Enter a 4-digit numeric account password.'
+      );
       return;
     }
 
@@ -220,7 +230,24 @@ export function MobileCheckoutView({
     try {
       const fbUser = auth.currentUser || (await signInAnonymously(auth)).user;
       const idToken = await fbUser.getIdToken();
-      const res = await fetch('/api/auth/pin-login', {
+      const endpoint = authMode === 'reset' ? '/api/auth/reset-pin' : '/api/auth/pin-login';
+      const bodyPayload =
+        authMode === 'reset'
+          ? {
+              name: cleanedName,
+              mobile: `+91${cleanedMobile}`,
+              email: cleanedEmail,
+              newPin: cleanedPin,
+            }
+          : {
+              mode: authMode,
+              name: cleanedName,
+              mobile: `+91${cleanedMobile}`,
+              email: cleanedEmail,
+              marketingConsent: authMode === 'register' ? marketingConsent : undefined,
+              pin: cleanedPin,
+            };
+      const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -228,14 +255,7 @@ export function MobileCheckoutView({
           'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({
-          mode: authMode,
-          name: cleanedName,
-          mobile: `+91${cleanedMobile}`,
-          email: cleanedEmail,
-          marketingConsent: authMode === 'register' ? marketingConsent : undefined,
-          pin: cleanedPin,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       const raw = await res.text();
       let data: {
@@ -386,7 +406,12 @@ export function MobileCheckoutView({
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-[#D97706] shrink-0" />
                 <h2 className="text-sm font-bold text-zinc-900">
-                  1. {authMode === 'register' ? 'Create Account to Order' : 'Sign In to Order'}
+                  1.{' '}
+                  {authMode === 'reset'
+                    ? 'Reset 4-Digit Password'
+                    : authMode === 'register'
+                      ? 'Create Account to Order'
+                      : 'Sign In to Order'}
                 </h2>
               </div>
 
@@ -417,6 +442,16 @@ export function MobileCheckoutView({
                 </button>
               </div>
 
+              {authMode === 'reset' && (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-950">
+                  Verify your registered Full Name, Mobile Number, and Email Address to set a new 4-digit password — or contact{' '}
+                  <a href="tel:+918970007665" className="font-bold underline">
+                    +91 8970007665
+                  </a>
+                  .
+                </div>
+              )}
+
               {loginError && (
                 <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
@@ -425,10 +460,10 @@ export function MobileCheckoutView({
               )}
 
               <form onSubmit={handleInlineSignIn} className="space-y-3">
-                {authMode === 'register' && (
+                {(authMode === 'register' || authMode === 'reset') && (
                   <div>
                     <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                      Full Name *
+                      {authMode === 'reset' ? 'Registered Full Name *' : 'Full Name *'}
                     </label>
                     <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
                       <span className="pl-3 text-zinc-400">
@@ -440,7 +475,7 @@ export function MobileCheckoutView({
                         maxLength={100}
                         value={loginName}
                         onChange={(e) => setLoginName(e.target.value)}
-                        placeholder="Enter your full name"
+                        placeholder="Enter your registered full name"
                         className="flex-1 min-h-[44px] px-3 py-2 text-base focus:outline-none"
                       />
                     </div>
@@ -469,10 +504,10 @@ export function MobileCheckoutView({
                   </div>
                 </div>
 
-                {authMode === 'register' && (
+                {(authMode === 'register' || authMode === 'reset') && (
                   <div>
                     <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                      Email Address *
+                      {authMode === 'reset' ? 'Registered Email Address *' : 'Email Address *'}
                     </label>
                     <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
                       <span className="pl-3 text-zinc-400">
@@ -494,7 +529,7 @@ export function MobileCheckoutView({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-xs font-semibold text-zinc-700">
-                      4-Digit Account Password *
+                      {authMode === 'reset' ? 'New 4-Digit Password *' : '4-Digit Account Password *'}
                     </label>
                     <button
                       type="button"
@@ -516,10 +551,24 @@ export function MobileCheckoutView({
                       required
                       value={loginPin}
                       onChange={(e) => setLoginPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                      placeholder="4-digit password"
+                      placeholder={authMode === 'reset' ? 'New 4-digit password' : '4-digit password'}
                       className="flex-1 min-h-[44px] px-3 py-2 text-base font-mono tracking-[0.3em] tabular-nums focus:outline-none"
                     />
                   </div>
+                  {authMode === 'login' && (
+                    <div className="mt-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode('reset');
+                          setLoginError('');
+                        }}
+                        className="text-[11px] font-bold text-[#D97706] underline"
+                      >
+                        Forgot 4-digit password?
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {authMode === 'register' && (
@@ -542,13 +591,30 @@ export function MobileCheckoutView({
                   className="w-full min-h-[46px] bg-[#E88D14] text-black text-sm font-bold rounded-xl disabled:opacity-60"
                 >
                   {signingIn
-                    ? authMode === 'register'
-                      ? 'Creating Account...'
-                      : 'Signing In...'
-                    : authMode === 'register'
-                    ? 'Create Account & Continue'
-                    : 'Sign In & Continue Checkout'}
+                    ? authMode === 'reset'
+                      ? 'Resetting Password...'
+                      : authMode === 'register'
+                        ? 'Creating Account...'
+                        : 'Signing In...'
+                    : authMode === 'reset'
+                      ? 'Reset Password & Continue Checkout'
+                      : authMode === 'register'
+                        ? 'Create Account & Continue'
+                        : 'Sign In & Continue Checkout'}
                 </button>
+
+                {authMode === 'reset' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('login');
+                      setLoginError('');
+                    }}
+                    className="w-full py-1.5 text-xs font-semibold text-zinc-700 underline"
+                  >
+                    &larr; Back to Sign In
+                  </button>
+                )}
 
                 <p className="text-[11px] text-zinc-500 text-center">
                   By continuing, you agree to our{' '}
@@ -985,10 +1051,10 @@ export function MobileCheckoutView({
                             {formatRupees(item.originalPrice)}
                           </p>
                           {(() => {
-                            const resolvedPrep = item.prepTimeMinutes ?? liveItem?.prepTimeMinutes;
+                            const resolvedPrep = liveItem?.prepTimeMinutes ?? item.prepTimeMinutes;
                             return resolvedPrep ? (
                               <p className="text-[10px] font-medium text-amber-800 mt-0.5">
-                                Prep time: {resolvedPrep} minutes
+                                Prep time: {formatPrepTimeLabel(resolvedPrep)}
                               </p>
                             ) : null;
                           })()}

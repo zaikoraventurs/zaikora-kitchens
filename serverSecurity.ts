@@ -2233,9 +2233,6 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   for (const deletedId of deletedFoodIds) {
     foodPriceMap.delete(deletedId);
   }
-  for (const deletedCakeId of deletedCakeIds) {
-    cakePriceMap.delete(deletedCakeId);
-  }
 
   const cakePriceMap = new Map<string, CatalogInventoryMeta>();
   for (const c of INITIAL_CAKE_MENU) {
@@ -2302,6 +2299,10 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
         });
       }
     }
+  }
+
+  for (const deletedCakeId of deletedCakeIds) {
+    cakePriceMap.delete(deletedCakeId);
   }
 
   let displayedSubtotal = 0;

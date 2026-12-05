@@ -51,7 +51,7 @@ import {
   validateCouponForSubtotal,
   validatePreOrderDeliveryDate,
 } from '../lib/pricing';
-import { calculateCartPrepTime } from '../lib/prepTime';
+import { calculateCartPrepTime, formatPrepTimeLabel } from '../lib/prepTime';
 import type {
   CheckoutChargeRecord,
   CommunityType,
@@ -366,7 +366,7 @@ export function CheckoutPage() {
       return {
         name: c.name,
         quantity: c.quantity,
-        prepTimeMinutes: c.prepTimeMinutes ?? live?.prepTimeMinutes,
+        prepTimeMinutes: live?.prepTimeMinutes ?? c.prepTimeMinutes,
       };
     }),
     {
@@ -880,7 +880,7 @@ export function CheckoutPage() {
                 c.productType === 'cake'
                   ? cakeMenu.find((m) => m.id === c.productId)
                   : foodMenu.find((m) => m.id === c.productId);
-              const resolvedPrep = c.prepTimeMinutes ?? live?.prepTimeMinutes;
+              const resolvedPrep = live?.prepTimeMinutes ?? c.prepTimeMinutes;
               return {
                 productId: c.productId,
                 productType: c.productType,
@@ -1423,10 +1423,10 @@ export function CheckoutPage() {
                           {formatRupees(item.originalPrice)} / unit
                         </p>
                         {(() => {
-                          const resolvedPrep = item.prepTimeMinutes ?? liveItem?.prepTimeMinutes;
+                          const resolvedPrep = liveItem?.prepTimeMinutes ?? item.prepTimeMinutes;
                           return resolvedPrep ? (
                             <p className="text-[11px] font-medium text-amber-800 mt-0.5">
-                              Preparation time: {resolvedPrep} minutes
+                              Preparation time: {formatPrepTimeLabel(resolvedPrep)}
                             </p>
                           ) : null;
                         })()}

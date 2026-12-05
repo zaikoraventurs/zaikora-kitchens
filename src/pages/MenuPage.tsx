@@ -15,6 +15,7 @@ import {
   productBelongsToCategory,
 } from '../data/catalog';
 import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../lib/inventory';
+import { formatPrepTimeLabel } from '../lib/prepTime';
 import { formatRupees } from '../lib/pricing';
 import type { CakeMenuItem, FoodMenuItem } from '../types';
 
@@ -189,7 +190,7 @@ export function MenuPage() {
                 : 'bg-white text-zinc-700 border-zinc-200 hover:border-zinc-400'
             }`}
           >
-            {cat}
+            {cat === 'Desserts' ? 'Dessert Corner (Desserts)' : cat}
           </button>
         ))}
       </div>
@@ -222,7 +223,9 @@ export function MenuPage() {
           {Object.entries(groupedByCategory).map(([categoryName, entries], groupIdx) => (
             <section key={categoryName} className="space-y-5">
               <div className="flex items-baseline justify-between border-b border-zinc-200 pb-2.5">
-                <h2 className="text-xl sm:text-2xl font-bold text-zinc-900">{categoryName}</h2>
+                <h2 className="text-xl sm:text-2xl font-bold text-zinc-900">
+                  {categoryName === 'Desserts' ? 'Dessert Corner (Desserts)' : categoryName}
+                </h2>
                 <span className="text-xs font-mono tabular-nums text-zinc-500">
                   {entries.length} {entries.length === 1 ? 'item' : 'items'}
                 </span>
@@ -311,7 +314,7 @@ export function MenuPage() {
                           {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                             <p className="inline-flex items-center gap-1 mt-1 text-xs font-semibold text-amber-800">
                               <Clock className="w-3.5 h-3.5 text-[#D97706]" />
-                              <span>Prep time: {item.prepTimeMinutes} minutes</span>
+                              <span>Prep time: {formatPrepTimeLabel(item.prepTimeMinutes)}</span>
                             </p>
                           )}
                           {item.description && (

@@ -19,7 +19,7 @@ import { BRAND_NAME, BRAND_TAGLINE } from '../data/catalog';
 import { auth } from '../lib/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-type AuthMode = 'login' | 'register';
+type AuthMode = 'login' | 'register' | 'reset';
 
 export function LoginPage() {
   const {
@@ -30,7 +30,13 @@ export function LoginPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const redirectTarget = searchParams.get('redirect') || '/account';
-  const initialMode: AuthMode = searchParams.get('mode') === 'register' ? 'register' : 'login';
+  const paramModeInit = searchParams.get('mode');
+  const initialMode: AuthMode =
+    paramModeInit === 'register'
+      ? 'register'
+      : paramModeInit === 'reset'
+        ? 'reset'
+        : 'login';
 
   const [authMode, setAuthMode] = useState<AuthMode>(initialMode);
   const [customerName, setCustomerName] = useState('');
@@ -41,12 +47,15 @@ export function LoginPage() {
   const [showPin, setShowPin] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
   const [needsAnonymousAuthHelp, setNeedsAnonymousAuthHelp] = useState(false);
 
   useEffect(() => {
     const paramMode = searchParams.get('mode');
     if (paramMode === 'register') {
       setAuthMode('register');
+    } else if (paramMode === 'reset') {
+      setAuthMode('reset');
     } else if (paramMode === 'login') {
       setAuthMode('login');
     }
@@ -64,6 +73,7 @@ export function LoginPage() {
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
+    setSuccessMessage('');
     setNeedsAnonymousAuthHelp(false);
 
     const cleanedName = customerName.trim();
@@ -71,8 +81,12 @@ export function LoginPage() {
     const cleanedEmail = email.trim().toLowerCase();
     const cleanedPin = pin.replace(/\D/g, '');
 
-    if (authMode === 'register' && !cleanedName) {
-      setErrorMessage('Please enter your full name.');
+    if ((authMode === 'register' || authMode === 'reset') && !cleanedName) {
+      setErrorMessage(
+        authMode === 'reset'
+          ? 'Please enter the full name registered on your account.'
+          : 'Please enter your full name.'
+      );
       return;
     }
 
@@ -81,13 +95,21 @@ export function LoginPage() {
       return;
     }
 
-    if (authMode === 'register' && !isValidEmail(cleanedEmail)) {
-      setErrorMessage('Please enter a valid email address.');
+    if ((authMode === 'register' || authMode === 'reset') && !isValidEmail(cleanedEmail)) {
+      setErrorMessage(
+        authMode === 'reset'
+          ? 'Please enter the email address registered on your account.'
+          : 'Please enter a valid email address.'
+      );
       return;
     }
 
     if (!/^\d{4}$/.test(cleanedPin)) {
-      setErrorMessage('Please enter a 4-digit numeric account password (e.g. 1234).');
+      setErrorMessage(
+        authMode === 'reset'
+          ? 'Please enter a new 4-digit numeric account password (e.g. 2468).'
+          : 'Please enter a 4-digit numeric account password (e.g. 1234).'
+      );
       return;
     }
 
@@ -113,7 +135,25 @@ export function LoginPage() {
       }
 
       const idToken = await fbUser.getIdToken();
-      const res = await fetch('/api/auth/pin-login', {
+      const endpoint = authMode === 'reset' ? '/api/auth/reset-pin' : '/api/auth/pin-login';
+      const requestBody =
+        authMode === 'reset'
+          ? {
+              name: cleanedName,
+              mobile: `+91${cleanedMobile}`,
+              email: cleanedEmail,
+              newPin: cleanedPin,
+            }
+          : {
+              mode: authMode,
+              name: cleanedName,
+              mobile: `+91${cleanedMobile}`,
+              email: authMode === 'register' ? cleanedEmail : undefined,
+              marketingConsent: authMode === 'register' ? marketingConsent : undefined,
+              pin: cleanedPin,
+            };
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -121,19 +161,13 @@ export function LoginPage() {
           'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({
-          mode: authMode,
-          name: cleanedName,
-          mobile: `+91${cleanedMobile}`,
-          email: authMode === 'register' ? cleanedEmail : undefined,
-          marketingConsent: authMode === 'register' ? marketingConsent : undefined,
-          pin: cleanedPin,
-        }),
+        body: JSON.stringify(requestBody),
       });
 
       const rawBody = await res.text();
       let data: {
         verified?: boolean;
+        reset?: boolean;
         mode?: 'registered' | 'logged_in';
         phone?: string;
         name?: string;
@@ -152,7 +186,7 @@ export function LoginPage() {
           data = JSON.parse(rawBody);
         } catch {
           setErrorMessage(
-            `Login server endpoint (/api/auth/pin-login) returned HTML instead of JSON (HTTP ${res.status}). Ensure backend API routes or Netlify Functions are deployed and running.`
+            `Login server endpoint (${endpoint}) returned HTML instead of JSON (HTTP ${res.status}). Ensure backend API routes or Netlify Functions are deployed and running.`
           );
           return;
         }
@@ -160,13 +194,20 @@ export function LoginPage() {
 
       if (!res.ok || !data.verified || !data.phone || !data.sessionToken) {
         setErrorMessage(
-          data.error || `Unable to complete ${authMode === 'register' ? 'registration' : 'sign in'} (HTTP ${res.status}).`
+          data.error ||
+            `Unable to complete ${
+              authMode === 'reset'
+                ? 'password reset'
+                : authMode === 'register'
+                  ? 'registration'
+                  : 'sign in'
+            } (HTTP ${res.status}).`
         );
         return;
       }
 
       const resolvedName = data.name || cleanedName || 'ZAIKORA Customer';
-      const resolvedEmail = data.email || (authMode === 'register' ? cleanedEmail : undefined);
+      const resolvedEmail = data.email || (authMode !== 'login' ? cleanedEmail : undefined);
       setDltPhoneSession({
         phone: data.phone,
         name: resolvedName,
@@ -189,6 +230,9 @@ export function LoginPage() {
       } catch (profileErr) {
         console.warn('Customer profile sync notice:', profileErr);
       }
+      if (authMode === 'reset') {
+        setSuccessMessage('4-digit password reset successfully! Signing you in...');
+      }
       navigate(redirectTarget, { replace: true });
     } catch (err) {
       setErrorMessage(
@@ -204,6 +248,7 @@ export function LoginPage() {
   const switchMode = (nextMode: AuthMode) => {
     setAuthMode(nextMode);
     setErrorMessage('');
+    setSuccessMessage('');
   };
 
   const renderModeTabs = (compact = false) => (
@@ -250,13 +295,37 @@ export function LoginPage() {
         <div className="bg-[#0A0A0B] text-white rounded-2xl p-5 text-center border border-zinc-800">
           <BrandLogo className="h-14 w-auto mx-auto mb-2.5" />
           <h1 className="text-lg font-bold tracking-tight">
-            {authMode === 'register' ? `Create ${BRAND_NAME} Account` : `${BRAND_NAME} Sign In`}
+            {authMode === 'reset'
+              ? 'Reset 4-Digit Password'
+              : authMode === 'register'
+                ? `Create ${BRAND_NAME} Account`
+                : `${BRAND_NAME} Sign In`}
           </h1>
           <p className="text-[11px] tracking-widest text-[#E88D14] mt-0.5">{BRAND_TAGLINE}</p>
         </div>
 
         <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-4">
           {renderModeTabs(true)}
+
+          {authMode === 'reset' && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 space-y-1">
+              <p className="font-bold">Forgot your 4-digit password?</p>
+              <p className="text-[11px] text-amber-900 leading-relaxed">
+                Verify your registered Full Name, +91 Mobile Number, and Email Address below to set a new 4-digit password immediately. Or call/WhatsApp{' '}
+                <a href="tel:+918970007665" className="font-bold underline">
+                  +91 8970007665
+                </a>{' '}
+                for Admin reset.
+              </p>
+            </div>
+          )}
+
+          {successMessage && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2 font-medium">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{successMessage}</span>
+            </div>
+          )}
 
           {errorMessage && (
             <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 flex items-start gap-2.5">
@@ -273,10 +342,10 @@ export function LoginPage() {
           )}
 
           <form onSubmit={handleAuthSubmit} className="space-y-3.5">
-            {authMode === 'register' && (
+            {(authMode === 'register' || authMode === 'reset') && (
               <div>
                 <label htmlFor="m-customer-name" className="block text-xs font-semibold text-zinc-700 mb-1">
-                  Full Name *
+                  {authMode === 'reset' ? 'Registered Full Name *' : 'Full Name *'}
                 </label>
                 <div className="flex items-center border border-zinc-300 rounded-xl overflow-hidden focus-within:border-[#E88D14]">
                   <span className="pl-3 text-zinc-400">
@@ -289,7 +358,7 @@ export function LoginPage() {
                     maxLength={100}
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Enter your full name"
+                    placeholder="Enter your registered full name"
                     className="flex-1 min-h-[46px] px-3 py-2 text-base focus:outline-none"
                   />
                 </div>
@@ -319,10 +388,10 @@ export function LoginPage() {
               </div>
             </div>
 
-            {authMode === 'register' && (
+            {(authMode === 'register' || authMode === 'reset') && (
               <div>
                 <label htmlFor="m-customer-email" className="block text-xs font-semibold text-zinc-700 mb-1">
-                  Email Address *
+                  {authMode === 'reset' ? 'Registered Email Address *' : 'Email Address *'}
                 </label>
                 <div className="flex items-center border border-zinc-300 rounded-xl overflow-hidden focus-within:border-[#E88D14]">
                   <span className="pl-3 text-zinc-400">
@@ -345,7 +414,7 @@ export function LoginPage() {
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label htmlFor="m-login-pin" className="block text-xs font-semibold text-zinc-700">
-                  4-Digit Account Password *
+                  {authMode === 'reset' ? 'New 4-Digit Account Password *' : '4-Digit Account Password *'}
                 </label>
                 <button
                   type="button"
@@ -368,15 +437,28 @@ export function LoginPage() {
                   required
                   value={pin}
                   onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="4-digit password"
+                  placeholder={authMode === 'reset' ? 'New 4-digit password' : '4-digit password'}
                   className="flex-1 min-h-[46px] px-3 py-2 text-base font-mono tracking-[0.35em] tabular-nums focus:outline-none"
                 />
               </div>
-              <p className="text-[11px] text-zinc-500 mt-1.5">
-                {authMode === 'register'
-                  ? 'Choose any 4-digit password. No mobile OTP or email verification is required.'
-                  : 'Enter your registered mobile number and 4-digit password.'}
-              </p>
+              <div className="flex items-center justify-between gap-2 mt-1.5">
+                <p className="text-[11px] text-zinc-500">
+                  {authMode === 'reset'
+                    ? 'Sets your new 4-digit password and signs you in.'
+                    : authMode === 'register'
+                      ? 'Choose any 4-digit password. No OTP required.'
+                      : 'Enter your registered mobile and 4-digit password.'}
+                </p>
+                {authMode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('reset')}
+                    className="text-[11px] font-bold text-[#D97706] underline shrink-0"
+                  >
+                    Forgot Password?
+                  </button>
+                )}
+              </div>
             </div>
 
             {authMode === 'register' && (
@@ -401,15 +483,29 @@ export function LoginPage() {
               <CheckCircle2 className="w-4 h-4" />
               <span>
                 {submitting
-                  ? authMode === 'register'
-                    ? 'Creating Account...'
-                    : 'Signing In...'
-                  : authMode === 'register'
-                    ? 'Create Account'
-                    : 'Sign In'}
+                  ? authMode === 'reset'
+                    ? 'Resetting Password...'
+                    : authMode === 'register'
+                      ? 'Creating Account...'
+                      : 'Signing In...'
+                  : authMode === 'reset'
+                    ? 'Reset Password & Sign In'
+                    : authMode === 'register'
+                      ? 'Create Account'
+                      : 'Sign In'}
               </span>
               <ArrowRight className="w-4 h-4" />
             </button>
+
+            {authMode === 'reset' && (
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                className="w-full py-2 text-xs font-semibold text-zinc-700 underline"
+              >
+                &larr; Back to Sign In
+              </button>
+            )}
           </form>
 
           <p className="text-[11px] text-center text-zinc-500 border-t border-zinc-100 pt-3 leading-relaxed">
@@ -428,15 +524,37 @@ export function LoginPage() {
           <div className="bg-[#0A0A0B] text-white p-7 text-center border-b border-zinc-800">
             <BrandLogo className="h-20 w-auto mx-auto mb-4" />
             <h1 className="text-xl font-bold tracking-tight">
-              {authMode === 'register'
-                ? `Create ${BRAND_NAME} Account`
-                : `${BRAND_NAME} Customer Sign In`}
+              {authMode === 'reset'
+                ? 'Reset 4-Digit Password'
+                : authMode === 'register'
+                  ? `Create ${BRAND_NAME} Account`
+                  : `${BRAND_NAME} Customer Sign In`}
             </h1>
             <p className="text-xs tracking-widest text-[#E88D14] mt-1">{BRAND_TAGLINE}</p>
           </div>
 
           <div className="p-7 space-y-5">
             {renderModeTabs(false)}
+
+            {authMode === 'reset' && (
+              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 space-y-1">
+                <p className="font-bold">Forgot your 4-digit password?</p>
+                <p className="leading-relaxed text-amber-900">
+                  Enter your registered Full Name, +91 Mobile Number, and Email Address to set a new 4-digit password right away, or call/WhatsApp{' '}
+                  <a href="tel:+918970007665" className="font-bold underline">
+                    +91 8970007665
+                  </a>{' '}
+                  so ZAIKORA KITCHENS Admin can reset it for you.
+                </p>
+              </div>
+            )}
+
+            {successMessage && (
+              <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-sm text-emerald-800 flex items-center gap-2.5 font-medium">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                <span>{successMessage}</span>
+              </div>
+            )}
 
             {errorMessage && (
               <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-800 flex items-start gap-3">
@@ -469,10 +587,10 @@ export function LoginPage() {
             )}
 
             <form onSubmit={handleAuthSubmit} className="space-y-4">
-              {authMode === 'register' && (
+              {(authMode === 'register' || authMode === 'reset') && (
                 <div>
                   <label htmlFor="customer-name" className="block text-xs font-semibold text-zinc-700 mb-1.5">
-                    Full Name *
+                    {authMode === 'reset' ? 'Registered Full Name *' : 'Full Name *'}
                   </label>
                   <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
                     <span className="pl-3.5 text-zinc-400">
@@ -485,7 +603,7 @@ export function LoginPage() {
                       maxLength={100}
                       value={customerName}
                       onChange={(e) => setCustomerName(e.target.value)}
-                      placeholder="Enter your full name"
+                      placeholder="Enter your registered full name"
                       className="flex-1 px-3 py-2.5 text-sm focus:outline-none"
                     />
                   </div>
@@ -515,10 +633,10 @@ export function LoginPage() {
                 </div>
               </div>
 
-              {authMode === 'register' && (
+              {(authMode === 'register' || authMode === 'reset') && (
                 <div>
                   <label htmlFor="customer-email" className="block text-xs font-semibold text-zinc-700 mb-1.5">
-                    Email Address *
+                    {authMode === 'reset' ? 'Registered Email Address *' : 'Email Address *'}
                   </label>
                   <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
                     <span className="pl-3.5 text-zinc-400">
@@ -541,7 +659,7 @@ export function LoginPage() {
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label htmlFor="login-pin" className="block text-xs font-semibold text-zinc-700">
-                    4-Digit Account Password *
+                    {authMode === 'reset' ? 'New 4-Digit Account Password *' : '4-Digit Account Password *'}
                   </label>
                   <button
                     type="button"
@@ -564,15 +682,28 @@ export function LoginPage() {
                     required
                     value={pin}
                     onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                    placeholder="4-digit password (e.g. 2468)"
+                    placeholder={authMode === 'reset' ? 'Enter new 4-digit password' : '4-digit password (e.g. 2468)'}
                     className="flex-1 px-3 py-2.5 text-base font-mono tracking-[0.35em] tabular-nums focus:outline-none"
                   />
                 </div>
-                <p className="text-[11px] text-zinc-500 mt-1.5">
-                  {authMode === 'register'
-                    ? 'Choose any 4-digit numeric password. No mobile OTP or email verification is required.'
-                    : 'Enter your registered +91 mobile number and 4-digit account password.'}
-                </p>
+                <div className="flex items-center justify-between gap-2 mt-1.5">
+                  <p className="text-[11px] text-zinc-500">
+                    {authMode === 'reset'
+                      ? 'Sets your new 4-digit password immediately after verification.'
+                      : authMode === 'register'
+                        ? 'Choose any 4-digit numeric password. No mobile OTP or email verification is required.'
+                        : 'Enter your registered +91 mobile number and 4-digit account password.'}
+                  </p>
+                  {authMode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => switchMode('reset')}
+                      className="text-[11px] font-bold text-[#D97706] hover:underline shrink-0"
+                    >
+                      Forgot Password?
+                    </button>
+                  )}
+                </div>
               </div>
 
               {authMode === 'register' && (
@@ -597,15 +728,29 @@ export function LoginPage() {
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
                   {submitting
-                    ? authMode === 'register'
-                      ? 'Creating Account...'
-                      : 'Signing In...'
-                    : authMode === 'register'
-                      ? 'Create Customer Account'
-                      : 'Sign In to Account'}
+                    ? authMode === 'reset'
+                      ? 'Resetting Password...'
+                      : authMode === 'register'
+                        ? 'Creating Account...'
+                        : 'Signing In...'
+                    : authMode === 'reset'
+                      ? 'Reset Password & Sign In'
+                      : authMode === 'register'
+                        ? 'Create Customer Account'
+                        : 'Sign In to Account'}
                 </span>
                 <ArrowRight className="w-4 h-4" />
               </button>
+
+              {authMode === 'reset' && (
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="w-full py-1.5 text-xs font-semibold text-zinc-700 hover:underline"
+                >
+                  &larr; Back to Sign In
+                </button>
+              )}
             </form>
 
             <p className="text-xs text-center text-zinc-500 border-t border-zinc-100 pt-4 leading-relaxed">
