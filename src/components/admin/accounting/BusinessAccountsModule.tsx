@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   BarChart2,
   BookOpen,
   Boxes,
@@ -88,6 +89,7 @@ export function BusinessAccountsModule({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [actionError, setActionError] = useState('');
 
   // Vault Document Viewer Modal
   const [viewer, setViewer] = useState<{
@@ -100,8 +102,15 @@ export function BusinessAccountsModule({
   const isReadOnly = isCaReviewer;
 
   const showNotice = (msg: string) => {
+    setActionError('');
     setNotice(msg);
     window.setTimeout(() => setNotice(''), 5000);
+  };
+
+  const showError = (msg: string) => {
+    setNotice('');
+    setActionError(msg);
+    window.setTimeout(() => setActionError(''), 8000);
   };
 
   const loadData = useCallback(async () => {
@@ -140,7 +149,7 @@ export function BusinessAccountsModule({
         objectUrl: url,
       });
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Unable to open document preview.');
+      showError(err instanceof Error ? err.message : 'Unable to open document preview.');
     }
   };
 
@@ -153,7 +162,7 @@ export function BusinessAccountsModule({
       );
       triggerBlobDownload(blob, resolvedName || fileName);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Unable to download document.');
+      showError(err instanceof Error ? err.message : 'Unable to download document.');
     }
   };
 
@@ -279,9 +288,26 @@ export function BusinessAccountsModule({
       </div>
 
       {notice && (
-        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center gap-2 font-medium">
-          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-          <span>{notice}</span>
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-2 font-medium">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{notice}</span>
+          </div>
+          <button type="button" onClick={() => setNotice('')} className="text-emerald-700 hover:text-emerald-950">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-900 flex items-center justify-between gap-2 font-medium">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button type="button" onClick={() => setActionError('')} className="text-red-700 hover:text-red-950">
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -358,6 +384,7 @@ export function BusinessAccountsModule({
                   onPreviewDocument={handlePreviewDocument}
                   onDownloadDocument={handleDownloadDocument}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {activeSection === 'purchase_register' && (
@@ -372,6 +399,7 @@ export function BusinessAccountsModule({
                   onPreviewDocument={handlePreviewDocument}
                   onDownloadDocument={handleDownloadDocument}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {activeSection === 'sales_register' && (
@@ -384,6 +412,7 @@ export function BusinessAccountsModule({
                   getHeaders={getAdminApiAuthHeaders}
                   onRefresh={loadData}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {activeSection === 'expenses' && (
@@ -398,6 +427,7 @@ export function BusinessAccountsModule({
                   onPreviewDocument={handlePreviewDocument}
                   onDownloadDocument={handleDownloadDocument}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {activeSection === 'inventory' && (
@@ -412,6 +442,7 @@ export function BusinessAccountsModule({
                   getHeaders={getAdminApiAuthHeaders}
                   onRefresh={loadData}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {activeSection === 'suppliers' && (
@@ -422,6 +453,7 @@ export function BusinessAccountsModule({
                   getHeaders={getAdminApiAuthHeaders}
                   onRefresh={loadData}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {(activeSection === 'gst_management' ||
@@ -441,6 +473,7 @@ export function BusinessAccountsModule({
                   getHeaders={getAdminApiAuthHeaders}
                   onRefresh={loadData}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {(activeSection === 'profit_loss' || activeSection === 'financial_reports') && (
@@ -464,6 +497,7 @@ export function BusinessAccountsModule({
                   auditLogs={data.auditLogs}
                   getHeaders={getAdminApiAuthHeaders}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {activeSection === 'ca_reports' && (
@@ -488,6 +522,7 @@ export function BusinessAccountsModule({
                   onPreviewDocument={handlePreviewDocument}
                   onDownloadDocument={handleDownloadDocument}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {activeSection === 'ca_clarifications' && (
@@ -501,6 +536,7 @@ export function BusinessAccountsModule({
                   onPreviewDocument={handlePreviewDocument}
                   onDownloadDocument={handleDownloadDocument}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {activeSection === 'accounting_settings' && (
@@ -511,6 +547,7 @@ export function BusinessAccountsModule({
                   getHeaders={getAdminApiAuthHeaders}
                   onRefresh={loadData}
                   onNotice={showNotice}
+                  onError={showError}
                 />
               )}
               {activeSection === 'audit_logs' && (

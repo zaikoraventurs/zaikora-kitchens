@@ -7,7 +7,7 @@ import {
   FileText,
   TrendingUp,
 } from 'lucide-react';
-import { type HeadersProvider } from '../../../lib/accountingApi';
+import { fetchVaultDocumentBlob, type HeadersProvider } from '../../../lib/accountingApi';
 import { formatInr, isDateInRange, round2 } from '../../../lib/accountingEngine';
 import {
   exportAccountingWorkbookXlsx,
@@ -52,6 +52,7 @@ interface FinancialAndPnlSectionProps {
   auditLogs: AccountingAuditLogRecord[];
   getHeaders: HeadersProvider;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function FinancialAndPnlSection({
@@ -74,7 +75,9 @@ export function FinancialAndPnlSection({
   auditLogs,
   getHeaders,
   onNotice,
+  onError,
 }: FinancialAndPnlSectionProps) {
+  const reportError = onError ?? onNotice;
   const [busyExport, setBusyExport] = useState<string | null>(null);
 
   const expensesByCategory = useMemo(() => {
@@ -108,7 +111,7 @@ export function FinancialAndPnlSection({
       triggerBlobDownload(res.blob, res.fileName);
       onNotice('Multi-sheet Excel workbook exported.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Excel export failed.');
+      reportError(err instanceof Error ? err.message : 'Excel export failed.');
     } finally {
       setBusyExport(null);
     }
@@ -122,12 +125,13 @@ export function FinancialAndPnlSection({
         periodStart,
         periodEnd,
         getAdminApiAuthHeaders: getHeaders,
+        fetchDocumentBlob: (docId, inline) => fetchVaultDocumentBlob(getHeaders, docId, inline),
       });
       onNotice(
         `Original bills archive downloaded (${res.includedCount} file(s) included${res.skippedCount ? `, ${res.skippedCount} skipped` : ''}).`
       );
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'ZIP export failed.');
+      reportError(err instanceof Error ? err.message : 'ZIP export failed.');
     } finally {
       setBusyExport(null);
     }
@@ -303,8 +307,12 @@ export function FinancialAndPnlSection({
         <button
           type="button"
           onClick={async () => {
-            const res = await generateSalesRegisterPdf({ periodStart, periodEnd, settings, sales });
-            triggerBlobDownload(res.blob, res.fileName);
+            try {
+              const res = await generateSalesRegisterPdf({ periodStart, periodEnd, settings, sales });
+              triggerBlobDownload(res.blob, res.fileName);
+            } catch (err) {
+              reportError(err instanceof Error ? err.message : 'Sales Register PDF export failed.');
+            }
           }}
           className="text-left p-5 bg-white border border-zinc-200 hover:border-[#E88D14] rounded-xl space-y-2 transition-colors"
         >
@@ -318,13 +326,17 @@ export function FinancialAndPnlSection({
         <button
           type="button"
           onClick={async () => {
-            const res = await generatePurchaseRegisterPdf({
-              periodStart,
-              periodEnd,
-              settings,
-              purchases: purchaseRegister,
-            });
-            triggerBlobDownload(res.blob, res.fileName);
+            try {
+              const res = await generatePurchaseRegisterPdf({
+                periodStart,
+                periodEnd,
+                settings,
+                purchases: purchaseRegister,
+              });
+              triggerBlobDownload(res.blob, res.fileName);
+            } catch (err) {
+              reportError(err instanceof Error ? err.message : 'Purchase Register PDF export failed.');
+            }
           }}
           className="text-left p-5 bg-white border border-zinc-200 hover:border-[#E88D14] rounded-xl space-y-2 transition-colors"
         >
@@ -338,13 +350,17 @@ export function FinancialAndPnlSection({
         <button
           type="button"
           onClick={async () => {
-            const res = await generateExpenseRegisterPdf({
-              periodStart,
-              periodEnd,
-              settings,
-              expenses,
-            });
-            triggerBlobDownload(res.blob, res.fileName);
+            try {
+              const res = await generateExpenseRegisterPdf({
+                periodStart,
+                periodEnd,
+                settings,
+                expenses,
+              });
+              triggerBlobDownload(res.blob, res.fileName);
+            } catch (err) {
+              reportError(err instanceof Error ? err.message : 'Expense Register PDF export failed.');
+            }
           }}
           className="text-left p-5 bg-white border border-zinc-200 hover:border-[#E88D14] rounded-xl space-y-2 transition-colors"
         >

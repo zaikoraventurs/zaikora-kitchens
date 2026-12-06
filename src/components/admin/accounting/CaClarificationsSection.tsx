@@ -33,6 +33,7 @@ interface CaClarificationsSectionProps {
   onPreviewDocument: (docId: string, fileName: string) => void;
   onDownloadDocument: (docId: string, fileName: string) => void;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function CaClarificationsSection({
@@ -45,7 +46,9 @@ export function CaClarificationsSection({
   onPreviewDocument,
   onDownloadDocument,
   onNotice,
+  onError,
 }: CaClarificationsSectionProps) {
+  const reportError = onError ?? onNotice;
   const [statusFilter, setStatusFilter] = useState<'all' | CaClarificationStatus>('all');
   const [creating, setCreating] = useState(false);
   const [newForm, setNewForm] = useState<{
@@ -90,7 +93,7 @@ export function CaClarificationsSection({
       }));
       onNotice(`Supporting attachment "${file.name}" uploaded.`);
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Attachment upload failed.');
+      reportError(err instanceof Error ? err.message : 'Attachment upload failed.');
     }
   };
 
@@ -112,7 +115,7 @@ export function CaClarificationsSection({
       await onRefresh();
       onNotice('CA clarification thread created.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to create clarification.');
+      reportError(err instanceof Error ? err.message : 'Unable to create clarification.');
     } finally {
       setSaving(false);
     }
@@ -134,7 +137,7 @@ export function CaClarificationsSection({
       await onRefresh();
       onNotice('Clarification response saved.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to save reply.');
+      reportError(err instanceof Error ? err.message : 'Unable to save reply.');
     } finally {
       setSaving(false);
     }
@@ -161,11 +164,15 @@ export function CaClarificationsSection({
           <button
             type="button"
             onClick={async () => {
-              const res = await generateClarificationsPdf({
-                settings,
-                clarifications: filtered,
-              });
-              triggerBlobDownload(res.blob, res.fileName);
+              try {
+                const res = await generateClarificationsPdf({
+                  settings,
+                  clarifications: filtered,
+                });
+                triggerBlobDownload(res.blob, res.fileName);
+              } catch (err) {
+                reportError(err instanceof Error ? err.message : 'Unable to export Clarifications PDF.');
+              }
             }}
             className="inline-flex items-center gap-1.5 px-3 py-2 border border-zinc-300 bg-white text-zinc-800 text-xs font-semibold rounded-lg hover:bg-zinc-50"
           >
@@ -268,10 +275,11 @@ export function CaClarificationsSection({
                 <span>{newForm.supportingFileName || 'Attach Supporting Document (PDF/JPG/PNG)'}</span>
                 <input
                   type="file"
-                  accept="application/pdf,image/jpeg,image/png"
+                  accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
+                    e.target.value = '';
                     if (f) handleUploadSupporting(f);
                   }}
                 />

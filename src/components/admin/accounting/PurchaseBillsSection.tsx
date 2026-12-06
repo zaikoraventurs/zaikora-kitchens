@@ -56,6 +56,7 @@ interface PurchaseBillsSectionProps {
   onPreviewDocument: (docId: string, fileName: string) => void;
   onDownloadDocument: (docId: string, fileName: string) => void;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function PurchaseBillsSection({
@@ -68,6 +69,7 @@ export function PurchaseBillsSection({
   onPreviewDocument,
   onDownloadDocument,
   onNotice,
+  onError,
 }: PurchaseBillsSectionProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved'>('all');
@@ -264,7 +266,9 @@ export function PurchaseBillsSection({
         await onRefresh().catch(() => {});
         if (firstCreated) setEditingBill(firstCreated);
       }
-      setBillError(err instanceof Error ? err.message : 'Purchase bill upload failed.');
+      const msg = err instanceof Error ? err.message : 'Purchase bill upload failed.';
+      setBillError(msg);
+      onError?.(msg);
     } finally {
       setUploadingFiles(false);
       setUploadProgressText('');
@@ -359,6 +363,7 @@ export function PurchaseBillsSection({
         paymentMethod: ex.paymentMethod || editingBill.paymentMethod,
         paymentStatus: ex.paymentStatus,
         amountPaid: ex.amountPaid || editingBill.amountPaid,
+        paymentReference: ex.paymentReference || editingBill.paymentReference,
         ocrExtracted: true,
         ocrProvider: ocrRes.ocrProvider,
         ocrConfidences: ex.ocrConfidences,
@@ -367,7 +372,9 @@ export function PurchaseBillsSection({
       });
       onNotice('OCR re-extraction complete. Review all highlighted fields carefully before saving.');
     } catch (err) {
-      setBillError(err instanceof Error ? err.message : 'OCR re-run failed.');
+      const msg = err instanceof Error ? err.message : 'OCR re-run failed.';
+      setBillError(msg);
+      onError?.(msg);
     } finally {
       setRunningOcr(false);
     }

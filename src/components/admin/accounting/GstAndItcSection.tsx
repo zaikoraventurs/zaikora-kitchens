@@ -30,6 +30,7 @@ interface GstAndItcSectionProps {
   getHeaders: HeadersProvider;
   onRefresh: () => Promise<void>;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function GstAndItcSection({
@@ -46,7 +47,9 @@ export function GstAndItcSection({
   getHeaders,
   onRefresh,
   onNotice,
+  onError,
 }: GstAndItcSectionProps) {
+  const reportError = onError ?? onNotice;
   const [showAdjForm, setShowAdjForm] = useState(false);
   const [adjForm, setAdjForm] = useState<Partial<GstAdjustmentRecord>>({
     date: toIstDateStr(),
@@ -112,7 +115,7 @@ export function GstAndItcSection({
       await onRefresh();
       onNotice('GST adjustment / debit-credit note recorded.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to save GST adjustment.');
+      reportError(err instanceof Error ? err.message : 'Unable to save GST adjustment.');
     } finally {
       setSavingAdj(false);
     }

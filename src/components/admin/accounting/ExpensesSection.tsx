@@ -16,7 +16,15 @@ import {
   uploadVaultDocument,
   type HeadersProvider,
 } from '../../../lib/accountingApi';
-import { formatInr, isDateInRange, normalizeGstin, round2, toIstDateStr } from '../../../lib/accountingEngine';
+import {
+  determineSupplyType,
+  formatInr,
+  getGstinStateCode,
+  isDateInRange,
+  normalizeGstin,
+  round2,
+  toIstDateStr,
+} from '../../../lib/accountingEngine';
 import {
   exportCsvRows,
   generateExpenseRegisterPdf,
@@ -35,6 +43,7 @@ interface ExpensesSectionProps {
   onPreviewDocument: (docId: string, fileName: string) => void;
   onDownloadDocument: (docId: string, fileName: string) => void;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function ExpensesSection({
@@ -48,13 +57,48 @@ export function ExpensesSection({
   onPreviewDocument,
   onDownloadDocument,
   onNotice,
+  onError,
 }: ExpensesSectionProps) {
+  const reportError = onError ?? onNotice;
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('all');
   const [editing, setEditing] = useState<Partial<ExpenseRecord> | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
   const [error, setError] = useState('');
+
+  const recomputeExpenseTaxes = (draft: Partial<ExpenseRecord>): Partial<ExpenseRecord> => {
+    const amountBeforeGst = round2(draft.amountBeforeGst);
+    const gstApplicable = Boolean(draft.gstApplicable) && round2(draft.gstRate) > 0;
+    const gstRate = gstApplicable ? round2(draft.gstRate) : 0;
+    const gstClassification = gstApplicable ? (draft.gstClassification || 'taxable') : 'non_gst';
+    const vendorStateCode = getGstinStateCode(draft.vendorGstin) || settings.stateCode || '29';
+    const supplyType = determineSupplyType(settings.stateCode || '29', vendorStateCode, gstClassification);
+    let cgstAmount = 0;
+    let sgstAmount = 0;
+    let igstAmount = 0;
+    if (gstApplicable && gstRate > 0) {
+      const expectedTax = round2((amountBeforeGst * gstRate) / 100);
+      if (supplyType === 'inter_state') {
+        igstAmount = expectedTax;
+      } else {
+        cgstAmount = round2(expectedTax / 2);
+        sgstAmount = round2(expectedTax - cgstAmount);
+      }
+    }
+    const totalAmount = round2(amountBeforeGst + cgstAmount + sgstAmount + igstAmount);
+    return {
+      ...draft,
+      amountBeforeGst,
+      gstApplicable,
+      gstRate,
+      gstClassification,
+      cgstAmount,
+      sgstAmount,
+      igstAmount,
+      totalAmount,
+    };
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -171,13 +215,17 @@ export function ExpensesSection({
           <button
             type="button"
             onClick={async () => {
-              const res = await generateExpenseRegisterPdf({
-                periodStart,
-                periodEnd,
-                settings,
-                expenses: filtered,
-              });
-              triggerBlobDownload(res.blob, res.fileName);
+              try {
+                const res = await generateExpenseRegisterPdf({
+                  periodStart,
+                  periodEnd,
+                  settings,
+                  expenses: filtered,
+                });
+                triggerBlobDownload(res.blob, res.fileName);
+              } catch (err) {
+                reportError(err instanceof Error ? err.message : 'Unable to export expense PDF.');
+              }
             }}
             className="inline-flex items-center gap-1.5 px-3 py-2 border border-zinc-300 bg-white text-zinc-800 text-xs font-semibold rounded-lg hover:bg-zinc-50"
           >
@@ -259,14 +307,17 @@ export function ExpensesSection({
                 value={editing.categoryId || ''}
                 onChange={(e) => {
                   const cat = settings.expenseCategories.find((c) => c.id === e.target.value);
-                  setEditing({
-                    ...editing,
-                    categoryId: e.target.value,
-                    categoryName: cat?.name || e.target.value,
-                    gstRate: cat?.defaultGstRate ?? editing.gstRate ?? 0,
-                    gstApplicable: (cat?.defaultGstRate ?? 0) > 0,
-                    itcEligible: Boolean(cat?.itcEligibleDefault),
-                  });
+                  const nextRate = cat?.defaultGstRate ?? editing.gstRate ?? 0;
+                  setEditing(
+                    recomputeExpenseTaxes({
+                      ...editing,
+                      categoryId: e.target.value,
+                      categoryName: cat?.name || e.target.value,
+                      gstRate: nextRate,
+                      gstApplicable: nextRate > 0,
+                      itcEligible: Boolean(cat?.itcEligibleDefault),
+                    })
+                  );
                 }}
                 className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-white"
               >
@@ -294,7 +345,12 @@ export function ExpensesSection({
                 maxLength={15}
                 value={editing.vendorGstin || ''}
                 onChange={(e) =>
-                  setEditing({ ...editing, vendorGstin: normalizeGstin(e.target.value) })
+                  setEditing(
+                    recomputeExpenseTaxes({
+                      ...editing,
+                      vendorGstin: normalizeGstin(e.target.value),
+                    })
+                  )
                 }
                 className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-white font-mono uppercase"
               />
@@ -308,7 +364,12 @@ export function ExpensesSection({
                 required
                 value={editing.amountBeforeGst ?? 0}
                 onChange={(e) =>
-                  setEditing({ ...editing, amountBeforeGst: Number(e.target.value) || 0 })
+                  setEditing(
+                    recomputeExpenseTaxes({
+                      ...editing,
+                      amountBeforeGst: Number(e.target.value) || 0,
+                    })
+                  )
                 }
                 className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-white font-mono"
               />
@@ -320,12 +381,14 @@ export function ExpensesSection({
                   value={editing.gstApplicable ? editing.gstRate || 0 : 0}
                   onChange={(e) => {
                     const rate = Number(e.target.value);
-                    setEditing({
-                      ...editing,
-                      gstApplicable: rate > 0,
-                      gstRate: rate,
-                      gstClassification: rate > 0 ? 'taxable' : 'non_gst',
-                    });
+                    setEditing(
+                      recomputeExpenseTaxes({
+                        ...editing,
+                        gstApplicable: rate > 0,
+                        gstRate: rate,
+                        gstClassification: rate > 0 ? 'taxable' : 'non_gst',
+                      })
+                    );
                   }}
                   className="flex-1 px-2.5 py-2 border border-zinc-300 rounded-lg bg-white"
                 >
@@ -347,6 +410,19 @@ export function ExpensesSection({
                   <span>ITC Eligible</span>
                 </label>
               </div>
+              <p className="text-[11px] text-zinc-500 mt-1 font-mono">
+                GST: {formatInr(round2((editing.cgstAmount || 0) + (editing.sgstAmount || 0) + (editing.igstAmount || 0)))} · Total:{' '}
+                <strong className="text-zinc-900">
+                  {formatInr(
+                    round2(
+                      (editing.amountBeforeGst || 0) +
+                        (editing.cgstAmount || 0) +
+                        (editing.sgstAmount || 0) +
+                        (editing.igstAmount || 0)
+                    )
+                  )}
+                </strong>
+              </p>
             </div>
             <div>
               <label className="block font-semibold text-zinc-700 mb-1">Payment Method &amp; Status</label>
@@ -383,7 +459,7 @@ export function ExpensesSection({
               />
             </div>
             <div>
-              <label className="block font-semibold text-zinc-700 mb-1">Receipt / Invoice File (PDF/JPG/PNG)</label>
+              <label className="block font-semibold text-zinc-700 mb-1">Receipt / Invoice File (PDF/JPG/PNG/WEBP)</label>
               <label className="inline-flex items-center gap-1.5 px-3 py-2 border border-zinc-300 rounded-lg bg-white cursor-pointer hover:bg-zinc-100">
                 <Upload className="w-3.5 h-3.5" />
                 <span>
@@ -395,10 +471,11 @@ export function ExpensesSection({
                 </span>
                 <input
                   type="file"
-                  accept="application/pdf,image/jpeg,image/png"
+                  accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
+                    e.target.value = '';
                     if (f) handleUploadReceipt(f);
                   }}
                 />

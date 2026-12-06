@@ -762,8 +762,8 @@ export function createApiApp(): express.Express {
       ? "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://*.razorpay.com https://apis.google.com https://www.google.com https://www.gstatic.com"
       : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com https://*.razorpay.com https://apis.google.com https://www.google.com https://www.gstatic.com";
     const connectSrc = isProd
-      ? "connect-src 'self' https://*.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://www.google.com https://www.gstatic.com"
-      : "connect-src 'self' ws: wss: https://*.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://www.google.com https://www.gstatic.com";
+      ? "connect-src 'self' blob: https://*.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://www.google.com https://www.gstatic.com"
+      : "connect-src 'self' blob: ws: wss: https://*.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://www.google.com https://www.gstatic.com";
 
     const cspDirectives = [
       "default-src 'self'",
@@ -773,7 +773,7 @@ export function createApiApp(): express.Express {
       "img-src 'self' data: blob: https:",
       "media-src 'self' data: blob: https://*.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https:",
       connectSrc,
-      "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://*.firebaseapp.com https://www.google.com https://recaptcha.google.com",
+      "frame-src 'self' blob: https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://*.firebaseapp.com https://www.google.com https://recaptcha.google.com",
       "object-src 'none'",
       "base-uri 'self'",
     ].join('; ');
@@ -6211,12 +6211,21 @@ async function startServer() {
       next();
     });
     const viteModuleName = 'vite';
-    const { createServer: createViteServer } = (await import(viteModuleName)) as typeof import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, allowedHosts: true as const, hmr: false },
-      appType: 'spa',
+    const vitePromise = (import(viteModuleName) as Promise<typeof import('vite')>).then(
+      async ({ createServer: createViteServer }) =>
+        createViteServer({
+          server: { middlewareMode: true, allowedHosts: true as const, hmr: false, ws: false },
+          appType: 'spa',
+        })
+    );
+    vitePromise.catch((err) => {
+      console.error('Failed to initialize Vite dev middleware:', err);
     });
-    app.use(vite.middlewares);
+    app.use((req, res, next) => {
+      vitePromise
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
+    });
   } else {
     const distDir = path.resolve(SERVER_DIR, 'dist');
     const setAssetCacheHeaders = (res: express.Response, filePath: string) => {

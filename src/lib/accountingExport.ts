@@ -1042,8 +1042,12 @@ export async function exportOriginalBillsZip(params: {
   periodStart: string;
   periodEnd: string;
   getAdminApiAuthHeaders: () => Promise<Record<string, string>>;
+  fetchDocumentBlob?: (
+    docId: string,
+    inline?: boolean
+  ) => Promise<{ blob: Blob; fileName: string; mimeType: string }>;
 }): Promise<{ includedCount: number; skippedCount: number; fileName: string }> {
-  const { bills, periodStart, periodEnd, getAdminApiAuthHeaders } = params;
+  const { bills, periodStart, periodEnd, getAdminApiAuthHeaders, fetchDocumentBlob } = params;
   const targetBills = bills.filter(
     (b) =>
       b.status !== 'deleted' &&
@@ -1060,27 +1064,37 @@ export async function exportOriginalBillsZip(params: {
     `----------------------------------------------------------------`,
   ];
 
-  const headers = await getAdminApiAuthHeaders();
+  const headers = fetchDocumentBlob ? {} : await getAdminApiAuthHeaders();
   let includedCount = 0;
   let skippedCount = 0;
   const usedNames = new Set<string>();
 
   for (const bill of targetBills) {
     try {
-      const res = await fetch(`/api/accounting/documents/${encodeURIComponent(bill.documentId)}/download`, {
-        credentials: 'include',
-        headers: {
-          ...(headers.Authorization ? { Authorization: headers.Authorization } : {}),
-          ...(headers['X-Firebase-Auth'] ? { 'X-Firebase-Auth': headers['X-Firebase-Auth'] } : {}),
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-      });
-      if (!res.ok) {
-        skippedCount += 1;
-        manifestLines.push(`SKIPPED (${res.status}): ${bill.billId} | ${bill.fileName}`);
-        continue;
+      let arrBuf: ArrayBuffer;
+      if (fetchDocumentBlob) {
+        const fetched = await fetchDocumentBlob(bill.documentId, false);
+        arrBuf = await fetched.blob.arrayBuffer();
+      } else {
+        const res = await fetch(
+          `/api/accounting/documents/${encodeURIComponent(bill.documentId)}/download`,
+          {
+            credentials: 'include',
+            headers: {
+              ...(headers.Authorization ? { Authorization: headers.Authorization } : {}),
+              ...(headers['X-Firebase-Auth'] ? { 'X-Firebase-Auth': headers['X-Firebase-Auth'] } : {}),
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+          }
+        );
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (!res.ok || contentType.includes('text/html')) {
+          skippedCount += 1;
+          manifestLines.push(`SKIPPED (${res.status}): ${bill.billId} | ${bill.fileName}`);
+          continue;
+        }
+        arrBuf = await res.arrayBuffer();
       }
-      const arrBuf = await res.arrayBuffer();
       const safeSupplier = (bill.supplierName || 'Unknown')
         .replace(/[^a-zA-Z0-9_-]+/g, '_')
         .slice(0, 24);

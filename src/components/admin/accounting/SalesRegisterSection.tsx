@@ -18,6 +18,7 @@ interface SalesRegisterSectionProps {
   getHeaders: HeadersProvider;
   onRefresh: () => Promise<void>;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function SalesRegisterSection({
@@ -29,7 +30,9 @@ export function SalesRegisterSection({
   getHeaders,
   onRefresh,
   onNotice,
+  onError,
 }: SalesRegisterSectionProps) {
+  const reportError = onError ?? onNotice;
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'sale' | 'credit_note'>('all');
   const [syncing, setSyncing] = useState(false);
@@ -73,20 +76,24 @@ export function SalesRegisterSection({
         `Historical sync finished: ${res.newlySynced} verified sale(s) added, ${res.creditNotesCreated} refund credit note(s) created.`
       );
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to sync historical orders.');
+      reportError(err instanceof Error ? err.message : 'Unable to sync historical orders.');
     } finally {
       setSyncing(false);
     }
   };
 
   const handleExportPdf = async () => {
-    const res = await generateSalesRegisterPdf({
-      periodStart,
-      periodEnd,
-      settings,
-      sales: periodRows,
-    });
-    triggerBlobDownload(res.blob, res.fileName);
+    try {
+      const res = await generateSalesRegisterPdf({
+        periodStart,
+        periodEnd,
+        settings,
+        sales: periodRows,
+      });
+      triggerBlobDownload(res.blob, res.fileName);
+    } catch (err) {
+      reportError(err instanceof Error ? err.message : 'Unable to export Sales Register PDF.');
+    }
   };
 
   const handleExportCsv = () => {

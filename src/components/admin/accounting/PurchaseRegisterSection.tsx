@@ -32,6 +32,7 @@ interface PurchaseRegisterSectionProps {
   onPreviewDocument: (docId: string, fileName: string) => void;
   onDownloadDocument: (docId: string, fileName: string) => void;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function PurchaseRegisterSection({
@@ -45,7 +46,9 @@ export function PurchaseRegisterSection({
   onPreviewDocument,
   onDownloadDocument,
   onNotice,
+  onError,
 }: PurchaseRegisterSectionProps) {
+  const reportError = onError ?? onNotice;
   const [search, setSearch] = useState('');
   const [itcFilter, setItcFilter] = useState<'all' | ItcEligibilityStatus>('all');
   const [sortBy, setSortBy] = useState<'date_desc' | 'amount_desc'>('date_desc');
@@ -126,7 +129,7 @@ export function PurchaseRegisterSection({
       await onRefresh();
       onNotice('Purchase Register correction recorded in immutable audit history.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to save correction.');
+      reportError(err instanceof Error ? err.message : 'Unable to save correction.');
     } finally {
       setSavingCorr(false);
     }
@@ -145,13 +148,19 @@ export function PurchaseRegisterSection({
           <button
             type="button"
             onClick={async () => {
-              const res = await generatePurchaseRegisterPdf({
-                periodStart,
-                periodEnd,
-                settings,
-                purchases: rows,
-              });
-              triggerBlobDownload(res.blob, res.fileName);
+              try {
+                const res = await generatePurchaseRegisterPdf({
+                  periodStart,
+                  periodEnd,
+                  settings,
+                  purchases: rows,
+                });
+                triggerBlobDownload(res.blob, res.fileName);
+              } catch (err) {
+                reportError(
+                  err instanceof Error ? err.message : 'Unable to export Purchase Register PDF.'
+                );
+              }
             }}
             className="inline-flex items-center gap-1.5 px-3 py-2 border border-zinc-300 bg-white text-zinc-800 text-xs font-semibold rounded-lg hover:bg-zinc-50"
           >

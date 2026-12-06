@@ -5,6 +5,13 @@ import { createApiApp } from '../../server.ts';
 const apiApp = createApiApp();
 
 export const handler = serverless(apiApp, {
+  binary: [
+    'application/pdf',
+    'image/*',
+    'application/octet-stream',
+    'application/zip',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ],
   request(
     req: express.Request & { rawLambdaBody?: Buffer; url?: string },
     event: {

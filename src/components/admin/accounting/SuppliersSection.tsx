@@ -18,6 +18,7 @@ interface SuppliersSectionProps {
   getHeaders: HeadersProvider;
   onRefresh: () => Promise<void>;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function SuppliersSection({
@@ -27,6 +28,7 @@ export function SuppliersSection({
   getHeaders,
   onRefresh,
   onNotice,
+  onError,
 }: SuppliersSectionProps) {
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<Partial<SupplierRecord> | null>(null);
@@ -70,7 +72,9 @@ export function SuppliersSection({
       await onRefresh();
       onNotice(`Supplier "${editing.name}" saved.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save supplier.');
+      const msg = err instanceof Error ? err.message : 'Unable to save supplier.';
+      setError(msg);
+      onError?.(msg);
     } finally {
       setSaving(false);
     }

@@ -57,6 +57,7 @@ interface CaReportsSectionProps {
   onPreviewDocument: (docId: string, fileName: string) => void;
   onDownloadDocument: (docId: string, fileName: string) => void;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function CaReportsSection({
@@ -79,7 +80,9 @@ export function CaReportsSection({
   onPreviewDocument,
   onDownloadDocument,
   onNotice,
+  onError,
 }: CaReportsSectionProps) {
+  const reportError = onError ?? onNotice;
   const [generating, setGenerating] = useState(false);
   const [reviewTarget, setReviewTarget] = useState<CaReportRecord | null>(null);
   const [revStatus, setRevStatus] = useState<CaReportStatus>('verified');
@@ -145,7 +148,7 @@ export function CaReportsSection({
         `Complete Monthly CA Report (${pdfRes.reportRefId}) generated, downloaded, and archived cleanly.`
       );
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to generate CA report.');
+      reportError(err instanceof Error ? err.message : 'Unable to generate CA report.');
     } finally {
       setGenerating(false);
     }
@@ -190,7 +193,7 @@ export function CaReportsSection({
       setReviewedFile(null);
       await onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to save CA verification.');
+      reportError(err instanceof Error ? err.message : 'Unable to save CA verification.');
     } finally {
       setSavingReview(false);
     }
@@ -287,9 +290,13 @@ export function CaReportsSection({
                   <span>{reviewedFile ? reviewedFile.name : 'Choose Signed/Stamped PDF / Scanned Document'}</span>
                   <input
                     type="file"
-                    accept="application/pdf,image/jpeg,image/png"
+                    accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
                     className="hidden"
-                    onChange={(e) => setReviewedFile(e.target.files?.[0] || null)}
+                    onChange={(e) => {
+                      const chosen = e.target.files?.[0] || null;
+                      e.target.value = '';
+                      setReviewedFile(chosen);
+                    }}
                   />
                 </label>
               </div>

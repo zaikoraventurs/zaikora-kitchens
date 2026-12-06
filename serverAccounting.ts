@@ -1284,11 +1284,14 @@ export function registerAccountingRoutes(
     const auth = await requireAccountingAuth(req, res, 'write');
     if (!auth) return;
 
-    const geminiApiKey = process.env.GEMINI_API_KEY?.trim();
+    const geminiApiKey =
+      process.env.OCR_API_KEY?.trim() ||
+      process.env.GEMINI_API_KEY?.trim() ||
+      process.env.GOOGLE_API_KEY?.trim();
     if (!geminiApiKey) {
       res.status(503).json({
         error:
-          'OCR service unavailable: GEMINI_API_KEY is not configured on the server. Enter bill values manually after checking the original uploaded invoice.',
+          'OCR service unavailable: OCR_API_KEY / GEMINI_API_KEY is not configured on the server. Enter bill values manually after checking the original uploaded invoice.',
       });
       return;
     }
@@ -1391,8 +1394,21 @@ CRITICAL ACCURACY RULES:
 7. Set each confidence value strictly to one of: "high", "medium", "low", "missing".
 8. List any unclear, handwritten, smudged, or mismatched totals under warnings.`;
 
-      const result = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const isTransientOcrError = (err: unknown): boolean => {
+        const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+        return (
+          msg.includes('503') ||
+          msg.includes('429') ||
+          msg.includes('unavailable') ||
+          msg.includes('high demand') ||
+          msg.includes('resource_exhausted') ||
+          msg.includes('rate limit') ||
+          msg.includes('timeout') ||
+          msg.includes('econnreset')
+        );
+      };
+
+      const ocrRequestBody = {
         contents: [
           {
             role: 'user',
@@ -1477,7 +1493,34 @@ CRITICAL ACCURACY RULES:
             },
           },
         },
-      });
+      };
+
+      const candidateModels = ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+      let result: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+      let usedModel: string = candidateModels[0];
+      let lastErr: unknown = null;
+
+      for (let attempt = 0; attempt < candidateModels.length; attempt += 1) {
+        const model = candidateModels[attempt];
+        try {
+          result = await ai.models.generateContent({
+            model,
+            ...ocrRequestBody,
+          });
+          usedModel = model;
+          break;
+        } catch (attemptErr) {
+          lastErr = attemptErr;
+          if (!isTransientOcrError(attemptErr) || attempt === candidateModels.length - 1) {
+            throw attemptErr;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+        }
+      }
+
+      if (!result) {
+        throw lastErr || new Error('OCR model invocation failed.');
+      }
 
       const parsed = JSON.parse(result.text || '{}') as Record<string, unknown>;
       const supplierGstin = normalizeGstin(typeof parsed.supplierGstin === 'string' ? parsed.supplierGstin : '');
@@ -1587,7 +1630,7 @@ CRITICAL ACCURACY RULES:
 
       res.json({
         ok: true,
-        ocrProvider: 'gemini-4-hydrogen',
+        ocrProvider: usedModel,
         extracted: extractedPayload,
         duplicateWarning,
         itcPreview,
@@ -2736,15 +2779,26 @@ CRITICAL ACCURACY RULES:
     const vendorStateCode = getGstinStateCode(body.vendorGstin) || settings.stateCode || '29';
     const supplyType = determineSupplyType(settings.stateCode || '29', vendorStateCode, gstClassification);
 
-    let cgstAmount = round2(body.cgstAmount);
-    let sgstAmount = round2(body.sgstAmount);
-    let igstAmount = round2(body.igstAmount);
-    if (gstApplicable && gstRate > 0 && cgstAmount + sgstAmount + igstAmount === 0) {
-      if (supplyType === 'inter_state') {
-        igstAmount = round2((amountBeforeGst * gstRate) / 100);
-      } else {
-        cgstAmount = round2((amountBeforeGst * (gstRate / 2)) / 100);
-        sgstAmount = cgstAmount;
+    let cgstAmount = gstApplicable && gstRate > 0 ? round2(body.cgstAmount) : 0;
+    let sgstAmount = gstApplicable && gstRate > 0 ? round2(body.sgstAmount) : 0;
+    let igstAmount = gstApplicable && gstRate > 0 ? round2(body.igstAmount) : 0;
+    if (gstApplicable && gstRate > 0) {
+      const expectedTax = round2((amountBeforeGst * gstRate) / 100);
+      const providedTax = round2(cgstAmount + sgstAmount + igstAmount);
+      const wrongStateSplit =
+        supplyType === 'inter_state'
+          ? cgstAmount > 0 || sgstAmount > 0
+          : igstAmount > 0;
+      if (providedTax === 0 || wrongStateSplit || Math.abs(providedTax - expectedTax) > 0.5) {
+        if (supplyType === 'inter_state') {
+          cgstAmount = 0;
+          sgstAmount = 0;
+          igstAmount = expectedTax;
+        } else {
+          cgstAmount = round2(expectedTax / 2);
+          sgstAmount = round2(expectedTax - cgstAmount);
+          igstAmount = 0;
+        }
       }
     }
 

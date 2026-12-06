@@ -24,6 +24,7 @@ interface AccountingSettingsSectionProps {
   getHeaders: HeadersProvider;
   onRefresh: () => Promise<void>;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function AccountingSettingsSection({
@@ -33,7 +34,9 @@ export function AccountingSettingsSection({
   getHeaders,
   onRefresh,
   onNotice,
+  onError,
 }: AccountingSettingsSectionProps) {
+  const reportError = onError ?? onNotice;
   const [form, setForm] = useState<AccountingSettingsRecord>(settings);
   const [saving, setSaving] = useState(false);
 
@@ -77,7 +80,7 @@ export function AccountingSettingsSection({
       await onRefresh();
       onNotice('Accounting & GST configuration saved cleanly.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to save accounting settings.');
+      reportError(err instanceof Error ? err.message : 'Unable to save accounting settings.');
     } finally {
       setSaving(false);
     }
@@ -109,7 +112,7 @@ export function AccountingSettingsSection({
       await loadTeam();
       onNotice('Team user deactivated.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to deactivate team user.');
+      reportError(err instanceof Error ? err.message : 'Unable to deactivate team user.');
     }
   };
 

@@ -29,6 +29,7 @@ interface AccountingInventorySectionProps {
   getHeaders: HeadersProvider;
   onRefresh: () => Promise<void>;
   onNotice: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function AccountingInventorySection({
@@ -42,7 +43,9 @@ export function AccountingInventorySection({
   getHeaders,
   onRefresh,
   onNotice,
+  onError,
 }: AccountingInventorySectionProps) {
+  const reportError = onError ?? onNotice;
   const [subView, setSubView] = useState<'stock' | 'ledger' | 'recipes'>('stock');
   const [search, setSearch] = useState('');
   const [editingItem, setEditingItem] = useState<Partial<RawInventoryItem> | null>(null);
@@ -80,7 +83,7 @@ export function AccountingInventorySection({
       await onRefresh();
       onNotice('Raw inventory item saved.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to save inventory item.');
+      reportError(err instanceof Error ? err.message : 'Unable to save inventory item.');
     } finally {
       setSaving(false);
     }
@@ -103,7 +106,7 @@ export function AccountingInventorySection({
       await onRefresh();
       onNotice('Inventory adjustment logged cleanly.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to adjust inventory.');
+      reportError(err instanceof Error ? err.message : 'Unable to adjust inventory.');
     } finally {
       setSaving(false);
     }
@@ -132,7 +135,7 @@ export function AccountingInventorySection({
       await onRefresh();
       onNotice(`Recipe consumption mapping saved for "${prod.name}".`);
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to save recipe.');
+      reportError(err instanceof Error ? err.message : 'Unable to save recipe.');
     } finally {
       setSaving(false);
     }
@@ -467,7 +470,7 @@ export function AccountingInventorySection({
                 onClick={() => {
                   const firstInv = inventoryItems[0];
                   if (!firstInv) {
-                    onNotice('Add a Raw Inventory item first before mapping recipes.');
+                    reportError('Add a Raw Inventory item first before mapping recipes.');
                     return;
                   }
                   setRecipeIngredients([

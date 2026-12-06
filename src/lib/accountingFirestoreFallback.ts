@@ -1359,15 +1359,26 @@ export async function fallbackSaveExpenseRecord(
   const vendorStateCode = getGstinStateCode(payload.vendorGstin) || settings.stateCode || '29';
   const supplyType = determineSupplyType(settings.stateCode || '29', vendorStateCode, gstClassification);
 
-  let cgstAmount = round2(payload.cgstAmount);
-  let sgstAmount = round2(payload.sgstAmount);
-  let igstAmount = round2(payload.igstAmount);
-  if (gstApplicable && gstRate > 0 && cgstAmount + sgstAmount + igstAmount === 0) {
-    if (supplyType === 'inter_state') {
-      igstAmount = round2((amountBeforeGst * gstRate) / 100);
-    } else {
-      cgstAmount = round2((amountBeforeGst * (gstRate / 2)) / 100);
-      sgstAmount = cgstAmount;
+  let cgstAmount = gstApplicable && gstRate > 0 ? round2(payload.cgstAmount) : 0;
+  let sgstAmount = gstApplicable && gstRate > 0 ? round2(payload.sgstAmount) : 0;
+  let igstAmount = gstApplicable && gstRate > 0 ? round2(payload.igstAmount) : 0;
+  if (gstApplicable && gstRate > 0) {
+    const expectedTax = round2((amountBeforeGst * gstRate) / 100);
+    const providedTax = round2(cgstAmount + sgstAmount + igstAmount);
+    const wrongStateSplit =
+      supplyType === 'inter_state'
+        ? cgstAmount > 0 || sgstAmount > 0
+        : igstAmount > 0;
+    if (providedTax === 0 || wrongStateSplit || Math.abs(providedTax - expectedTax) > 0.5) {
+      if (supplyType === 'inter_state') {
+        cgstAmount = 0;
+        sgstAmount = 0;
+        igstAmount = expectedTax;
+      } else {
+        cgstAmount = round2(expectedTax / 2);
+        sgstAmount = round2(expectedTax - cgstAmount);
+        igstAmount = 0;
+      }
     }
   }
 
