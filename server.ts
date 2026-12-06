@@ -2938,6 +2938,10 @@ export function createApiApp(): express.Express {
         typeof latestOrderData.paymentId === 'string' && SAFE_ID_REGEX.test(latestOrderData.paymentId)
           ? latestOrderData.paymentId
           : `pay_${orderId}`;
+      const existingPaymentDoc = await fsGetDocument(
+        fbToken,
+        `payments/${encodeURIComponent(paymentDocId)}`
+      );
       const tsBase = Date.now() + attempt * 10;
       const histVerifiedId = `hist_verified_${tsBase}`;
       const histPendingId = `hist_pending_${tsBase + 1}`;
@@ -2995,20 +2999,51 @@ export function createApiApp(): express.Express {
             { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
           ],
         },
-        {
-          currentDocument: { exists: true },
-          updateMask: {
-            fieldPaths: [
-              'status',
-              'razorpayOrderId',
-              'razorpayPaymentId',
-              'signatureVerified',
-              'verifiedByServer',
-            ],
-          },
+      ];
+
+      if (existingPaymentDoc.ok) {
+        const curPayStatus = String(existingPaymentDoc.data.status || '');
+        const shouldUpdatePaymentDoc =
+          isAdminActor || (curPayStatus !== 'successful' && curPayStatus !== 'verified');
+        if (shouldUpdatePaymentDoc) {
+          writes.push({
+            currentDocument: existingPaymentDoc.updateTime
+              ? { updateTime: existingPaymentDoc.updateTime }
+              : { exists: true },
+            updateMask: {
+              fieldPaths: [
+                'status',
+                'razorpayOrderId',
+                'razorpayPaymentId',
+                'signatureVerified',
+                'verifiedByServer',
+              ],
+            },
+            update: {
+              name: `${docRoot}/payments/${paymentDocId}`,
+              fields: {
+                status: { stringValue: 'successful' },
+                razorpayOrderId: { stringValue: finalRazorpayOrderId },
+                razorpayPaymentId: { stringValue: razorpayPaymentId },
+                signatureVerified: { booleanValue: true },
+                verifiedByServer: { booleanValue: true },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+      } else if (existingPaymentDoc.status === 404 && isAdminActor) {
+        const safePaymentAmount = Math.max(1, Math.round(orderFinalRupees || 1));
+        writes.push({
+          currentDocument: { exists: false },
           update: {
             name: `${docRoot}/payments/${paymentDocId}`,
             fields: {
+              paymentId: { stringValue: paymentDocId },
+              orderId: { stringValue: orderId },
+              customerId: { stringValue: targetCustomerId },
+              amount: { integerValue: String(safePaymentAmount) },
+              currency: { stringValue: 'INR' },
               status: { stringValue: 'successful' },
               razorpayOrderId: { stringValue: finalRazorpayOrderId },
               razorpayPaymentId: { stringValue: razorpayPaymentId },
@@ -3016,8 +3051,14 @@ export function createApiApp(): express.Express {
               verifiedByServer: { booleanValue: true },
             },
           },
-          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-        },
+          updateTransforms: [
+            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        });
+      }
+
+      writes.push(
         {
           currentDocument: { exists: false },
           update: {
@@ -3057,8 +3098,8 @@ export function createApiApp(): express.Express {
             },
           },
           updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-      ];
+        }
+      );
 
       // Customer notification can be created by owner or admin
       writes.push({

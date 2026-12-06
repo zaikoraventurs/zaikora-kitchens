@@ -591,7 +591,7 @@ service cloud.firestore {
           'stockQuantity', 'soldOut', 'lastStockUpdatedAt',
           'lastStockUpdatedBy', 'lastStockOrderId', 'updatedAt'
         ])
-        && get(/databases/$(database)/documents/orders/$(data.lastStockOrderId)).data.paymentStatus == 'pending'
+        && get(/databases/$(database)/documents/orders/$(data.lastStockOrderId)).data.paymentStatus in ['pending', 'failed']
         && getAfter(/databases/$(database)/documents/orders/$(data.lastStockOrderId)).data.customerId == request.auth.uid
         && getAfter(/databases/$(database)/documents/orders/$(data.lastStockOrderId)).data.paymentStatus == 'successful'
         && getAfter(/databases/$(database)/documents/orders/$(data.lastStockOrderId)).data.inventoryDeducted == true;
@@ -888,7 +888,7 @@ service cloud.firestore {
           (
             existing().customerId == request.auth.uid
             && existing().paymentStatus in ['pending', 'failed']
-            && existing().status in ['PAYMENT PENDING', 'PAYMENT FAILED', 'Order Placed Successfully']
+            && existing().status in ['PAYMENT PENDING', 'PAYMENT FAILED', 'PAYMENT VERIFIED', 'Order Placed Successfully']
             && (!('adminAccepted' in existing()) || existing().adminAccepted == false)
             && (!('adminRejected' in existing()) || existing().adminRejected == false)
             && (
@@ -972,14 +972,24 @@ service cloud.firestore {
       allow create: if isValidId(paymentId) && isSignedIn()
         && isValidPayment(incoming())
         && incoming().paymentId == paymentId
-        && incoming().customerId == request.auth.uid
-        && incoming().status == 'pending'
-        && incoming().signatureVerified == false
-        && (!('verifiedByServer' in incoming()) || incoming().verifiedByServer == false)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
-        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid;
+        && (
+          (
+            incoming().customerId == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().signatureVerified == false
+            && (!('verifiedByServer' in incoming()) || incoming().verifiedByServer == false)
+            && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+            && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid
+          ) ||
+          (
+            isAdmin()
+            && incoming().status in ['pending', 'successful', 'failed']
+            && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+            && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == incoming().customerId
+          )
+        );
       allow update: if isValidId(paymentId) && isSignedIn()
         && isValidPayment(incoming())
         && incoming().paymentId == existing().paymentId
