@@ -127,11 +127,64 @@ export function PurchaseBillsSection({
     });
   }, [purchaseBills, search, statusFilter, supplierFilter, dateFilter, monthFilter, fyFilter]);
 
-  const processUploadedFile = async (file: File, replaceBillId?: string) => {
+  const prepareBillFileForUpload = async (file: File): Promise<File> => {
+    const isImage = file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp)$/i.test(file.name);
+    // Keep PDFs and moderate images untouched; compress large mobile photos (>1.8 MB) for fast upload/OCR
+    if (!isImage || file.size <= 1.8 * 1024 * 1024 || typeof document === 'undefined') {
+      return file;
+    }
+    try {
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Image load failed'));
+          el.src = objectUrl;
+        });
+        const maxDim = 2200;
+        const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+        const targetW = Math.max(1, Math.round((img.width || 1280) * scale));
+        const targetH = Math.max(1, Math.round((img.height || 960) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return file;
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const compressedBlob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/jpeg', 0.86)
+        );
+        if (!compressedBlob || compressedBlob.size >= file.size) return file;
+        const baseName = file.name.replace(/\.[^.]+$/, '') || 'bill_photo';
+        return new File([compressedBlob], `${baseName}.jpg`, { type: 'image/jpeg' });
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch {
+      return file;
+    }
+  };
+
+  const resolveUploadMimeType = (file: File): string => {
+    const raw = (file.type || '').toLowerCase().split(';')[0].trim();
+    if (raw === 'image/jpg') return 'image/jpeg';
+    if (raw) return raw;
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    return 'application/octet-stream';
+  };
+
+  const processUploadedFile = async (rawFile: File, replaceBillId?: string) => {
+    const file = await prepareBillFileForUpload(rawFile);
+    const mimeType = resolveUploadMimeType(file);
     const base64Data = await fileToBase64(file);
     const uploaded = await uploadVaultDocument(getHeaders, {
       fileName: file.name,
-      mimeType: file.type || 'application/octet-stream',
+      mimeType,
       base64Data,
       category: 'purchase_bill',
     });
@@ -147,7 +200,7 @@ export function PurchaseBillsSection({
       return updatedRes.bill;
     }
 
-    // Attempt automatic Gemini OCR extraction (gracefully degrades if key absent or OCR unavailable)
+    // Attempt automatic Gemini OCR extraction (pass inline base64 when <= 4.5 MB to skip chunk roundtrip)
     let ocrFields: Record<string, unknown> = {};
     let ocrExtracted = false;
     let ocrProvider: string | undefined;
@@ -155,6 +208,7 @@ export function PurchaseBillsSection({
       const ocrRes = await runPurchaseBillOcr(getHeaders, {
         documentId: uploaded.document.docId,
         mimeType: uploaded.document.mimeType,
+        ...(base64Data.length <= 4_500_000 ? { base64Data } : {}),
       });
       if (ocrRes.ok && ocrRes.extracted) {
         ocrExtracted = true;
@@ -189,21 +243,28 @@ export function PurchaseBillsSection({
     setUploadingFiles(true);
     setBillError('');
     const files = Array.from(fileList);
-    let lastCreated: PurchaseBillRecord | null = null;
+    let firstCreated: PurchaseBillRecord | null = null;
+    let uploadedCount = 0;
     try {
       for (let i = 0; i < files.length; i += 1) {
         setUploadProgressText(`Uploading & scanning ${i + 1} of ${files.length}: ${files[i].name}...`);
-        lastCreated = await processUploadedFile(files[i]);
+        const createdBill = await processUploadedFile(files[i]);
+        if (!firstCreated) firstCreated = createdBill;
+        uploadedCount += 1;
       }
       await onRefresh();
-      if (files.length === 1 && lastCreated) {
-        setEditingBill(lastCreated);
+      if (firstCreated) {
+        setEditingBill(firstCreated);
       }
       onNotice(
-        `${files.length} purchase bill(s) uploaded cleanly to the vault. Review and approve before adding to Purchase Register.`
+        `${uploadedCount} purchase bill(s) uploaded and ready for verification. Review extracted details below and approve before posting to Purchase Register.`
       );
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Upload failed.');
+      if (uploadedCount > 0) {
+        await onRefresh().catch(() => {});
+        if (firstCreated) setEditingBill(firstCreated);
+      }
+      setBillError(err instanceof Error ? err.message : 'Purchase bill upload failed.');
     } finally {
       setUploadingFiles(false);
       setUploadProgressText('');
@@ -244,11 +305,12 @@ export function PurchaseBillsSection({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
     stopDesktopCamera();
     if (!blob) return;
     const file = new File([blob], `camera_bill_${Date.now()}.jpg`, { type: 'image/jpeg' });
     setUploadingFiles(true);
+    setBillError('');
     setUploadProgressText('Uploading captured bill photo & extracting details...');
     try {
       const created = await processUploadedFile(file);
@@ -256,7 +318,7 @@ export function PurchaseBillsSection({
       setEditingBill(created);
       onNotice('Captured photo uploaded and queued for verification.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Camera capture upload failed.');
+      setBillError(err instanceof Error ? err.message : 'Camera capture upload failed.');
     } finally {
       setUploadingFiles(false);
       setUploadProgressText('');
@@ -329,6 +391,16 @@ export function PurchaseBillsSection({
 
   const handleApproveBill = async (overrideReason?: string) => {
     if (!editingBill) return;
+    if (
+      !editingBill.supplierName.trim() ||
+      !editingBill.invoiceNumber.trim() ||
+      !editingBill.invoiceDate.trim()
+    ) {
+      setBillError(
+        'Supplier Name, Invoice Number, and Invoice Date are required before approval. Fill them in and try again.'
+      );
+      return;
+    }
     setSavingBill(true);
     setBillError('');
     try {
@@ -363,7 +435,8 @@ export function PurchaseBillsSection({
       await onRefresh();
       onNotice('Unapproved bill deleted with recorded audit reason.');
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Unable to delete bill.');
+      setDeleteTarget(null);
+      setBillError(err instanceof Error ? err.message : 'Unable to delete bill.');
     }
   };
 
@@ -373,6 +446,64 @@ export function PurchaseBillsSection({
       return 'border-amber-500 bg-amber-50/70';
     }
     return 'border-zinc-300 bg-white';
+  };
+
+  const syncHeaderNumbers = (
+    patch: Partial<
+      Pick<
+        PurchaseBillRecord,
+        'taxableAmount' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'otherCharges'
+      >
+    >
+  ) => {
+    if (!editingBill) return;
+    const taxableAmount = patch.taxableAmount !== undefined ? patch.taxableAmount : editingBill.taxableAmount;
+    const cgstAmount = patch.cgstAmount !== undefined ? patch.cgstAmount : editingBill.cgstAmount;
+    const sgstAmount = patch.sgstAmount !== undefined ? patch.sgstAmount : editingBill.sgstAmount;
+    const igstAmount = patch.igstAmount !== undefined ? patch.igstAmount : editingBill.igstAmount;
+    const otherCharges = patch.otherCharges !== undefined ? patch.otherCharges : editingBill.otherCharges;
+    const totalAmount = round2(taxableAmount + cgstAmount + sgstAmount + igstAmount + otherCharges);
+    const outstandingAmount = round2(Math.max(0, totalAmount - (editingBill.amountPaid || 0)));
+    setEditingBill({
+      ...editingBill,
+      taxableAmount,
+      cgstAmount,
+      sgstAmount,
+      igstAmount,
+      otherCharges,
+      totalAmount,
+      outstandingAmount,
+    });
+  };
+
+  const applyItemsRecalculation = (
+    rawItems: PurchaseBillItemLine[],
+    baseBill: PurchaseBillRecord,
+    overrideSupplyType?: PurchaseBillRecord['supplyType']
+  ): PurchaseBillRecord => {
+    const supplyType =
+      overrideSupplyType ||
+      determineSupplyType(settings.stateCode || '29', baseBill.supplierStateCode || '29', 'taxable');
+    const nextItems = rawItems.map((it) => recalculatePurchaseLine(it, supplyType));
+    const taxableAmount = round2(nextItems.reduce((s, i) => s + i.taxableValue, 0));
+    const cgstAmount = round2(nextItems.reduce((s, i) => s + i.cgstAmount, 0));
+    const sgstAmount = round2(nextItems.reduce((s, i) => s + i.sgstAmount, 0));
+    const igstAmount = round2(nextItems.reduce((s, i) => s + i.igstAmount, 0));
+    const totalAmount = round2(
+      taxableAmount + cgstAmount + sgstAmount + igstAmount + (baseBill.otherCharges || 0)
+    );
+    const outstandingAmount = round2(Math.max(0, totalAmount - (baseBill.amountPaid || 0)));
+    return {
+      ...baseBill,
+      supplyType,
+      items: nextItems,
+      taxableAmount,
+      cgstAmount,
+      sgstAmount,
+      igstAmount,
+      totalAmount,
+      outstandingAmount,
+    };
   };
 
   const updateLineItem = (idx: number, patch: Partial<PurchaseBillItemLine>) => {
@@ -391,6 +522,7 @@ export function PurchaseBillsSection({
     const totalAmount = round2(
       taxableAmount + cgstAmount + sgstAmount + igstAmount + (editingBill.otherCharges || 0)
     );
+    const outstandingAmount = round2(Math.max(0, totalAmount - (editingBill.amountPaid || 0)));
     setEditingBill({
       ...editingBill,
       supplyType,
@@ -400,6 +532,7 @@ export function PurchaseBillsSection({
       sgstAmount,
       igstAmount,
       totalAmount,
+      outstandingAmount,
     });
   };
 
@@ -409,7 +542,7 @@ export function PurchaseBillsSection({
         <div>
           <h2 className="text-lg font-bold text-zinc-900">Daily Purchase Bills &amp; OCR Auditor</h2>
           <p className="text-xs text-zinc-500">
-            Upload PDF/JPG/JPEG/PNG invoices or capture photos via camera. All OCR fields remain editable and require approval before posting to the Purchase Register.
+            Upload PDF/JPG/JPEG/PNG/WEBP invoices or capture photos via camera. All OCR fields remain editable and require approval before posting to the Purchase Register.
           </p>
         </div>
         {!isReadOnly && (
@@ -420,7 +553,7 @@ export function PurchaseBillsSection({
               <input
                 type="file"
                 multiple
-                accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png"
+                accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
                 className="hidden"
                 onChange={(e) => {
                   handleMultiFileUpload(e.target.files);
@@ -458,6 +591,22 @@ export function PurchaseBillsSection({
         <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl flex items-center gap-3 text-xs font-semibold text-amber-950">
           <RefreshCw className="w-4 h-4 animate-spin text-amber-700" />
           <span>{uploadProgressText || 'Uploading & running OCR extraction...'}</span>
+        </div>
+      )}
+
+      {billError && !editingBill && (
+        <div className="p-3.5 bg-red-50 border border-red-300 rounded-xl flex items-start justify-between gap-3 text-xs text-red-900 font-medium">
+          <div className="flex items-start gap-2">
+            <AlertOctagon className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <span>{billError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBillError('')}
+            className="text-red-700 hover:text-red-950 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -629,17 +778,24 @@ export function PurchaseBillsSection({
                     <span>Replace File</span>
                     <input
                       type="file"
-                      accept="application/pdf,image/jpeg,image/png"
+                      accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
                       className="hidden"
                       onChange={async (e) => {
                         const f = e.target.files?.[0];
+                        e.target.value = '';
                         if (!f) return;
+                        setUploadingFiles(true);
+                        setUploadProgressText(`Replacing bill file: ${f.name}...`);
+                        setBillError('');
                         try {
                           await processUploadedFile(f, editingBill.billId);
                           await onRefresh();
                           onNotice('Unapproved bill file replaced cleanly.');
                         } catch (err) {
                           setBillError(err instanceof Error ? err.message : 'Replace failed.');
+                        } finally {
+                          setUploadingFiles(false);
+                          setUploadProgressText('');
                         }
                       }}
                     />
@@ -723,13 +879,18 @@ export function PurchaseBillsSection({
                   const matched = sc ? INDIAN_STATE_CODES.find((x) => x.code === sc) : undefined;
                   const nextSc = matched ? matched.code : editingBill.supplierStateCode || '29';
                   const st = determineSupplyType(settings.stateCode || '29', nextSc, 'taxable');
-                  setEditingBill({
+                  const updatedBase: PurchaseBillRecord = {
                     ...editingBill,
                     supplierGstin: g,
                     supplierStateCode: nextSc,
                     supplierState: matched ? matched.name : editingBill.supplierState,
                     supplyType: st,
-                  });
+                  };
+                  if (updatedBase.items.length > 0 && st !== editingBill.supplyType) {
+                    setEditingBill(applyItemsRecalculation(updatedBase.items, updatedBase, st));
+                  } else {
+                    setEditingBill(updatedBase);
+                  }
                 }}
                 className={`w-full px-3 py-2 border rounded-lg font-mono uppercase ${getFieldHighlightClass('supplierGstin', Boolean(editingBill.supplierGstin && !isValidGstin(editingBill.supplierGstin)))}`}
               />
@@ -742,12 +903,17 @@ export function PurchaseBillsSection({
                 onChange={(e) => {
                   const stObj = INDIAN_STATE_CODES.find((s) => s.code === e.target.value);
                   const nextSupply = determineSupplyType(settings.stateCode || '29', e.target.value, 'taxable');
-                  setEditingBill({
+                  const updatedBase: PurchaseBillRecord = {
                     ...editingBill,
                     supplierStateCode: e.target.value,
                     supplierState: stObj?.name || 'Karnataka',
                     supplyType: nextSupply,
-                  });
+                  };
+                  if (updatedBase.items.length > 0 && nextSupply !== editingBill.supplyType) {
+                    setEditingBill(applyItemsRecalculation(updatedBase.items, updatedBase, nextSupply));
+                  } else {
+                    setEditingBill(updatedBase);
+                  }
                 }}
                 className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-white"
               >
@@ -759,12 +925,13 @@ export function PurchaseBillsSection({
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-zinc-700 mb-1">Supplier Contact / Address</label>
+              <label className="block font-semibold text-zinc-700 mb-1">Supplier Contact</label>
               <input
                 type="text"
                 disabled={isReadOnly || editingBill.status === 'approved'}
-                value={editingBill.supplierContact || editingBill.supplierAddress}
+                value={editingBill.supplierContact || ''}
                 onChange={(e) => setEditingBill({ ...editingBill, supplierContact: e.target.value })}
+                placeholder="Phone / email on bill"
                 className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-white"
               />
             </div>
@@ -811,13 +978,35 @@ export function PurchaseBillsSection({
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-zinc-700 mb-1">PO Ref / Description</label>
+              <label className="block font-semibold text-zinc-700 mb-1">PO Reference</label>
               <input
                 type="text"
                 disabled={isReadOnly || editingBill.status === 'approved'}
-                value={editingBill.invoiceDescription || editingBill.poReference || ''}
+                value={editingBill.poReference || ''}
+                onChange={(e) => setEditingBill({ ...editingBill, poReference: e.target.value })}
+                placeholder="Optional PO number"
+                className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-white"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold text-zinc-700 mb-1">Supplier Address</label>
+              <input
+                type="text"
+                disabled={isReadOnly || editingBill.status === 'approved'}
+                value={editingBill.supplierAddress || ''}
+                onChange={(e) => setEditingBill({ ...editingBill, supplierAddress: e.target.value })}
+                placeholder="Registered address on invoice"
+                className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-white"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold text-zinc-700 mb-1">Invoice Description</label>
+              <input
+                type="text"
+                disabled={isReadOnly || editingBill.status === 'approved'}
+                value={editingBill.invoiceDescription || ''}
                 onChange={(e) => setEditingBill({ ...editingBill, invoiceDescription: e.target.value })}
-                placeholder="Ingredients / Packaging / PO ref"
+                placeholder="Ingredients / Packaging / Kitchen supplies"
                 className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-white"
               />
             </div>
@@ -825,28 +1014,40 @@ export function PurchaseBillsSection({
 
           {/* Line Items */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-xs font-bold text-zinc-900">Itemized Purchase Lines ({editingBill.items.length})</h4>
               {!isReadOnly && editingBill.status !== 'approved' && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditingBill({
-                      ...editingBill,
-                      items: [
-                        ...editingBill.items,
-                        recalculatePurchaseLine(
-                          { itemName: '', quantity: 1, unit: 'kg', unitPrice: 0, gstRate: 5 },
-                          editingBill.supplyType
-                        ),
-                      ],
-                    })
-                  }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-zinc-900 text-white rounded text-[11px] font-semibold"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>Add Item Line</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {editingBill.items.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingBill(applyItemsRecalculation(editingBill.items, editingBill))}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 border border-zinc-300 bg-white text-zinc-800 rounded text-[11px] font-semibold hover:bg-zinc-50"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Recalculate Totals from Items</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingBill({
+                        ...editingBill,
+                        items: [
+                          ...editingBill.items,
+                          recalculatePurchaseLine(
+                            { itemName: '', quantity: 1, unit: 'kg', unitPrice: 0, gstRate: 5 },
+                            editingBill.supplyType
+                          ),
+                        ],
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-zinc-900 text-white rounded text-[11px] font-semibold"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Item Line</span>
+                  </button>
+                </div>
               )}
             </div>
             {editingBill.items.length > 0 && (
@@ -939,7 +1140,11 @@ export function PurchaseBillsSection({
                               type="button"
                               onClick={() => {
                                 const remaining = editingBill.items.filter((_, i) => i !== idx);
-                                setEditingBill({ ...editingBill, items: remaining });
+                                if (remaining.length > 0) {
+                                  setEditingBill(applyItemsRecalculation(remaining, editingBill));
+                                } else {
+                                  setEditingBill({ ...editingBill, items: remaining });
+                                }
                               }}
                               className="text-red-600 hover:text-red-800"
                             >
@@ -964,9 +1169,7 @@ export function PurchaseBillsSection({
                 step="0.01"
                 disabled={isReadOnly || editingBill.status === 'approved'}
                 value={editingBill.taxableAmount}
-                onChange={(e) =>
-                  setEditingBill({ ...editingBill, taxableAmount: Number(e.target.value) || 0 })
-                }
+                onChange={(e) => syncHeaderNumbers({ taxableAmount: Number(e.target.value) || 0 })}
                 className={`w-full px-2.5 py-2 border rounded-lg font-mono ${getFieldHighlightClass('taxableAmount', editingBill.taxableAmount <= 0)}`}
               />
             </div>
@@ -977,9 +1180,7 @@ export function PurchaseBillsSection({
                 step="0.01"
                 disabled={isReadOnly || editingBill.status === 'approved'}
                 value={editingBill.cgstAmount}
-                onChange={(e) =>
-                  setEditingBill({ ...editingBill, cgstAmount: Number(e.target.value) || 0 })
-                }
+                onChange={(e) => syncHeaderNumbers({ cgstAmount: Number(e.target.value) || 0 })}
                 className="w-full px-2.5 py-2 border border-zinc-300 rounded-lg font-mono"
               />
             </div>
@@ -990,9 +1191,7 @@ export function PurchaseBillsSection({
                 step="0.01"
                 disabled={isReadOnly || editingBill.status === 'approved'}
                 value={editingBill.sgstAmount}
-                onChange={(e) =>
-                  setEditingBill({ ...editingBill, sgstAmount: Number(e.target.value) || 0 })
-                }
+                onChange={(e) => syncHeaderNumbers({ sgstAmount: Number(e.target.value) || 0 })}
                 className="w-full px-2.5 py-2 border border-zinc-300 rounded-lg font-mono"
               />
             </div>
@@ -1003,9 +1202,7 @@ export function PurchaseBillsSection({
                 step="0.01"
                 disabled={isReadOnly || editingBill.status === 'approved'}
                 value={editingBill.igstAmount}
-                onChange={(e) =>
-                  setEditingBill({ ...editingBill, igstAmount: Number(e.target.value) || 0 })
-                }
+                onChange={(e) => syncHeaderNumbers({ igstAmount: Number(e.target.value) || 0 })}
                 className="w-full px-2.5 py-2 border border-zinc-300 rounded-lg font-mono"
               />
             </div>
@@ -1016,9 +1213,7 @@ export function PurchaseBillsSection({
                 step="0.01"
                 disabled={isReadOnly || editingBill.status === 'approved'}
                 value={editingBill.otherCharges}
-                onChange={(e) =>
-                  setEditingBill({ ...editingBill, otherCharges: Number(e.target.value) || 0 })
-                }
+                onChange={(e) => syncHeaderNumbers({ otherCharges: Number(e.target.value) || 0 })}
                 className="w-full px-2.5 py-2 border border-zinc-300 rounded-lg font-mono"
               />
             </div>
@@ -1029,9 +1224,15 @@ export function PurchaseBillsSection({
                 step="0.01"
                 disabled={isReadOnly || editingBill.status === 'approved'}
                 value={editingBill.totalAmount}
-                onChange={(e) =>
-                  setEditingBill({ ...editingBill, totalAmount: Number(e.target.value) || 0 })
-                }
+                onChange={(e) => {
+                  const total = Number(e.target.value) || 0;
+                  const paid = editingBill.amountPaid || 0;
+                  setEditingBill({
+                    ...editingBill,
+                    totalAmount: total,
+                    outstandingAmount: round2(Math.max(0, total - paid)),
+                  });
+                }}
                 className={`w-full px-2.5 py-2 border rounded-lg font-mono font-bold ${getFieldHighlightClass('totalAmount', editingBill.totalAmount <= 0)}`}
               />
             </div>
@@ -1061,9 +1262,14 @@ export function PurchaseBillsSection({
                 step="0.01"
                 disabled={isReadOnly || editingBill.status === 'approved'}
                 value={editingBill.amountPaid}
-                onChange={(e) =>
-                  setEditingBill({ ...editingBill, amountPaid: Number(e.target.value) || 0 })
-                }
+                onChange={(e) => {
+                  const paid = Number(e.target.value) || 0;
+                  const total = editingBill.totalAmount || 0;
+                  const outstandingAmount = round2(Math.max(0, total - paid));
+                  const paymentStatus: PurchaseBillRecord['paymentStatus'] =
+                    paid >= total && total > 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
+                  setEditingBill({ ...editingBill, amountPaid: paid, outstandingAmount, paymentStatus });
+                }}
                 className="w-full px-2.5 py-2 border border-zinc-300 rounded-lg font-mono"
               />
             </div>
@@ -1077,7 +1283,18 @@ export function PurchaseBillsSection({
                 className="w-full px-2.5 py-2 border border-zinc-300 rounded-lg bg-white"
               />
             </div>
-            <div className="sm:col-span-3 flex items-end pb-1">
+            <div>
+              <label className="block font-semibold text-zinc-700 mb-1">Payment Reference</label>
+              <input
+                type="text"
+                disabled={isReadOnly || editingBill.status === 'approved'}
+                value={editingBill.paymentReference || ''}
+                onChange={(e) => setEditingBill({ ...editingBill, paymentReference: e.target.value })}
+                placeholder="UTR / Cheque / UPI ref"
+                className="w-full px-2.5 py-2 border border-zinc-300 rounded-lg bg-white"
+              />
+            </div>
+            <div className="sm:col-span-2 flex items-end pb-1">
               <label className="inline-flex items-center gap-2 font-semibold text-zinc-800 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1107,9 +1324,9 @@ export function PurchaseBillsSection({
                   type="button"
                   disabled={savingBill}
                   onClick={handleSaveVerificationDraft}
-                  className="px-4 py-2 border border-zinc-300 bg-white rounded-lg text-xs font-semibold hover:bg-zinc-50"
+                  className="px-4 py-2 border border-zinc-300 bg-white rounded-lg text-xs font-semibold hover:bg-zinc-50 disabled:opacity-60"
                 >
-                  Save Verification Draft
+                  {savingBill ? 'Saving Draft...' : 'Save Verification Draft'}
                 </button>
                 <button
                   type="button"

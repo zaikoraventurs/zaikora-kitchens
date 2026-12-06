@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type express from 'express';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   aggregateDashboardMetrics,
   buildCreditNoteEntryForOrder,
@@ -349,6 +349,11 @@ function validateVaultMagicBytes(
     buffer[6] === 0x1a &&
     buffer[7] === 0x0a;
 
+  const isWebp =
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+
   if (mimeLower === 'application/pdf' || lowerName.endsWith('.pdf')) {
     if (!isPdf) return { ok: false, error: 'Invalid PDF header bytes (%PDF- required).' };
     return { ok: true, mimeType: 'application/pdf' };
@@ -361,8 +366,12 @@ function validateVaultMagicBytes(
     if (!isPng) return { ok: false, error: 'Invalid PNG file signature.' };
     return { ok: true, mimeType: 'image/png' };
   }
+  if (mimeLower === 'image/webp' || lowerName.endsWith('.webp')) {
+    if (!isWebp) return { ok: false, error: 'Invalid WEBP file signature.' };
+    return { ok: true, mimeType: 'image/webp' };
+  }
 
-  return { ok: false, error: 'Unsupported document format. Allowed formats: PDF, JPG, JPEG, PNG.' };
+  return { ok: false, error: 'Unsupported document format. Allowed formats: PDF, JPG, JPEG, PNG, WEBP.' };
 }
 
 function sanitizeFileName(name: string): string {
@@ -692,17 +701,67 @@ export function registerAccountingRoutes(
     res: express.Response,
     mode: 'read' | 'write' | 'admin_only' | 'ca_allowed_write' = 'read'
   ): Promise<{ session: AccountingAuthSession; fbToken: string } | null> => {
-    const session = deps.verifyAdminRequest(req);
-    if (!session) {
-      res.status(401).json({ error: 'Authorised admin, accounting, or CA session required.' });
+    const fbHeader = req.headers['x-firebase-auth'];
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearerFallback =
+      authHeader.startsWith('Bearer ') && !authHeader.startsWith('Bearer zka_')
+        ? authHeader.slice(7).trim()
+        : '';
+    const fbToken = (typeof fbHeader === 'string' && fbHeader.trim()) || bearerFallback;
+    const fbUser = fbToken ? await deps.verifyFirebaseBearerToken(fbToken) : null;
+    if (!fbUser?.uid || !SAFE_ID_REGEX.test(fbUser.uid)) {
+      res.status(401).json({ error: 'Verified Firebase session header is required.' });
       return null;
     }
 
-    const fbHeader = req.headers['x-firebase-auth'];
-    const fbToken = typeof fbHeader === 'string' ? fbHeader.trim() : '';
-    const fbUser = fbToken ? await deps.verifyFirebaseBearerToken(fbToken) : null;
-    if (!fbUser?.uid || fbUser.uid !== session.uid) {
-      res.status(401).json({ error: 'Verified Firebase session header is required.' });
+    let session = deps.verifyAdminRequest(req);
+    if (session && session.uid !== fbUser.uid) {
+      session = null;
+    }
+
+    // Continuity fallback across server restarts / serverless cold-starts:
+    // verify active admin membership directly in Firestore using the user's verified Firebase token.
+    if (!session) {
+      const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+      if (isMutating && !deps.isSameOriginRequest(req)) {
+        res.status(403).json({ error: 'Invalid request origin.' });
+        return null;
+      }
+      const adminDoc = await fsGetDeepDoc<{
+        uid?: string;
+        active?: boolean;
+        role?: AdminRole;
+        name?: string;
+        teamMemberId?: string;
+      }>(deps, fbToken, `admins/${encodeURIComponent(fbUser.uid)}`);
+      const allowedAdminRoles: AdminRole[] = [
+        'super_admin',
+        'admin',
+        'manager',
+        'accounting_staff',
+        'ca_reviewer',
+      ];
+      if (
+        adminDoc.ok &&
+        adminDoc.data &&
+        adminDoc.data.active === true &&
+        (!adminDoc.data.uid || adminDoc.data.uid === fbUser.uid)
+      ) {
+        const resolvedRole: AdminRole = allowedAdminRoles.includes(adminDoc.data.role as AdminRole)
+          ? (adminDoc.data.role as AdminRole)
+          : 'super_admin';
+        session = {
+          uid: fbUser.uid,
+          sessionId: `fs_${fbUser.uid.slice(0, 12)}`,
+          role: resolvedRole,
+          displayName: adminDoc.data.name || 'Admin',
+          teamMemberId: adminDoc.data.teamMemberId,
+        };
+      }
+    }
+
+    if (!session) {
+      res.status(401).json({ error: 'Authorised admin, accounting, or CA session required.' });
       return null;
     }
 
@@ -1243,7 +1302,8 @@ export function registerAccountingRoutes(
     let rawBase64 = typeof base64Data === 'string'
       ? base64Data.replace(/^data:[^;]+;base64,/, '').trim()
       : '';
-    let resolvedMime = typeof mimeType === 'string' ? mimeType.trim() : '';
+    let resolvedMime = typeof mimeType === 'string' ? mimeType.toLowerCase().split(';')[0].trim() : '';
+    if (resolvedMime === 'image/jpg') resolvedMime = 'image/jpeg';
 
     if (!rawBase64 && typeof documentId === 'string' && SAFE_ID_REGEX.test(documentId)) {
       const [metaRes, chunksRes] = await Promise.all([
@@ -1271,6 +1331,48 @@ export function registerAccountingRoutes(
       return;
     }
 
+    const allowedOcrMimes = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
+    if (!allowedOcrMimes.has(resolvedMime)) {
+      res.status(400).json({ error: 'OCR supports PDF, JPG, JPEG, PNG, and WEBP documents only.' });
+      return;
+    }
+
+    const normalizeOcrDateStrict = (raw: unknown): string => {
+      if (typeof raw !== 'string') return '';
+      const s = raw.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+      const dmy = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+      if (dmy) {
+        const day = Number(dmy[1]);
+        const month = Number(dmy[2]);
+        const year = Number(dmy[3]);
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 2000 && year <= 2099) {
+          return `${String(year)}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        }
+      }
+      return '';
+    };
+
+    const normalizeConfidence = (raw: unknown): 'high' | 'medium' | 'low' | 'missing' => {
+      if (typeof raw === 'string') {
+        const v = raw.trim().toLowerCase();
+        if (v === 'high' || v === 'medium' || v === 'low' || v === 'missing') return v;
+        const n = Number(v);
+        if (Number.isFinite(n)) {
+          if (n >= 0.85) return 'high';
+          if (n >= 0.5) return 'medium';
+          if (n > 0) return 'low';
+          return 'missing';
+        }
+      } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+        if (raw >= 0.85) return 'high';
+        if (raw >= 0.5) return 'medium';
+        if (raw > 0) return 'low';
+        return 'missing';
+      }
+      return 'low';
+    };
+
     try {
       const ai = new GoogleGenAI({
         apiKey: geminiApiKey,
@@ -1281,12 +1383,13 @@ export function registerAccountingRoutes(
 Analyze this purchase bill / supplier invoice (PDF or image) and extract ONLY values clearly printed on the document.
 CRITICAL ACCURACY RULES:
 1. NEVER guess, hallucinate, or invent any GSTIN, invoice number, date, quantity, tax rate, HSN, or amount.
-2. If any field is illegible, cut off, or not printed on the document, leave it empty string "" (or null/0 only where noted) and set its confidence to "missing" or "low".
-3. Format invoiceDate as YYYY-MM-DD if clearly readable, otherwise leave empty "" and add a warning.
+2. If any field is illegible, cut off, or not printed on the document, leave it empty string "" (or 0 for numbers) and set its confidence to "missing" or "low".
+3. Format invoiceDate as YYYY-MM-DD if clearly readable (converting DD/MM/YYYY or DD-MM-YYYY), otherwise leave empty "" and add a warning.
 4. Set gstClassification to one of: "taxable", "exempt", "nil_rated", "non_gst".
 5. Set invoiceType to one of: "tax_invoice", "bill_of_supply", "credit_note", "debit_note", "cash_memo", "other".
 6. Set paymentStatus to one of: "paid", "partial", "unpaid" only if clearly shown on the bill, otherwise "unpaid".
-7. List any unclear, handwritten, smudged, or mismatched totals under warnings.`;
+7. Set each confidence value strictly to one of: "high", "medium", "low", "missing".
+8. List any unclear, handwritten, smudged, or mismatched totals under warnings.`;
 
       const result = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -1305,6 +1408,7 @@ CRITICAL ACCURACY RULES:
           },
         ],
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1356,14 +1460,14 @@ CRITICAL ACCURACY RULES:
               confidences: {
                 type: Type.OBJECT,
                 properties: {
-                  supplierName: { type: Type.STRING },
-                  supplierGstin: { type: Type.STRING },
-                  invoiceNumber: { type: Type.STRING },
-                  invoiceDate: { type: Type.STRING },
-                  items: { type: Type.STRING },
-                  taxableAmount: { type: Type.STRING },
-                  gstAmounts: { type: Type.STRING },
-                  totalAmount: { type: Type.STRING },
+                  supplierName: { type: Type.STRING, enum: ['high', 'medium', 'low', 'missing'] },
+                  supplierGstin: { type: Type.STRING, enum: ['high', 'medium', 'low', 'missing'] },
+                  invoiceNumber: { type: Type.STRING, enum: ['high', 'medium', 'low', 'missing'] },
+                  invoiceDate: { type: Type.STRING, enum: ['high', 'medium', 'low', 'missing'] },
+                  items: { type: Type.STRING, enum: ['high', 'medium', 'low', 'missing'] },
+                  taxableAmount: { type: Type.STRING, enum: ['high', 'medium', 'low', 'missing'] },
+                  gstAmounts: { type: Type.STRING, enum: ['high', 'medium', 'low', 'missing'] },
+                  totalAmount: { type: Type.STRING, enum: ['high', 'medium', 'low', 'missing'] },
                 },
               },
               warnings: {
@@ -1390,6 +1494,7 @@ CRITICAL ACCURACY RULES:
           {
             ...it,
             id: `ocr_line_${idx + 1}`,
+            preserveExplicitTax: true,
           },
           supplyType
         )
@@ -1401,10 +1506,39 @@ CRITICAL ACCURACY RULES:
         fsRunDeepQuery<SupplierRecord>(deps, auth.fbToken, 'suppliers', { limit: 500 }),
       ]);
 
-      const invoiceDateClean =
-        typeof parsed.invoiceDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.invoiceDate.trim())
-          ? parsed.invoiceDate.trim()
-          : '';
+      const invoiceDateClean = normalizeOcrDateStrict(parsed.invoiceDate);
+      const sumItemsTaxable = round2(normalizedItems.reduce((s, i) => s + i.taxableValue, 0));
+      const sumItemsCgst = round2(normalizedItems.reduce((s, i) => s + i.cgstAmount, 0));
+      const sumItemsSgst = round2(normalizedItems.reduce((s, i) => s + i.sgstAmount, 0));
+      const sumItemsIgst = round2(normalizedItems.reduce((s, i) => s + i.igstAmount, 0));
+
+      const rawTaxable = round2(parsed.taxableAmount);
+      const rawCgst = round2(parsed.cgstAmount);
+      const rawSgst = round2(parsed.sgstAmount);
+      const rawIgst = round2(parsed.igstAmount);
+      const otherCharges = round2(parsed.otherCharges);
+      const taxableAmount = rawTaxable > 0 ? rawTaxable : sumItemsTaxable;
+      const cgstAmount = rawCgst > 0 ? rawCgst : sumItemsCgst;
+      const sgstAmount = rawSgst > 0 ? rawSgst : sumItemsSgst;
+      const igstAmount = rawIgst > 0 ? rawIgst : sumItemsIgst;
+      const rawTotal = round2(parsed.totalAmount);
+      const totalAmount =
+        rawTotal > 0 ? rawTotal : round2(taxableAmount + cgstAmount + sgstAmount + igstAmount + otherCharges);
+
+      const rawConf =
+        parsed.confidences && typeof parsed.confidences === 'object'
+          ? (parsed.confidences as Record<string, unknown>)
+          : {};
+      const ocrConfidences: Record<string, 'high' | 'medium' | 'low' | 'missing'> = {
+        supplierName: normalizeConfidence(rawConf.supplierName),
+        supplierGstin: normalizeConfidence(rawConf.supplierGstin),
+        invoiceNumber: normalizeConfidence(rawConf.invoiceNumber),
+        invoiceDate: normalizeConfidence(rawConf.invoiceDate),
+        items: normalizeConfidence(rawConf.items),
+        taxableAmount: normalizeConfidence(rawConf.taxableAmount),
+        gstAmounts: normalizeConfidence(rawConf.gstAmounts),
+        totalAmount: normalizeConfidence(rawConf.totalAmount),
+      };
 
       const extractedPayload = {
         supplierName: typeof parsed.supplierName === 'string' ? parsed.supplierName.trim() : '',
@@ -1420,14 +1554,14 @@ CRITICAL ACCURACY RULES:
         invoiceDescription: typeof parsed.invoiceDescription === 'string' ? parsed.invoiceDescription.trim() : '',
         supplyType,
         items: normalizedItems,
-        taxableAmount: round2(parsed.taxableAmount),
+        taxableAmount,
         discountTotal: round2(parsed.discountTotal),
-        gstRateSummary: round2(parsed.gstRateSummary),
-        cgstAmount: round2(parsed.cgstAmount),
-        sgstAmount: round2(parsed.sgstAmount),
-        igstAmount: round2(parsed.igstAmount),
-        otherCharges: round2(parsed.otherCharges),
-        totalAmount: round2(parsed.totalAmount),
+        gstRateSummary: round2(parsed.gstRateSummary || (normalizedItems[0]?.gstRate ?? 0)),
+        cgstAmount,
+        sgstAmount,
+        igstAmount,
+        otherCharges,
+        totalAmount,
         paymentMethod: typeof parsed.paymentMethod === 'string' ? parsed.paymentMethod.trim() : '',
         paymentStatus:
           parsed.paymentStatus === 'paid' || parsed.paymentStatus === 'partial'
@@ -1435,7 +1569,7 @@ CRITICAL ACCURACY RULES:
             : 'unpaid',
         amountPaid: round2(parsed.amountPaid),
         paymentReference: typeof parsed.paymentReference === 'string' ? parsed.paymentReference.trim() : '',
-        ocrConfidences: (parsed.confidences || {}) as Record<string, string>,
+        ocrConfidences,
         ocrWarnings: Array.isArray(parsed.warnings)
           ? parsed.warnings.map((w) => String(w))
           : [],
@@ -1658,7 +1792,10 @@ CRITICAL ACCURACY RULES:
     const supplyType = determineSupplyType(settings.stateCode || '29', supplierStateCode, 'taxable');
     const items = Array.isArray(body.items)
       ? body.items.map((it, idx) =>
-          recalculatePurchaseLine({ ...it, id: it.id || `item_${idx + 1}` }, supplyType)
+          recalculatePurchaseLine(
+            { ...it, id: it.id || `item_${idx + 1}`, preserveExplicitTax: true },
+            supplyType
+          )
         )
       : [];
 
@@ -1668,18 +1805,32 @@ CRITICAL ACCURACY RULES:
       : getFinancialYearForDate(toIstDateStr(), settings.financialYearStartMonth || 4);
 
     const calcTaxable =
-      items.length > 0
-        ? round2(items.reduce((s, i) => s + i.taxableValue, 0))
-        : round2(body.taxableAmount);
+      body.taxableAmount !== undefined && Number(body.taxableAmount) > 0
+        ? round2(body.taxableAmount)
+        : items.length > 0
+          ? round2(items.reduce((s, i) => s + i.taxableValue, 0))
+          : round2(body.taxableAmount);
     const calcCgst =
-      items.length > 0 ? round2(items.reduce((s, i) => s + i.cgstAmount, 0)) : round2(body.cgstAmount);
+      body.cgstAmount !== undefined && Number(body.cgstAmount) > 0
+        ? round2(body.cgstAmount)
+        : items.length > 0
+          ? round2(items.reduce((s, i) => s + i.cgstAmount, 0))
+          : round2(body.cgstAmount);
     const calcSgst =
-      items.length > 0 ? round2(items.reduce((s, i) => s + i.sgstAmount, 0)) : round2(body.sgstAmount);
+      body.sgstAmount !== undefined && Number(body.sgstAmount) > 0
+        ? round2(body.sgstAmount)
+        : items.length > 0
+          ? round2(items.reduce((s, i) => s + i.sgstAmount, 0))
+          : round2(body.sgstAmount);
     const calcIgst =
-      items.length > 0 ? round2(items.reduce((s, i) => s + i.igstAmount, 0)) : round2(body.igstAmount);
+      body.igstAmount !== undefined && Number(body.igstAmount) > 0
+        ? round2(body.igstAmount)
+        : items.length > 0
+          ? round2(items.reduce((s, i) => s + i.igstAmount, 0))
+          : round2(body.igstAmount);
     const otherCharges = round2(body.otherCharges);
     const totalAmount = round2(
-      body.totalAmount && body.totalAmount > 0
+      body.totalAmount !== undefined && Number(body.totalAmount) > 0
         ? body.totalAmount
         : calcTaxable + calcCgst + calcSgst + calcIgst + otherCharges
     );
@@ -1842,7 +1993,10 @@ CRITICAL ACCURACY RULES:
 
     const items = Array.isArray(body.items)
       ? body.items.map((it, idx) =>
-          recalculatePurchaseLine({ ...it, id: it.id || `item_${idx + 1}` }, supplyType)
+          recalculatePurchaseLine(
+            { ...it, id: it.id || `item_${idx + 1}`, preserveExplicitTax: true },
+            supplyType
+          )
         )
       : prev.items || [];
 
@@ -1853,25 +2007,38 @@ CRITICAL ACCURACY RULES:
       ? getFinancialYearForDate(invoiceDate, settings.financialYearStartMonth || 4)
       : prev.financialYear;
 
+    const itemTaxableSum = round2(items.reduce((s, i) => s + i.taxableValue, 0));
+    const itemCgstSum = round2(items.reduce((s, i) => s + i.cgstAmount, 0));
+    const itemSgstSum = round2(items.reduce((s, i) => s + i.sgstAmount, 0));
+    const itemIgstSum = round2(items.reduce((s, i) => s + i.igstAmount, 0));
+
     const taxableAmount =
-      items.length > 0
-        ? round2(items.reduce((s, i) => s + i.taxableValue, 0))
-        : round2(body.taxableAmount ?? prev.taxableAmount);
+      body.taxableAmount !== undefined
+        ? round2(body.taxableAmount)
+        : items.length > 0
+          ? itemTaxableSum
+          : round2(prev.taxableAmount);
     const cgstAmount =
-      items.length > 0
-        ? round2(items.reduce((s, i) => s + i.cgstAmount, 0))
-        : round2(body.cgstAmount ?? prev.cgstAmount);
+      body.cgstAmount !== undefined
+        ? round2(body.cgstAmount)
+        : items.length > 0
+          ? itemCgstSum
+          : round2(prev.cgstAmount);
     const sgstAmount =
-      items.length > 0
-        ? round2(items.reduce((s, i) => s + i.sgstAmount, 0))
-        : round2(body.sgstAmount ?? prev.sgstAmount);
+      body.sgstAmount !== undefined
+        ? round2(body.sgstAmount)
+        : items.length > 0
+          ? itemSgstSum
+          : round2(prev.sgstAmount);
     const igstAmount =
-      items.length > 0
-        ? round2(items.reduce((s, i) => s + i.igstAmount, 0))
-        : round2(body.igstAmount ?? prev.igstAmount);
+      body.igstAmount !== undefined
+        ? round2(body.igstAmount)
+        : items.length > 0
+          ? itemIgstSum
+          : round2(prev.igstAmount);
     const otherCharges = round2(body.otherCharges ?? prev.otherCharges);
     const totalAmount = round2(
-      body.totalAmount !== undefined && Number(body.totalAmount) > 0
+      body.totalAmount !== undefined
         ? body.totalAmount
         : taxableAmount + cgstAmount + sgstAmount + igstAmount + otherCharges
     );
@@ -2072,11 +2239,18 @@ CRITICAL ACCURACY RULES:
       return;
     }
 
-    const [settings, allBillsRes, suppliersRes, invRes] = await Promise.all([
+    const [settings, allBillsRes, suppliersRes, invRes, vaultDocRes] = await Promise.all([
       getAccountingSettingsOrDefault(deps, auth.fbToken),
       fsRunDeepQuery<PurchaseBillRecord>(deps, auth.fbToken, 'purchase_bills', { limit: 1000 }),
       fsRunDeepQuery<SupplierRecord>(deps, auth.fbToken, 'suppliers', { limit: 500 }),
       fsRunDeepQuery<RawInventoryItem>(deps, auth.fbToken, 'accounting_inventory', { limit: 500 }),
+      bill.documentId && SAFE_ID_REGEX.test(bill.documentId)
+        ? fsGetDeepDoc<AccountingDocumentRecord>(
+            deps,
+            auth.fbToken,
+            `accounting_documents/${encodeURIComponent(bill.documentId)}`
+          )
+        : Promise.resolve({ ok: false, status: 404, data: null }),
     ]);
 
     const existingBills = allBillsRes.ok ? allBillsRes.docs : [];
@@ -2131,15 +2305,17 @@ CRITICAL ACCURACY RULES:
       },
     });
 
-    // Lock document in vault
-    writes.push({
-      currentDocument: { exists: true },
-      updateMask: { fieldPaths: ['locked'] },
-      update: {
-        name: `${docRoot}/accounting_documents/${bill.documentId}`,
-        fields: toFsFields({ locked: true }),
-      },
-    });
+    // Lock document in vault if metadata document exists
+    if (vaultDocRes.ok && bill.documentId) {
+      writes.push({
+        currentDocument: { exists: true },
+        updateMask: { fieldPaths: ['locked'] },
+        update: {
+          name: `${docRoot}/accounting_documents/${bill.documentId}`,
+          fields: toFsFields({ locked: true }),
+        },
+      });
+    }
 
     const itcEval = evaluatePurchaseBillItc(bill, suppliers, existingBills);
     const totalGst = round2(bill.cgstAmount + bill.sgstAmount + bill.igstAmount);

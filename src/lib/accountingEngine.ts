@@ -314,15 +314,20 @@ export function determineSupplyType(
 }
 
 export function recalculatePurchaseLine(
-  line: Partial<PurchaseBillItemLine>,
+  line: Partial<PurchaseBillItemLine> & { preserveExplicitTax?: boolean },
   supplyType: GstSupplyType
 ): PurchaseBillItemLine {
   const qty = Math.max(0, round2(line.quantity ?? 0));
-  const unitPrice = Math.max(0, round2(line.unitPrice ?? 0));
+  let unitPrice = Math.max(0, round2(line.unitPrice ?? 0));
   const discount = Math.max(0, round2(line.discount ?? 0));
-  const rawTaxable = line.taxableValue !== undefined && Number(line.taxableValue) > 0 && qty === 0 && unitPrice === 0
-    ? round2(line.taxableValue)
-    : round2(Math.max(0, qty * unitPrice - discount));
+  const explicitTaxable = round2(line.taxableValue ?? 0);
+  const rawTaxable =
+    unitPrice === 0 && explicitTaxable > 0
+      ? explicitTaxable
+      : round2(Math.max(0, qty * unitPrice - discount));
+  if (unitPrice === 0 && rawTaxable > 0 && qty > 0) {
+    unitPrice = round2((rawTaxable + discount) / qty);
+  }
   const classification: GstClassification =
     line.gstClassification === 'exempt' ||
     line.gstClassification === 'nil_rated' ||
@@ -340,14 +345,14 @@ export function recalculatePurchaseLine(
     sgstAmount = 0;
     igstAmount = 0;
   } else if (supplyType === 'inter_state') {
-    if (igstAmount === 0 && rawTaxable > 0) {
-      igstAmount = round2((rawTaxable * gstRate) / 100);
+    if (!line.preserveExplicitTax || igstAmount === 0) {
+      igstAmount = rawTaxable > 0 ? round2((rawTaxable * gstRate) / 100) : 0;
     }
     cgstAmount = 0;
     sgstAmount = 0;
   } else {
-    if (cgstAmount === 0 && sgstAmount === 0 && rawTaxable > 0) {
-      const half = round2((rawTaxable * (gstRate / 2)) / 100);
+    if (!line.preserveExplicitTax || (cgstAmount === 0 && sgstAmount === 0)) {
+      const half = rawTaxable > 0 ? round2((rawTaxable * (gstRate / 2)) / 100) : 0;
       cgstAmount = half;
       sgstAmount = half;
     }

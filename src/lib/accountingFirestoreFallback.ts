@@ -552,7 +552,10 @@ export async function fallbackCreatePurchaseBill(
   const supplyType = determineSupplyType(settings.stateCode || '29', supplierStateCode, 'taxable');
   const items = Array.isArray(payload.items)
     ? payload.items.map((it, idx) =>
-        recalculatePurchaseLine({ ...it, id: it.id || `item_${idx + 1}` }, supplyType)
+        recalculatePurchaseLine(
+          { ...it, id: it.id || `item_${idx + 1}`, preserveExplicitTax: true },
+          supplyType
+        )
       )
     : [];
 
@@ -562,24 +565,32 @@ export async function fallbackCreatePurchaseBill(
     : getFinancialYearForDate(toIstDateStr(), settings.financialYearStartMonth || 4);
 
   const calcTaxable =
-    items.length > 0
-      ? round2(items.reduce((s, i) => s + i.taxableValue, 0))
-      : round2(payload.taxableAmount);
+    payload.taxableAmount !== undefined && Number(payload.taxableAmount) > 0
+      ? round2(payload.taxableAmount)
+      : items.length > 0
+        ? round2(items.reduce((s, i) => s + i.taxableValue, 0))
+        : round2(payload.taxableAmount);
   const calcCgst =
-    items.length > 0
-      ? round2(items.reduce((s, i) => s + i.cgstAmount, 0))
-      : round2(payload.cgstAmount);
+    payload.cgstAmount !== undefined && Number(payload.cgstAmount) > 0
+      ? round2(payload.cgstAmount)
+      : items.length > 0
+        ? round2(items.reduce((s, i) => s + i.cgstAmount, 0))
+        : round2(payload.cgstAmount);
   const calcSgst =
-    items.length > 0
-      ? round2(items.reduce((s, i) => s + i.sgstAmount, 0))
-      : round2(payload.sgstAmount);
+    payload.sgstAmount !== undefined && Number(payload.sgstAmount) > 0
+      ? round2(payload.sgstAmount)
+      : items.length > 0
+        ? round2(items.reduce((s, i) => s + i.sgstAmount, 0))
+        : round2(payload.sgstAmount);
   const calcIgst =
-    items.length > 0
-      ? round2(items.reduce((s, i) => s + i.igstAmount, 0))
-      : round2(payload.igstAmount);
+    payload.igstAmount !== undefined && Number(payload.igstAmount) > 0
+      ? round2(payload.igstAmount)
+      : items.length > 0
+        ? round2(items.reduce((s, i) => s + i.igstAmount, 0))
+        : round2(payload.igstAmount);
   const otherCharges = round2(payload.otherCharges);
   const totalAmount = round2(
-    payload.totalAmount && payload.totalAmount > 0
+    payload.totalAmount !== undefined && payload.totalAmount > 0
       ? payload.totalAmount
       : calcTaxable + calcCgst + calcSgst + calcIgst + otherCharges
   );
@@ -717,7 +728,10 @@ export async function fallbackUpdatePurchaseBill(
 
   const items = Array.isArray(payload.items)
     ? payload.items.map((it, idx) =>
-        recalculatePurchaseLine({ ...it, id: it.id || `item_${idx + 1}` }, supplyType)
+        recalculatePurchaseLine(
+          { ...it, id: it.id || `item_${idx + 1}`, preserveExplicitTax: true },
+          supplyType
+        )
       )
     : prev.items || [];
 
@@ -731,25 +745,38 @@ export async function fallbackUpdatePurchaseBill(
     ? getFinancialYearForDate(invoiceDate, settings.financialYearStartMonth || 4)
     : prev.financialYear;
 
+  const itemTaxableSum = round2(items.reduce((s, i) => s + i.taxableValue, 0));
+  const itemCgstSum = round2(items.reduce((s, i) => s + i.cgstAmount, 0));
+  const itemSgstSum = round2(items.reduce((s, i) => s + i.sgstAmount, 0));
+  const itemIgstSum = round2(items.reduce((s, i) => s + i.igstAmount, 0));
+
   const taxableAmount =
-    items.length > 0
-      ? round2(items.reduce((s, i) => s + i.taxableValue, 0))
-      : round2(payload.taxableAmount ?? prev.taxableAmount);
+    payload.taxableAmount !== undefined
+      ? round2(payload.taxableAmount)
+      : items.length > 0
+        ? itemTaxableSum
+        : round2(prev.taxableAmount);
   const cgstAmount =
-    items.length > 0
-      ? round2(items.reduce((s, i) => s + i.cgstAmount, 0))
-      : round2(payload.cgstAmount ?? prev.cgstAmount);
+    payload.cgstAmount !== undefined
+      ? round2(payload.cgstAmount)
+      : items.length > 0
+        ? itemCgstSum
+        : round2(prev.cgstAmount);
   const sgstAmount =
-    items.length > 0
-      ? round2(items.reduce((s, i) => s + i.sgstAmount, 0))
-      : round2(payload.sgstAmount ?? prev.sgstAmount);
+    payload.sgstAmount !== undefined
+      ? round2(payload.sgstAmount)
+      : items.length > 0
+        ? itemSgstSum
+        : round2(prev.sgstAmount);
   const igstAmount =
-    items.length > 0
-      ? round2(items.reduce((s, i) => s + i.igstAmount, 0))
-      : round2(payload.igstAmount ?? prev.igstAmount);
+    payload.igstAmount !== undefined
+      ? round2(payload.igstAmount)
+      : items.length > 0
+        ? itemIgstSum
+        : round2(prev.igstAmount);
   const otherCharges = round2(payload.otherCharges ?? prev.otherCharges);
   const totalAmount = round2(
-    payload.totalAmount !== undefined && Number(payload.totalAmount) > 0
+    payload.totalAmount !== undefined
       ? payload.totalAmount
       : taxableAmount + cgstAmount + sgstAmount + igstAmount + otherCharges
   );

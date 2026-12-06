@@ -165,11 +165,12 @@ async function apiJson<T>(
   }
   if (!res.ok) {
     if (
-      res.status === 404 &&
-      typeof parsed.data.error === 'string' &&
-      parsed.data.error.startsWith('API endpoint not found:')
+      res.status === 413 ||
+      (res.status === 404 &&
+        typeof parsed.data.error === 'string' &&
+        parsed.data.error.startsWith('API endpoint not found:'))
     ) {
-      throw new ApiBackendUnavailableError(parsed.data.error);
+      throw new ApiBackendUnavailableError(parsed.data.error || `Payload error (${res.status}).`);
     }
     if (res.status === 409 && parsed.data.duplicateDetected && parsed.data.duplicateWarning) {
       throw new DuplicateBillConflictError(
