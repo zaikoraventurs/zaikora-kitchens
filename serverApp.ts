@@ -1,0 +1,6361 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import express from 'express';
+import {
+  ADMIN_LOCKOUT_MS,
+  CYBERCRIME_WARNING_MESSAGE,
+  LOCKOUT_PRIMARY_MESSAGE,
+  apiRateLimiterMiddleware,
+  buildIncidentEvidenceExport,
+  checkAdminLockout,
+  checkAndRecordCheckoutRateLimit,
+  checkRestaurantOpenFromFirestore,
+  computeCheckoutFingerprint,
+  computeTrustedOrderPricingFromFirestore,
+  evaluateOrderReviewFlags,
+  fetchRazorpayOrderPaymentsViaApi,
+  fetchRazorpayRefundStatus,
+  getExpectedOrderPayment,
+  getIdempotentOrder,
+  getProcessedPayment,
+  getRazorpayRuntimeConfig,
+  getRefundByOrderOrPayment,
+  getSecurityOverview,
+  getTrustedClientMeta,
+  getWebhookPaymentOutcome,
+  hasProcessedWebhookEvent,
+  initiateRazorpayFullRefund,
+  isAdminSessionActive,
+  issueCheckoutChallenge,
+  logAdminAuditAction,
+  logSecurityEvent,
+  markNotificationsRead,
+  markProcessedWebhookEvent,
+  precheckOrderItemsInventoryFromFirestore,
+  recordAdminFailedAttempt,
+  recordAdminSuccessfulLogin,
+  recordProcessedPayment,
+  recordWebhookPaymentOutcome,
+  revokeAdminSessionById,
+  runFirestoreQuery,
+  setExpectedOrderPayment,
+  unblockAdminLockoutById,
+  updateIdempotentStatus,
+  upsertIdempotentOrder,
+  upsertRefundRecord,
+  validateAdminMediaUploadPayload,
+  verifyAndComputeOrderAmountFromFirestore,
+  verifyCheckoutChallenge,
+  verifyRazorpayPaymentViaApi,
+} from './serverSecurity.ts';
+import {
+  ORDER_ACCEPTED_NOTIFICATION_MESSAGE,
+  ORDER_REJECTED_NOTIFICATION_MESSAGE,
+  PENDING_APPROVAL_CUSTOMER_MESSAGE,
+} from './src/data/catalog.ts';
+import { normalizeInventoryFields } from './src/lib/inventory.ts';
+import {
+  deductRecipeInventoryForConfirmedOrder,
+  registerAccountingRoutes,
+  syncRefundCreditNoteToSalesRegister,
+  syncVerifiedOrderToSalesRegister,
+  type AccountingAuthSession,
+  type AccountingRouteDeps,
+} from './serverAccounting.ts';
+import type { AdminRole } from './src/types/index.ts';
+
+dotenv.config();
+
+const SERVER_FILE = import.meta?.url ? fileURLToPath(import.meta.url) : '';
+const SERVER_DIR = SERVER_FILE ? path.dirname(SERVER_FILE) : process.cwd();
+
+if (process.env.NODE_ENV !== 'production') {
+  const localEnvCandidates = [
+    path.resolve(SERVER_DIR, '.env'),
+    path.resolve(process.cwd(), '.env'),
+  ];
+  for (const envPath of localEnvCandidates) {
+    if (fs.existsSync(envPath)) {
+      try {
+        const parsedEnv = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
+        for (const key of ['ADMIN_LOCK_KEY_1', 'ADMIN_LOCK_KEY_2'] as const) {
+          const val = parsedEnv[key]?.trim();
+          if (val) {
+            process.env[key] = val;
+          }
+        }
+      } catch {
+        // Ignore unreadable local .env override
+      }
+      break;
+    }
+  }
+}
+
+
+
+type RazorpayCtor = typeof import('razorpay');
+let razorpayCtorPromise: Promise<RazorpayCtor> | null = null;
+async function getRazorpayCtor(): Promise<RazorpayCtor> {
+  if (!razorpayCtorPromise) {
+    razorpayCtorPromise = import('razorpay').then(
+      (mod) => ((mod as unknown as { default?: RazorpayCtor }).default ?? mod) as RazorpayCtor
+    );
+  }
+  return razorpayCtorPromise;
+}
+
+let genAiCtorPromise: Promise<typeof import('@google/genai').GoogleGenAI> | null = null;
+async function getGoogleGenAI(): Promise<typeof import('@google/genai').GoogleGenAI> {
+  if (!genAiCtorPromise) {
+    genAiCtorPromise = import('@google/genai').then((mod) => mod.GoogleGenAI);
+  }
+  return genAiCtorPromise;
+}
+const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+const SESSION_COOKIE_NAME = 'zaikora_session';
+const ADMIN_COOKIE_NAME = 'zaikora_admin_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PIN_MAX_ATTEMPTS = 5;
+const PIN_LOCKOUT_MS = 60 * 1000;
+
+// Ephemeral fallback ensures secure HMAC signing without hardcoding secrets
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+interface FirebaseClientConfig {
+  apiKey?: string;
+  projectId?: string;
+  firestoreDatabaseId?: string;
+}
+
+function loadFirebaseConfig(): FirebaseClientConfig {
+  if (process.env.FIREBASE_CONFIG_JSON) {
+    try {
+      return JSON.parse(process.env.FIREBASE_CONFIG_JSON) as FirebaseClientConfig;
+    } catch {
+      // Fall through to file lookup
+    }
+  }
+  const candidates = [
+    path.resolve(SERVER_DIR, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(SERVER_DIR, '..', '..', 'firebase-applet-config.json'),
+  ];
+  for (const configPath of candidates) {
+    if (fs.existsSync(configPath)) {
+      try {
+        const raw = fs.readFileSync(configPath, 'utf8');
+        return JSON.parse(raw) as FirebaseClientConfig;
+      } catch {
+        // Continue checking remaining candidate paths
+      }
+    }
+  }
+  return {};
+}
+
+const firebaseConfig = loadFirebaseConfig();
+
+// In-memory rate limiting for failed 4-digit PIN attempts (keyed by 91XXXXXXXXXX)
+const pinFailStore = new Map<string, { count: number; lockUntil: number }>();
+const pinResetFailStore = new Map<string, { count: number; lockUntil: number }>();
+
+const recentWebhookLogs: Array<{
+  eventId: string;
+  event: string;
+  orderId?: string;
+  paymentId?: string;
+  status: string;
+  receivedAt: string;
+}> = [];
+
+interface AuthenticatedUser {
+  uid: string;
+  phoneNumber?: string;
+  name?: string;
+  source: 'pin' | 'firebase';
+  firebaseUid?: string;
+  firebaseIdToken?: string;
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (!cookieHeader) return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        cookies[key] = decodeURIComponent(val);
+      } catch {
+        cookies[key] = val;
+      }
+    }
+  }
+  return cookies;
+}
+
+function signPinSessionToken(phone: string, name?: string, email?: string): string {
+  const now = Date.now();
+  const payload = {
+    phone,
+    name: name ? name.slice(0, 100) : undefined,
+    email: email ? email.slice(0, 160) : undefined,
+    iat: now,
+    exp: now + SESSION_TTL_MS,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+  return `zks_${payloadB64}.${sigB64}`;
+}
+
+function verifyPinSessionToken(
+  token: string | undefined
+): { phone: string; name?: string; email?: string } | null {
+  if (!token || !token.startsWith('zks_') || token.length > 1024) {
+    return null;
+  }
+  const body = token.slice(4);
+  const dotIdx = body.indexOf('.');
+  if (dotIdx <= 0) return null;
+
+  const payloadB64 = body.slice(0, dotIdx);
+  const providedSig = body.slice(dotIdx + 1);
+  if (!payloadB64 || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  const providedBuf = Buffer.from(providedSig, 'utf8');
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      phone?: unknown;
+      name?: unknown;
+      email?: unknown;
+      exp?: unknown;
+    };
+    if (
+      typeof parsed.phone !== 'string' ||
+      !/^\+91[6-9]\d{9}$/.test(parsed.phone) ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return {
+      phone: parsed.phone,
+      name: typeof parsed.name === 'string' ? parsed.name : undefined,
+      email: typeof parsed.email === 'string' ? parsed.email : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const ADMIN_SCRYPT_SLOTS: ReadonlyArray<{
+  slot: 1 | 2;
+  salt: string;
+  hashHex: string;
+}> = [
+  {
+    slot: 1,
+    salt: '3e90421d2235636820bcd8d3cb0d720c',
+    hashHex:
+      '183416f6dc729f2096fcc425fb06805d530639f39ccd638934a0c2c20defca3560744dc08a2eb27a64207c3e1d08f0c43266dab50f8d1afa6743a3ed1600bd5d',
+  },
+  {
+    slot: 2,
+    salt: '8e9063b7637567bb84f18eff063be5e0',
+    hashHex:
+      'efb0c0a1f4858edfb451f16241e767764cc93897a3368f76e2b332bb1847e2402ced7ac86f18d2f084bd462542cb708ada1b950606896280d15b443f7845b999',
+  },
+];
+
+function timingSafeHexEqual(hexA: string, hexB: string): boolean {
+  const bufA = Buffer.from(hexA, 'hex');
+  const bufB = Buffer.from(hexB, 'hex');
+  return bufA.length === bufB.length && bufA.length > 0 && crypto.timingSafeEqual(bufA, bufB);
+}
+
+function timingSafeSha256Equal(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function verifyAdminPasswordCredential(
+  candidate: string
+): { matched: true; slot: 1 | 2; envOverride: boolean } | { matched: false } {
+  const envKey1 = process.env.ADMIN_LOCK_KEY_1?.trim() || '';
+  const envKey2 = process.env.ADMIN_LOCK_KEY_2?.trim() || '';
+
+  const slot1 = ADMIN_SCRYPT_SLOTS[0];
+  const matchesSlot1 = timingSafeHexEqual(
+    crypto.scryptSync(candidate, slot1.salt, 64).toString('hex'),
+    slot1.hashHex
+  );
+  if (envKey1) {
+    if (timingSafeSha256Equal(candidate, envKey1)) {
+      return { matched: true, slot: 1, envOverride: !matchesSlot1 };
+    }
+  } else if (matchesSlot1) {
+    return { matched: true, slot: 1, envOverride: false };
+  }
+
+  const slot2 = ADMIN_SCRYPT_SLOTS[1];
+  const matchesSlot2 = timingSafeHexEqual(
+    crypto.scryptSync(candidate, slot2.salt, 64).toString('hex'),
+    slot2.hashHex
+  );
+  if (envKey2) {
+    if (timingSafeSha256Equal(candidate, envKey2)) {
+      return { matched: true, slot: 2, envOverride: !matchesSlot2 };
+    }
+  } else if (matchesSlot2) {
+    return { matched: true, slot: 2, envOverride: false };
+  }
+
+  return { matched: false };
+}
+
+const ALLOWED_ADMIN_SESSION_ROLES: ReadonlySet<AdminRole> = new Set([
+  'super_admin',
+  'admin',
+  'manager',
+  'accounting_staff',
+  'ca_reviewer',
+]);
+
+function signAdminSessionToken(
+  input:
+    | string
+    | { uid: string; role?: AdminRole; displayName?: string; teamMemberId?: string }
+): {
+  token: string;
+  sessionId: string;
+  expiresAt: number;
+} {
+  const uid = typeof input === 'string' ? input : input.uid;
+  const role: AdminRole =
+    typeof input === 'string' ? 'super_admin' : input.role || 'super_admin';
+  const now = Date.now();
+  const sessionId = crypto.randomUUID();
+  const expiresAt = now + SESSION_TTL_MS;
+  const payload = {
+    uid,
+    jti: sessionId,
+    role,
+    ...(typeof input !== 'string' && input.displayName ? { displayName: input.displayName.slice(0, 100) } : {}),
+    ...(typeof input !== 'string' && input.teamMemberId ? { teamMemberId: input.teamMemberId.slice(0, 128) } : {}),
+    iat: now,
+    exp: expiresAt,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`admin:${payloadB64}`)
+    .digest('base64url');
+  return { token: `zka_${payloadB64}.${sigB64}`, sessionId, expiresAt };
+}
+
+function verifyAdminSessionToken(
+  token: string | undefined
+): AccountingAuthSession | null {
+  if (!token || !token.startsWith('zka_') || token.length > 1200) {
+    return null;
+  }
+  const body = token.slice(4);
+  const dotIdx = body.indexOf('.');
+  if (dotIdx <= 0) return null;
+
+  const payloadB64 = body.slice(0, dotIdx);
+  const providedSig = body.slice(dotIdx + 1);
+  if (!payloadB64 || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`admin:${payloadB64}`)
+    .digest('base64url');
+
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  const providedBuf = Buffer.from(providedSig, 'utf8');
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      uid?: unknown;
+      jti?: unknown;
+      role?: unknown;
+      displayName?: unknown;
+      teamMemberId?: unknown;
+      exp?: unknown;
+    };
+    const role = typeof parsed.role === 'string' && ALLOWED_ADMIN_SESSION_ROLES.has(parsed.role as AdminRole)
+      ? (parsed.role as AdminRole)
+      : null;
+    if (
+      typeof parsed.uid !== 'string' ||
+      !SAFE_ID_REGEX.test(parsed.uid) ||
+      typeof parsed.jti !== 'string' ||
+      !isAdminSessionActive(parsed.jti) ||
+      !role ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return {
+      uid: parsed.uid,
+      sessionId: parsed.jti,
+      role,
+      displayName: typeof parsed.displayName === 'string' ? parsed.displayName : undefined,
+      teamMemberId: typeof parsed.teamMemberId === 'string' ? parsed.teamMemberId : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isSameOriginRequest(req: express.Request): boolean {
+  const customHeader = req.headers['x-requested-with'];
+  const originHeader = req.headers.origin;
+  const hostHeader = (req.headers['x-forwarded-host'] || req.headers.host || '')
+    .toString()
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  if (typeof originHeader === 'string' && originHeader) {
+    try {
+      const originHost = new URL(originHeader).host.toLowerCase();
+      if (hostHeader && originHost === hostHeader) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return customHeader === 'XMLHttpRequest';
+}
+
+async function verifyFirebaseBearerToken(idToken: string): Promise<AuthenticatedUser | null> {
+  if (!idToken || idToken.length > 4096 || !firebaseConfig.apiKey) {
+    return null;
+  }
+  try {
+    const response = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!response.ok) {
+      return null;
+    }
+    const data = (await response.json()) as {
+      users?: Array<{ localId?: string; phoneNumber?: string }>;
+    };
+    const user = data.users?.[0];
+    if (!user?.localId) {
+      return null;
+    }
+    return {
+      uid: user.localId,
+      phoneNumber: user.phoneNumber,
+      source: 'firebase',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyRequestAuth(req: express.Request): Promise<AuthenticatedUser | null> {
+  const fbHeader = req.headers['x-firebase-auth'];
+  const fbTokenFromHeader =
+    typeof fbHeader === 'string' && fbHeader.trim() ? fbHeader.trim() : undefined;
+  const fbUserFromHeader = fbTokenFromHeader
+    ? await verifyFirebaseBearerToken(fbTokenFromHeader)
+    : null;
+
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token.startsWith('zks_')) {
+      const pinSession = verifyPinSessionToken(token);
+      if (pinSession) {
+        return {
+          uid: fbUserFromHeader?.uid || pinSession.phone,
+          phoneNumber: pinSession.phone,
+          name: pinSession.name,
+          source: 'pin',
+          firebaseUid: fbUserFromHeader?.uid,
+          firebaseIdToken: fbTokenFromHeader,
+        };
+      }
+      return null;
+    }
+    const fbUser = await verifyFirebaseBearerToken(token);
+    if (fbUser) {
+      return {
+        ...fbUser,
+        firebaseUid: fbUser.uid,
+        firebaseIdToken: token,
+      };
+    }
+  }
+
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+    if (isMutating && !isSameOriginRequest(req)) {
+      return null;
+    }
+    const pinSession = verifyPinSessionToken(cookieToken);
+    if (pinSession) {
+      return {
+        uid: fbUserFromHeader?.uid || pinSession.phone,
+        phoneNumber: pinSession.phone,
+        name: pinSession.name,
+        source: 'pin',
+        firebaseUid: fbUserFromHeader?.uid,
+        firebaseIdToken: fbTokenFromHeader,
+      };
+    }
+  }
+
+  if (fbUserFromHeader) {
+    return {
+      ...fbUserFromHeader,
+      firebaseUid: fbUserFromHeader.uid,
+      firebaseIdToken: fbTokenFromHeader,
+    };
+  }
+
+  return null;
+}
+
+function verifyAdminRequest(req: express.Request): AccountingAuthSession | null {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer zka_')) {
+    const token = authHeader.slice(7).trim();
+    const verified = verifyAdminSessionToken(token);
+    if (verified) return verified;
+  }
+
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[ADMIN_COOKIE_NAME];
+  if (cookieToken) {
+    const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+    if (isMutating && !isSameOriginRequest(req)) {
+      return null;
+    }
+    const verified = verifyAdminSessionToken(cookieToken);
+    if (verified) return verified;
+  }
+
+  return null;
+}
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '::1' ||
+    lower === '0.0.0.0' ||
+    lower === '169.254.169.254' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (/^10\./.test(lower) || /^192\.168\./.test(lower)) {
+    return true;
+  }
+  const match172 = lower.match(/^172\.(\d+)\./);
+  if (match172) {
+    const second = Number(match172[1]);
+    if (second >= 16 && second <= 31) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateSafeWebhookUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (isPrivateOrLocalHostname(parsed.hostname)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeIndianMobile(rawMobile: string): string | null {
+  const digits = rawMobile.replace(/\D/g, '');
+  if (digits.length === 10 && /^[6-9]\d{9}$/.test(digits)) {
+    return `91${digits}`;
+  }
+  if (digits.length === 12 && digits.startsWith('91') && /^[6-9]\d{9}$/.test(digits.slice(2))) {
+    return digits;
+  }
+  return null;
+}
+
+type RestFsVal = {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  timestampValue?: string;
+};
+
+function getFirestorePaths() {
+  const projectId = firebaseConfig.projectId || '';
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const docRoot = `projects/${projectId}/databases/${databaseId}/documents`;
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+  const commitUrl = `${baseUrl}:commit`;
+  return { projectId, databaseId, docRoot, baseUrl, commitUrl };
+}
+
+function unwrapRestFsFields(fields?: Record<string, RestFsVal>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields) return out;
+  for (const [k, v] of Object.entries(fields)) {
+    if (v.stringValue !== undefined) out[k] = v.stringValue;
+    else if (v.integerValue !== undefined) out[k] = Number(v.integerValue);
+    else if (v.doubleValue !== undefined) out[k] = Number(v.doubleValue);
+    else if (v.booleanValue !== undefined) out[k] = v.booleanValue;
+    else if (v.timestampValue !== undefined) out[k] = v.timestampValue;
+  }
+  return out;
+}
+
+async function fsGetDocument(bearerToken: string, relativePath: string): Promise<{
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown>;
+  updateTime?: string;
+  error?: string;
+}> {
+  const { projectId, baseUrl } = getFirestorePaths();
+  if (!projectId) {
+    return { ok: false, status: 500, data: {}, error: 'Firebase project configuration missing.' };
+  }
+  const cleanRel = relativePath.replace(/^\/+/, '');
+  const res = await fetch(`${baseUrl}/${cleanRel}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    return { ok: false, status: res.status, data: {}, error: errText.slice(0, 200) };
+  }
+  const json = (await res.json()) as {
+    fields?: Record<string, RestFsVal>;
+    updateTime?: string;
+  };
+  return {
+    ok: true,
+    status: 200,
+    data: unwrapRestFsFields(json.fields),
+    updateTime: typeof json.updateTime === 'string' ? json.updateTime : undefined,
+  };
+}
+
+async function fsCommitWrites(
+  bearerToken: string,
+  writes: Array<Record<string, unknown>>
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  const { projectId, commitUrl } = getFirestorePaths();
+  if (!projectId) {
+    return { ok: false, status: 500, error: 'Firebase project configuration missing.' };
+  }
+  const res = await fetch(commitUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${bearerToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ writes }),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    return { ok: false, status: res.status, error: errText.slice(0, 220) };
+  }
+  return { ok: true, status: 200 };
+}
+
+export function createApiApp(): express.Express {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Normalize Netlify Functions proxy prefix (/.netlify/functions/api/* or stripped prefix -> /api/*)
+  app.use((req, _res, next) => {
+    if (req.url.startsWith('/.netlify/functions/api')) {
+      const stripped = req.url.slice('/.netlify/functions/api'.length);
+      if (!stripped || stripped === '/') {
+        req.url = '/api';
+      } else if (stripped.startsWith('/api')) {
+        req.url = stripped;
+      } else {
+        req.url = `/api${stripped.startsWith('/') ? stripped : `/${stripped}`}`;
+      }
+    } else if (
+      !req.url.startsWith('/api/') &&
+      req.url !== '/api' &&
+      /^\/(accounting|admin\/(unlock|lock|session|orders|customers|upload-authorize)|auth|orders\/(challenge|prepare)|payments|security|support|health|config|media\/report-error|create-order|verify-payment|webhook)(\/|\?|$)/.test(
+        req.url
+      )
+    ) {
+      req.url = `/api${req.url}`;
+    }
+    next();
+  });
+
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.NETLIFY);
+
+  // HTTP security headers & Content-Security-Policy (compatible with Razorpay, Firebase, & AI Studio preview)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
+    const scriptSrc = isProd
+      ? "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://*.razorpay.com https://apis.google.com https://www.google.com https://www.gstatic.com"
+      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com https://*.razorpay.com https://apis.google.com https://www.google.com https://www.gstatic.com";
+    const connectSrc = isProd
+      ? "connect-src 'self' blob: https://*.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://www.google.com https://www.gstatic.com"
+      : "connect-src 'self' blob: ws: wss: https://*.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://www.google.com https://www.gstatic.com";
+
+    const cspDirectives = [
+      "default-src 'self'",
+      scriptSrc,
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      "img-src 'self' data: blob: https:",
+      "media-src 'self' data: blob: https://*.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https:",
+      connectSrc,
+      "frame-src 'self' blob: https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://*.firebaseapp.com https://www.google.com https://recaptcha.google.com",
+      "object-src 'none'",
+      "base-uri 'self'",
+    ].join('; ');
+    res.setHeader('Content-Security-Policy', cspDirectives);
+    next();
+  });
+
+  // Strict same-origin CORS guard on /api routes (allows server-to-server Razorpay webhook)
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/payments/webhook' || req.path === '/webhook') {
+      next();
+      return;
+    }
+    const originHeader = req.headers.origin;
+    if (typeof originHeader === 'string' && originHeader) {
+      const hostHeader = (req.headers['x-forwarded-host'] || req.headers.host || '')
+        .toString()
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      try {
+        const originHost = new URL(originHeader).host.toLowerCase();
+        if (!hostHeader || originHost !== hostHeader) {
+          logSecurityEvent({
+            req,
+            category: 'api',
+            eventType: 'CORS_CROSS_ORIGIN_BLOCKED',
+            severity: 'warning',
+            endpoint: req.originalUrl,
+            actionTaken: `Blocked cross-origin API request from ${originHeader}`,
+            result: 'Rejected (HTTP 403)',
+            suspicious: true,
+          });
+          res.status(403).json({ error: 'Cross-origin API access is forbidden.' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: 'Malformed request origin.' });
+        return;
+      }
+    }
+    next();
+  });
+
+  // Global API rate limiter
+  app.use('/api', apiRateLimiterMiddleware);
+
+  // Accounting upload / OCR / PDF vault routes need up to 16 MB JSON payload for base64 documents
+  app.use(
+    ['/api/accounting/documents/upload', '/api/accounting/purchase-bills/ocr', '/api/accounting/reports'],
+    express.json({ limit: '16mb' })
+  );
+
+  // Capture raw body strictly for Razorpay webhook HMAC verification
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
+
+  const accountingDeps: AccountingRouteDeps = {
+    getFirestorePaths,
+    verifyAdminRequest,
+    verifyFirebaseBearerToken,
+    isSameOriginRequest,
+    signAdminSessionToken,
+    recordAdminSuccessfulLogin,
+    checkAdminLockout,
+    recordAdminFailedAttempt,
+    getTrustedClientMeta,
+    logSecurityEvent: (params) =>
+      logSecurityEvent(params as Parameters<typeof logSecurityEvent>[0]),
+    lockoutMessage: LOCKOUT_PRIMARY_MESSAGE,
+    cybercrimeMessage: CYBERCRIME_WARNING_MESSAGE,
+    lockoutMs: ADMIN_LOCKOUT_MS,
+    sessionTtlMs: SESSION_TTL_MS,
+    adminCookieName: ADMIN_COOKIE_NAME,
+  };
+
+  async function resolveAdminSessionWithFirestoreFallback(
+    req: express.Request,
+    options?: {
+      allowedRoles?: readonly AdminRole[];
+      requireFirebaseToken?: boolean;
+    }
+  ): Promise<
+    | { ok: true; session: AccountingAuthSession; fbToken: string }
+    | { ok: false; status: number; error: string }
+  > {
+    const fbHeader = req.headers['x-firebase-auth'];
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearerFallback =
+      authHeader.startsWith('Bearer ') && !authHeader.startsWith('Bearer zka_')
+        ? authHeader.slice(7).trim()
+        : '';
+    const fbToken = (typeof fbHeader === 'string' && fbHeader.trim()) || bearerFallback;
+    const fbUser = fbToken ? await verifyFirebaseBearerToken(fbToken) : null;
+
+    let session = verifyAdminRequest(req);
+    if (session && fbToken && (!fbUser?.uid || fbUser.uid !== session.uid)) {
+      session = null;
+    }
+    if (session && options?.requireFirebaseToken && (!fbUser?.uid || fbUser.uid !== session.uid)) {
+      session = null;
+    }
+
+    // Continuity fallback across dev server restarts & serverless cold starts:
+    // Verify the Firebase ID token + active admins/{uid} entry directly in Firestore.
+    if (!session) {
+      const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+      if (isMutating && !isSameOriginRequest(req)) {
+        return { ok: false, status: 403, error: 'Invalid request origin.' };
+      }
+      if (!fbUser?.uid || !SAFE_ID_REGEX.test(fbUser.uid)) {
+        return { ok: false, status: 401, error: 'Authorised admin session is required.' };
+      }
+      const adminDoc = await fsGetDocument(fbToken, `admins/${encodeURIComponent(fbUser.uid)}`);
+      const docRole = typeof adminDoc.data.role === 'string' ? adminDoc.data.role : '';
+      if (
+        adminDoc.ok &&
+        adminDoc.data.active === true &&
+        (!adminDoc.data.uid || adminDoc.data.uid === fbUser.uid) &&
+        ALLOWED_ADMIN_SESSION_ROLES.has(docRole as AdminRole)
+      ) {
+        session = {
+          uid: fbUser.uid,
+          sessionId: `fs_${fbUser.uid.slice(0, 12)}`,
+          role: docRole as AdminRole,
+          displayName: typeof adminDoc.data.name === 'string' ? adminDoc.data.name : 'Admin',
+          teamMemberId:
+            typeof adminDoc.data.teamMemberId === 'string' ? adminDoc.data.teamMemberId : undefined,
+        };
+      }
+    }
+
+    if (!session) {
+      return { ok: false, status: 401, error: 'Authorised admin session is required.' };
+    }
+
+    if (options?.allowedRoles && !options.allowedRoles.includes(session.role)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Operational Administrator role is required for this endpoint.',
+      };
+    }
+
+    if (options?.requireFirebaseToken && (!fbToken || !fbUser?.uid || fbUser.uid !== session.uid)) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Valid Firebase admin authentication header is required.',
+      };
+    }
+
+    return { ok: true, session, fbToken };
+  }
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', brand: 'ZAIKORA KITCHENS' });
+  });
+
+  app.get('/api/config/status', (_req, res) => {
+    const rzp = getRazorpayRuntimeConfig();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      razorpayConfigured: rzp.razorpayConfigured && !rzp.blockedTestInProd,
+      razorpayWebhookConfigured: rzp.razorpayWebhookConfigured,
+      razorpayMode: rzp.razorpayMode,
+      isProductionEnv: rzp.isProductionEnv,
+    });
+  });
+
+  // --- Zero-Cost Mobile Number + 4-Digit PIN Authentication ---
+
+  app.get('/api/auth/session', (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer zks_')) {
+      const token = authHeader.slice(7).trim();
+      const verified = verifyPinSessionToken(token);
+      if (verified) {
+        res.json({
+          authenticated: true,
+          phone: verified.phone,
+          name: verified.name || null,
+          email: verified.email || null,
+          sessionToken: token,
+        });
+        return;
+      }
+    }
+
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieToken = cookies[SESSION_COOKIE_NAME];
+    if (cookieToken) {
+      const verified = verifyPinSessionToken(cookieToken);
+      if (verified) {
+        res.json({
+          authenticated: true,
+          phone: verified.phone,
+          name: verified.name || null,
+          email: verified.email || null,
+          sessionToken: cookieToken,
+        });
+        return;
+      }
+    }
+
+    res.json({ authenticated: false, phone: null, name: null, email: null, sessionToken: null });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    res.clearCookie(SESSION_COOKIE_NAME, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      partitioned: true,
+      path: '/',
+    });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/pin-login', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ verified: false, error: 'Firebase session token is required.' });
+      return;
+    }
+
+    const idToken = authHeader.slice(7).trim();
+    const fbUser = await verifyFirebaseBearerToken(idToken);
+    if (!fbUser?.uid) {
+      res.status(401).json({ verified: false, error: 'Invalid Firebase session token.' });
+      return;
+    }
+
+    const { mobile, pin, name, email, marketingConsent, mode } = req.body as {
+      mobile?: unknown;
+      pin?: unknown;
+      name?: unknown;
+      email?: unknown;
+      marketingConsent?: unknown;
+      mode?: unknown;
+    };
+
+    const requestedMode = mode === 'register' || mode === 'login' ? mode : 'auto';
+
+    if (typeof mobile !== 'string' || typeof pin !== 'string') {
+      res.status(400).json({
+        verified: false,
+        error: 'Valid +91 mobile number and 4-digit password are required.',
+      });
+      return;
+    }
+
+    const normalizedMobile = normalizeIndianMobile(mobile);
+    if (!normalizedMobile) {
+      res.status(400).json({
+        verified: false,
+        error: 'Please enter a valid 10-digit Indian mobile number starting with 6–9.',
+      });
+      return;
+    }
+
+    const cleanPin = pin.replace(/\D/g, '');
+    if (!/^\d{4}$/.test(cleanPin)) {
+      res.status(400).json({
+        verified: false,
+        error: 'Please enter a 4-digit numeric account password.',
+      });
+      return;
+    }
+
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase().slice(0, 160) : '';
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    if (cleanEmail && !emailPattern.test(cleanEmail)) {
+      res.status(400).json({
+        verified: false,
+        error: 'Please enter a valid email address.',
+      });
+      return;
+    }
+
+    const cleanMarketingConsent = typeof marketingConsent === 'boolean' ? marketingConsent : false;
+
+    const failState = pinFailStore.get(normalizedMobile);
+    if (failState && failState.lockUntil > Date.now()) {
+      const waitSec = Math.ceil((failState.lockUntil - Date.now()) / 1000);
+      res.status(429).json({
+        verified: false,
+        error: `Too many incorrect password attempts. Please wait ${waitSec} seconds and try again.`,
+      });
+      return;
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId) {
+      res.status(500).json({ verified: false, error: 'Firebase project configuration missing.' });
+      return;
+    }
+
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/phone_accounts/${encodeURIComponent(normalizedMobile)}`;
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
+    const docResourcePath = `projects/${projectId}/databases/${databaseId}/documents/phone_accounts/${normalizedMobile}`;
+    const e164Phone = `+${normalizedMobile}`;
+    const cleanInputName = typeof name === 'string' ? name.trim().slice(0, 100) : '';
+
+    try {
+      const getRes = await fetch(docUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+
+      if (getRes.status === 404) {
+        if (requestedMode === 'login') {
+          res.status(404).json({
+            verified: false,
+            accountNotFound: true,
+            error: `No account found for ${e164Phone}. Please select Create Account to register.`,
+          });
+          return;
+        }
+        if (!cleanInputName) {
+          res.status(400).json({
+            verified: false,
+            requiresName: true,
+            error: 'Please enter your full name to create your account.',
+          });
+          return;
+        }
+        if (requestedMode === 'register' && !cleanEmail) {
+          res.status(400).json({
+            verified: false,
+            error: 'Please enter a valid email address to create your account.',
+          });
+          return;
+        }
+
+        const pinSalt = crypto.randomBytes(16).toString('hex');
+        const pinHash = crypto.scryptSync(cleanPin, pinSalt, 32).toString('hex');
+
+        const createFields: Record<string, unknown> = {
+          phoneId: { stringValue: normalizedMobile },
+          phone: { stringValue: e164Phone },
+          name: { stringValue: cleanInputName },
+          marketingConsent: { booleanValue: cleanMarketingConsent },
+          pinSalt: { stringValue: pinSalt },
+          pinHash: { stringValue: pinHash },
+          lastUid: { stringValue: fbUser.uid },
+          loginCount: { integerValue: '1' },
+          orderCount: { integerValue: '0' },
+        };
+        if (cleanEmail) {
+          createFields.email = { stringValue: cleanEmail };
+        }
+
+        const createCommitRes = await fetch(commitUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            writes: [
+              {
+                currentDocument: { exists: false },
+                update: {
+                  name: docResourcePath,
+                  fields: createFields,
+                },
+                updateTransforms: [
+                  { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                  { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+                ],
+              },
+            ],
+          }),
+        });
+
+        if (!createCommitRes.ok) {
+          const errText = await createCommitRes.text();
+          res.status(500).json({
+            verified: false,
+            error: `Unable to save account to Firestore: ${errText.slice(0, 180)}`,
+          });
+          return;
+        }
+
+        pinFailStore.delete(normalizedMobile);
+        const sessionToken = signPinSessionToken(e164Phone, cleanInputName, cleanEmail || undefined);
+        res.cookie(SESSION_COOKIE_NAME, sessionToken, {
+          httpOnly: true,
+          secure: true,
+          sameSite: 'none',
+          partitioned: true,
+          maxAge: SESSION_TTL_MS,
+          path: '/',
+        });
+
+        res.json({
+          verified: true,
+          mode: 'registered',
+          phone: e164Phone,
+          name: cleanInputName,
+          email: cleanEmail || undefined,
+          marketingConsent: cleanMarketingConsent,
+          loginCount: 1,
+          orderCount: 0,
+          sessionToken,
+        });
+        return;
+      }
+
+      if (!getRes.ok) {
+        const errText = await getRes.text();
+        res.status(502).json({
+          verified: false,
+          error: `Unable to verify account in Firestore: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      if (requestedMode === 'register') {
+        res.status(409).json({
+          verified: false,
+          accountExists: true,
+          error: `An account already exists for ${e164Phone}. Please switch to Sign In and enter your 4-digit password.`,
+        });
+        return;
+      }
+
+      const existingDoc = (await getRes.json()) as {
+        fields?: Record<
+          string,
+          { stringValue?: string; integerValue?: string; booleanValue?: boolean }
+        >;
+      };
+      const fields = existingDoc.fields || {};
+      const storedSalt = fields.pinSalt?.stringValue || '';
+      const storedHash = fields.pinHash?.stringValue || '';
+      const storedName = fields.name?.stringValue || 'ZAIKORA Customer';
+      const storedEmail = fields.email?.stringValue || '';
+      const storedMarketingConsent =
+        typeof fields.marketingConsent?.booleanValue === 'boolean'
+          ? fields.marketingConsent.booleanValue
+          : false;
+      const existingLoginCount = Number(fields.loginCount?.integerValue || '1');
+      const existingOrderCount = Number(fields.orderCount?.integerValue || '0');
+
+      const candidateBuf = crypto.scryptSync(cleanPin, storedSalt, 32);
+      const expectedBuf = Buffer.from(storedHash, 'hex');
+      const isMatch =
+        storedSalt.length >= 16 &&
+        storedHash.length >= 32 &&
+        candidateBuf.length === expectedBuf.length &&
+        crypto.timingSafeEqual(candidateBuf, expectedBuf);
+
+      if (!isMatch) {
+        const nextCount = (failState?.count || 0) + 1;
+        logSecurityEvent({
+          req,
+          category: 'auth',
+          eventType: 'CUSTOMER_PIN_FAILED',
+          severity: nextCount >= PIN_MAX_ATTEMPTS ? 'warning' : 'info',
+          endpoint: '/api/auth/pin-login',
+          accountIdentifier: e164Phone,
+          actionTaken: 'Rejected incorrect 4-digit customer password',
+          result: nextCount >= PIN_MAX_ATTEMPTS ? 'Customer account temporarily locked (60s)' : `Attempt ${nextCount}/${PIN_MAX_ATTEMPTS}`,
+          suspicious: nextCount >= PIN_MAX_ATTEMPTS,
+        });
+        if (nextCount >= PIN_MAX_ATTEMPTS) {
+          pinFailStore.set(normalizedMobile, {
+            count: nextCount,
+            lockUntil: Date.now() + PIN_LOCKOUT_MS,
+          });
+          res.status(429).json({
+            verified: false,
+            error: 'Too many incorrect password attempts. Please wait 60 seconds and try again.',
+          });
+          return;
+        }
+        pinFailStore.set(normalizedMobile, { count: nextCount, lockUntil: 0 });
+        res.status(401).json({
+          verified: false,
+          error: `Incorrect 4-digit password for ${e164Phone}. Please enter the password you created earlier.`,
+        });
+        return;
+      }
+
+      pinFailStore.delete(normalizedMobile);
+      const finalName = cleanInputName || storedName;
+      const finalEmail = cleanEmail || storedEmail;
+      const nextLoginCount = Math.max(1, existingLoginCount + 1);
+
+      const updateMaskPaths = ['name', 'lastUid', 'loginCount'];
+      const updateFields: Record<string, unknown> = {
+        name: { stringValue: finalName },
+        lastUid: { stringValue: fbUser.uid },
+        loginCount: { integerValue: String(nextLoginCount) },
+      };
+      if (finalEmail) {
+        updateMaskPaths.push('email');
+        updateFields.email = { stringValue: finalEmail };
+      }
+
+      const updateCommitRes = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              currentDocument: { exists: true },
+              updateMask: {
+                fieldPaths: updateMaskPaths,
+              },
+              update: {
+                name: docResourcePath,
+                fields: updateFields,
+              },
+              updateTransforms: [
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            },
+          ],
+        }),
+      });
+
+      if (!updateCommitRes.ok) {
+        const errText = await updateCommitRes.text();
+        res.status(502).json({
+          verified: false,
+          error: `Unable to update login record: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      const sessionToken = signPinSessionToken(e164Phone, finalName, finalEmail || undefined);
+      res.cookie(SESSION_COOKIE_NAME, sessionToken, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'none',
+        partitioned: true,
+        maxAge: SESSION_TTL_MS,
+        path: '/',
+      });
+
+      res.json({
+        verified: true,
+        mode: 'logged_in',
+        phone: e164Phone,
+        name: finalName,
+        email: finalEmail || undefined,
+        marketingConsent: storedMarketingConsent,
+        loginCount: nextLoginCount,
+        orderCount: existingOrderCount,
+        sessionToken,
+      });
+    } catch (err) {
+      res.status(502).json({
+        verified: false,
+        error: err instanceof Error ? err.message : 'Unable to complete sign in.',
+      });
+    }
+  });
+
+  // Update logged-in customer profile (full name, mobile number, email, marketing consent)
+  app.post('/api/auth/update-profile', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ updated: false, error: 'Invalid request origin.' });
+      return;
+    }
+
+    const authUser = await verifyRequestAuth(req);
+    const fbToken = authUser?.firebaseIdToken;
+    const fbUid = authUser?.firebaseUid;
+    if (!authUser || !authUser.phoneNumber || !fbToken || !fbUid || !SAFE_ID_REGEX.test(fbUid)) {
+      res.status(401).json({
+        updated: false,
+        error: 'Please sign in to your account before editing profile details.',
+      });
+      return;
+    }
+
+    const oldPhoneId = normalizeIndianMobile(authUser.phoneNumber);
+    if (!oldPhoneId) {
+      res.status(400).json({ updated: false, error: 'Current account mobile number is invalid.' });
+      return;
+    }
+
+    const { name, mobile, email, marketingConsent } = req.body as {
+      name?: unknown;
+      mobile?: unknown;
+      email?: unknown;
+      marketingConsent?: unknown;
+    };
+
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 100) : '';
+    if (!cleanName) {
+      res.status(400).json({ updated: false, error: 'Full name is required.' });
+      return;
+    }
+
+    if (typeof mobile !== 'string') {
+      res.status(400).json({ updated: false, error: 'Valid +91 mobile number is required.' });
+      return;
+    }
+    const newPhoneId = normalizeIndianMobile(mobile);
+    if (!newPhoneId) {
+      res.status(400).json({
+        updated: false,
+        error: 'Please enter a valid 10-digit Indian mobile number starting with 6–9.',
+      });
+      return;
+    }
+    const newE164Phone = `+${newPhoneId}`;
+
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase().slice(0, 160) : '';
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    if (cleanEmail && !emailPattern.test(cleanEmail)) {
+      res.status(400).json({ updated: false, error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId) {
+      res.status(500).json({ updated: false, error: 'Firebase project configuration missing.' });
+      return;
+    }
+
+    const baseDocsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+    const commitUrl = `${baseDocsUrl}:commit`;
+    const oldPhoneUrl = `${baseDocsUrl}/phone_accounts/${encodeURIComponent(oldPhoneId)}`;
+    const oldPhoneResourcePath = `projects/${projectId}/databases/${databaseId}/documents/phone_accounts/${oldPhoneId}`;
+    const newPhoneUrl = `${baseDocsUrl}/phone_accounts/${encodeURIComponent(newPhoneId)}`;
+    const newPhoneResourcePath = `projects/${projectId}/databases/${databaseId}/documents/phone_accounts/${newPhoneId}`;
+    const customerUrl = `${baseDocsUrl}/customers/${encodeURIComponent(fbUid)}`;
+    const customerResourcePath = `projects/${projectId}/databases/${databaseId}/documents/customers/${fbUid}`;
+
+    try {
+      const [oldPhoneRes, customerRes] = await Promise.all([
+        fetch(oldPhoneUrl, { method: 'GET', headers: { Authorization: `Bearer ${fbToken}` } }),
+        fetch(customerUrl, { method: 'GET', headers: { Authorization: `Bearer ${fbToken}` } }),
+      ]);
+
+      if (!oldPhoneRes.ok) {
+        res.status(404).json({
+          updated: false,
+          error: 'Could not locate your current mobile account record. Please sign out and sign in again.',
+        });
+        return;
+      }
+
+      const oldDoc = (await oldPhoneRes.json()) as {
+        fields?: Record<
+          string,
+          { stringValue?: string; integerValue?: string; booleanValue?: boolean }
+        >;
+      };
+      const oldFields = oldDoc.fields || {};
+      const pinSalt = oldFields.pinSalt?.stringValue || '';
+      const pinHash = oldFields.pinHash?.stringValue || '';
+      const existingEmail = oldFields.email?.stringValue || '';
+      const existingConsent =
+        typeof oldFields.marketingConsent?.booleanValue === 'boolean'
+          ? oldFields.marketingConsent.booleanValue
+          : false;
+      const loginCount = Math.max(1, Number(oldFields.loginCount?.integerValue || '1'));
+      const orderCount = Math.max(0, Number(oldFields.orderCount?.integerValue || '0'));
+
+      const finalEmail = cleanEmail || existingEmail;
+      const finalConsent =
+        typeof marketingConsent === 'boolean' ? marketingConsent : existingConsent;
+
+      const customerExists = customerRes.ok;
+      const customerFields: Record<string, unknown> = {
+        uid: { stringValue: fbUid },
+        phone: { stringValue: newE164Phone },
+        name: { stringValue: cleanName },
+        marketingConsent: { booleanValue: finalConsent },
+      };
+      if (finalEmail) {
+        customerFields.email = { stringValue: finalEmail };
+      }
+
+      const customerWrite = customerExists
+        ? {
+            currentDocument: { exists: true },
+            updateMask: {
+              fieldPaths: finalEmail
+                ? ['name', 'phone', 'email', 'marketingConsent']
+                : ['name', 'phone', 'marketingConsent'],
+            },
+            update: {
+              name: customerResourcePath,
+              fields: {
+                name: { stringValue: cleanName },
+                phone: { stringValue: newE164Phone },
+                marketingConsent: { booleanValue: finalConsent },
+                ...(finalEmail ? { email: { stringValue: finalEmail } } : {}),
+              },
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          }
+        : {
+            currentDocument: { exists: false },
+            update: {
+              name: customerResourcePath,
+              fields: customerFields,
+            },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          };
+
+      if (newPhoneId === oldPhoneId) {
+        const updateMaskPaths = ['name', 'marketingConsent', 'lastUid'];
+        const updateFields: Record<string, unknown> = {
+          name: { stringValue: cleanName },
+          marketingConsent: { booleanValue: finalConsent },
+          lastUid: { stringValue: fbUid },
+        };
+        if (finalEmail) {
+          updateMaskPaths.push('email');
+          updateFields.email = { stringValue: finalEmail };
+        }
+
+        const commitRes = await fetch(commitUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${fbToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            writes: [
+              {
+                currentDocument: { exists: true },
+                updateMask: { fieldPaths: updateMaskPaths },
+                update: {
+                  name: oldPhoneResourcePath,
+                  fields: updateFields,
+                },
+                updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+              },
+              customerWrite,
+            ],
+          }),
+        });
+
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          res.status(502).json({
+            updated: false,
+            error: `Unable to update profile in Firestore: ${errText.slice(0, 180)}`,
+          });
+          return;
+        }
+      } else {
+        const newPhoneCheckRes = await fetch(newPhoneUrl, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${fbToken}` },
+        });
+        if (newPhoneCheckRes.status === 200) {
+          res.status(409).json({
+            updated: false,
+            error: `Mobile number ${newE164Phone} is already registered to another account.`,
+          });
+          return;
+        }
+        if (newPhoneCheckRes.status !== 404) {
+          const errText = await newPhoneCheckRes.text();
+          res.status(502).json({
+            updated: false,
+            error: `Unable to check availability of ${newE164Phone}: ${errText.slice(0, 160)}`,
+          });
+          return;
+        }
+
+        // Ensure old phone doc lastUid matches current uid so atomic delete satisfies ownership rule
+        if (oldFields.lastUid?.stringValue !== fbUid) {
+          await fetch(commitUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${fbToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              writes: [
+                {
+                  currentDocument: { exists: true },
+                  updateMask: { fieldPaths: ['lastUid'] },
+                  update: {
+                    name: oldPhoneResourcePath,
+                    fields: { lastUid: { stringValue: fbUid } },
+                  },
+                  updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+                },
+              ],
+            }),
+          });
+        }
+
+        const newPhoneFields: Record<string, unknown> = {
+          phoneId: { stringValue: newPhoneId },
+          phone: { stringValue: newE164Phone },
+          name: { stringValue: cleanName },
+          marketingConsent: { booleanValue: finalConsent },
+          pinSalt: { stringValue: pinSalt },
+          pinHash: { stringValue: pinHash },
+          lastUid: { stringValue: fbUid },
+          loginCount: { integerValue: String(loginCount) },
+          orderCount: { integerValue: String(orderCount) },
+        };
+        if (finalEmail) {
+          newPhoneFields.email = { stringValue: finalEmail };
+        }
+
+        const migrateRes = await fetch(commitUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${fbToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            writes: [
+              {
+                currentDocument: { exists: false },
+                update: {
+                  name: newPhoneResourcePath,
+                  fields: newPhoneFields,
+                },
+                updateTransforms: [
+                  { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                  { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+                ],
+              },
+              {
+                delete: oldPhoneResourcePath,
+              },
+              customerWrite,
+            ],
+          }),
+        });
+
+        if (!migrateRes.ok) {
+          const errText = await migrateRes.text();
+          res.status(502).json({
+            updated: false,
+            error: `Unable to change mobile number in Firestore: ${errText.slice(0, 180)}`,
+          });
+          return;
+        }
+      }
+
+      const sessionToken = signPinSessionToken(newE164Phone, cleanName, finalEmail || undefined);
+      res.cookie(SESSION_COOKIE_NAME, sessionToken, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'none',
+        partitioned: true,
+        maxAge: SESSION_TTL_MS,
+        path: '/',
+      });
+
+      res.json({
+        updated: true,
+        phone: newE164Phone,
+        name: cleanName,
+        email: finalEmail || undefined,
+        marketingConsent: finalConsent,
+        sessionToken,
+      });
+    } catch (err) {
+      res.status(502).json({
+        updated: false,
+        error: err instanceof Error ? err.message : 'Unable to update profile details.',
+      });
+    }
+  });
+
+  // Forgot 4-digit customer password: verify Mobile + Registered Name + Registered Email and set new 4-digit PIN
+  app.post('/api/auth/reset-pin', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ reset: false, error: 'Invalid request origin.' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ reset: false, error: 'Firebase session token is required.' });
+      return;
+    }
+
+    const idToken = authHeader.slice(7).trim();
+    const fbUser = await verifyFirebaseBearerToken(idToken);
+    if (!fbUser?.uid || !SAFE_ID_REGEX.test(fbUser.uid)) {
+      res.status(401).json({ reset: false, error: 'Invalid Firebase session token.' });
+      return;
+    }
+
+    const { mobile, name, email, newPin } = req.body as {
+      mobile?: unknown;
+      name?: unknown;
+      email?: unknown;
+      newPin?: unknown;
+    };
+
+    if (typeof mobile !== 'string' || typeof newPin !== 'string') {
+      res.status(400).json({
+        reset: false,
+        error: 'Registered +91 mobile number and a new 4-digit password are required.',
+      });
+      return;
+    }
+
+    const normalizedMobile = normalizeIndianMobile(mobile);
+    if (!normalizedMobile) {
+      res.status(400).json({
+        reset: false,
+        error: 'Please enter a valid 10-digit Indian mobile number starting with 6–9.',
+      });
+      return;
+    }
+
+    const failState = pinResetFailStore.get(normalizedMobile);
+    if (failState && failState.lockUntil > Date.now()) {
+      const waitSec = Math.ceil((failState.lockUntil - Date.now()) / 1000);
+      res.status(429).json({
+        reset: false,
+        error: `Too many failed reset attempts. Please wait ${waitSec} seconds or contact ZAIKORA KITCHENS at +91 8970007665.`,
+      });
+      return;
+    }
+
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 100) : '';
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase().slice(0, 160) : '';
+    const cleanNewPin = newPin.replace(/\D/g, '');
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+    if (!cleanName) {
+      res.status(400).json({ reset: false, error: 'Please enter your registered full name.' });
+      return;
+    }
+    if (!cleanEmail || !emailPattern.test(cleanEmail)) {
+      res.status(400).json({ reset: false, error: 'Please enter your registered email address.' });
+      return;
+    }
+    if (!/^\d{4}$/.test(cleanNewPin)) {
+      res.status(400).json({
+        reset: false,
+        error: 'New account password must be exactly 4 numeric digits.',
+      });
+      return;
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId) {
+      res.status(500).json({ reset: false, error: 'Firebase project configuration missing.' });
+      return;
+    }
+
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/phone_accounts/${encodeURIComponent(normalizedMobile)}`;
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
+    const docResourcePath = `projects/${projectId}/databases/${databaseId}/documents/phone_accounts/${normalizedMobile}`;
+    const e164Phone = `+${normalizedMobile}`;
+
+    try {
+      const getRes = await fetch(docUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+
+      if (getRes.status === 404) {
+        res.status(404).json({
+          reset: false,
+          error: `No customer account found for ${e164Phone}. Select Create Account to register.`,
+        });
+        return;
+      }
+      if (!getRes.ok) {
+        const errText = await getRes.text();
+        res.status(502).json({
+          reset: false,
+          error: `Unable to look up account in Firestore: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      const existingDoc = (await getRes.json()) as {
+        fields?: Record<
+          string,
+          { stringValue?: string; integerValue?: string; booleanValue?: boolean }
+        >;
+      };
+      const fields = existingDoc.fields || {};
+      const storedName = fields.name?.stringValue || '';
+      const storedEmail = (fields.email?.stringValue || '').trim().toLowerCase();
+      const storedMarketingConsent =
+        typeof fields.marketingConsent?.booleanValue === 'boolean'
+          ? fields.marketingConsent.booleanValue
+          : false;
+      const existingLoginCount = Number(fields.loginCount?.integerValue || '1');
+      const existingOrderCount = Number(fields.orderCount?.integerValue || '0');
+
+      if (!storedEmail) {
+        res.status(400).json({
+          reset: false,
+          requiresAdminSupport: true,
+          error:
+            'This account has no recovery email on file. Please call or WhatsApp +91 8970007665 so ZAIKORA KITCHENS Admin can reset your 4-digit password.',
+        });
+        return;
+      }
+
+      const normName = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
+      const emailMatches = cleanEmail === storedEmail;
+      const nameMatches = normName(cleanName) === normName(storedName);
+
+      if (!emailMatches || !nameMatches) {
+        const nextCount = (failState?.count || 0) + 1;
+        logSecurityEvent({
+          req,
+          category: 'auth',
+          eventType: 'CUSTOMER_PIN_RESET_FAILED',
+          severity: nextCount >= PIN_MAX_ATTEMPTS ? 'warning' : 'info',
+          endpoint: '/api/auth/reset-pin',
+          accountIdentifier: e164Phone,
+          actionTaken: 'Rejected customer password reset due to mismatched name or email',
+          result: `Attempt ${nextCount}/${PIN_MAX_ATTEMPTS}`,
+          suspicious: nextCount >= PIN_MAX_ATTEMPTS,
+        });
+        if (nextCount >= PIN_MAX_ATTEMPTS) {
+          pinResetFailStore.set(normalizedMobile, {
+            count: nextCount,
+            lockUntil: Date.now() + PIN_LOCKOUT_MS * 2,
+          });
+          res.status(429).json({
+            reset: false,
+            error:
+              'Too many unsuccessful verification attempts. Please wait 2 minutes or contact +91 8970007665 for Admin reset.',
+          });
+          return;
+        }
+        pinResetFailStore.set(normalizedMobile, { count: nextCount, lockUntil: 0 });
+        res.status(401).json({
+          reset: false,
+          error:
+            'Full name or email did not match the registered account for this mobile number. Check your details or contact +91 8970007665.',
+        });
+        return;
+      }
+
+      const newSalt = crypto.randomBytes(16).toString('hex');
+      const newHash = crypto.scryptSync(cleanNewPin, newSalt, 32).toString('hex');
+      const nextLoginCount = Math.max(1, existingLoginCount + 1);
+
+      const updateCommitRes = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              currentDocument: { exists: true },
+              updateMask: {
+                fieldPaths: ['pinSalt', 'pinHash', 'lastUid', 'loginCount'],
+              },
+              update: {
+                name: docResourcePath,
+                fields: {
+                  pinSalt: { stringValue: newSalt },
+                  pinHash: { stringValue: newHash },
+                  lastUid: { stringValue: fbUser.uid },
+                  loginCount: { integerValue: String(nextLoginCount) },
+                },
+              },
+              updateTransforms: [
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            },
+          ],
+        }),
+      });
+
+      if (!updateCommitRes.ok) {
+        const errText = await updateCommitRes.text();
+        res.status(502).json({
+          reset: false,
+          error: `Unable to reset 4-digit password in Firestore: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      pinFailStore.delete(normalizedMobile);
+      pinResetFailStore.delete(normalizedMobile);
+      logSecurityEvent({
+        req,
+        category: 'auth',
+        eventType: 'CUSTOMER_PIN_RESET_SUCCESS',
+        severity: 'info',
+        endpoint: '/api/auth/reset-pin',
+        accountIdentifier: e164Phone,
+        actionTaken: 'Customer reset forgotten 4-digit password using verified registered name & email',
+        result: 'Password updated and signed in',
+        suspicious: false,
+      });
+
+      const sessionToken = signPinSessionToken(e164Phone, storedName, storedEmail);
+      res.cookie(SESSION_COOKIE_NAME, sessionToken, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'none',
+        partitioned: true,
+        maxAge: SESSION_TTL_MS,
+        path: '/',
+      });
+
+      res.json({
+        reset: true,
+        verified: true,
+        phone: e164Phone,
+        name: storedName,
+        email: storedEmail,
+        marketingConsent: storedMarketingConsent,
+        loginCount: nextLoginCount,
+        orderCount: existingOrderCount,
+        sessionToken,
+      });
+    } catch (err) {
+      res.status(502).json({
+        reset: false,
+        error: err instanceof Error ? err.message : 'Unable to reset password right now.',
+      });
+    }
+  });
+
+  // Change 4-digit PIN for already logged-in customer (My Account)
+  app.post('/api/auth/change-pin', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ changed: false, error: 'Invalid request origin.' });
+      return;
+    }
+
+    const authUser = await verifyRequestAuth(req);
+    const fbToken = authUser?.firebaseIdToken;
+    const fbUid = authUser?.firebaseUid;
+    if (!authUser || !authUser.phoneNumber || !fbToken || !fbUid || !SAFE_ID_REGEX.test(fbUid)) {
+      res.status(401).json({
+        changed: false,
+        error: 'Please sign in to change your 4-digit account password.',
+      });
+      return;
+    }
+
+    const phoneId = normalizeIndianMobile(authUser.phoneNumber);
+    if (!phoneId) {
+      res.status(400).json({ changed: false, error: 'Current account mobile number is invalid.' });
+      return;
+    }
+
+    const { currentPin, newPin } = req.body as { currentPin?: unknown; newPin?: unknown };
+    const cleanCurrent = typeof currentPin === 'string' ? currentPin.replace(/\D/g, '') : '';
+    const cleanNew = typeof newPin === 'string' ? newPin.replace(/\D/g, '') : '';
+
+    if (!/^\d{4}$/.test(cleanCurrent) || !/^\d{4}$/.test(cleanNew)) {
+      res.status(400).json({
+        changed: false,
+        error: 'Both current and new passwords must be exactly 4 digits.',
+      });
+      return;
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId) {
+      res.status(500).json({ changed: false, error: 'Firebase project configuration missing.' });
+      return;
+    }
+
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/phone_accounts/${encodeURIComponent(phoneId)}`;
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
+    const docResourcePath = `projects/${projectId}/databases/${databaseId}/documents/phone_accounts/${phoneId}`;
+
+    try {
+      const getRes = await fetch(docUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${fbToken}` },
+      });
+      if (!getRes.ok) {
+        res.status(404).json({ changed: false, error: 'Account record not found.' });
+        return;
+      }
+
+      const existingDoc = (await getRes.json()) as {
+        fields?: Record<string, { stringValue?: string }>;
+      };
+      const fields = existingDoc.fields || {};
+      const storedSalt = fields.pinSalt?.stringValue || '';
+      const storedHash = fields.pinHash?.stringValue || '';
+      const candidateBuf = crypto.scryptSync(cleanCurrent, storedSalt, 32);
+      const expectedBuf = Buffer.from(storedHash, 'hex');
+      const isMatch =
+        storedSalt.length >= 16 &&
+        storedHash.length >= 32 &&
+        candidateBuf.length === expectedBuf.length &&
+        crypto.timingSafeEqual(candidateBuf, expectedBuf);
+
+      if (!isMatch) {
+        res.status(401).json({
+          changed: false,
+          error: 'Current 4-digit password is incorrect.',
+        });
+        return;
+      }
+
+      const newSalt = crypto.randomBytes(16).toString('hex');
+      const newHash = crypto.scryptSync(cleanNew, newSalt, 32).toString('hex');
+
+      const updateRes = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${fbToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              currentDocument: { exists: true },
+              updateMask: { fieldPaths: ['pinSalt', 'pinHash'] },
+              update: {
+                name: docResourcePath,
+                fields: {
+                  pinSalt: { stringValue: newSalt },
+                  pinHash: { stringValue: newHash },
+                },
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+        }),
+      });
+
+      if (!updateRes.ok) {
+        const errText = await updateRes.text();
+        res.status(502).json({
+          changed: false,
+          error: `Unable to update password: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      res.json({ changed: true });
+    } catch (err) {
+      res.status(502).json({
+        changed: false,
+        error: err instanceof Error ? err.message : 'Unable to change password.',
+      });
+    }
+  });
+
+  // Admin-assisted Customer 4-Digit Password Reset (Admin Dashboard -> Customers)
+  app.post('/api/admin/customers/reset-pin', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ reset: false, error: 'Invalid request origin.' });
+      return;
+    }
+
+    const resolvedAdmin = await resolveAdminSessionWithFirestoreFallback(req, {
+      allowedRoles: ['super_admin', 'admin', 'manager'],
+      requireFirebaseToken: true,
+    });
+    if (resolvedAdmin.ok === false) {
+      res.status(resolvedAdmin.status).json({ reset: false, error: resolvedAdmin.error });
+      return;
+    }
+    const adminSession = resolvedAdmin.session;
+    const firebaseIdToken = resolvedAdmin.fbToken;
+
+    const { phone, newPin } = req.body as { phone?: unknown; newPin?: unknown };
+    const normalizedMobile = typeof phone === 'string' ? normalizeIndianMobile(phone) : null;
+    const cleanNewPin = typeof newPin === 'string' ? newPin.replace(/\D/g, '') : '';
+
+    if (!normalizedMobile) {
+      res.status(400).json({ reset: false, error: 'Valid +91 customer mobile number required.' });
+      return;
+    }
+    if (!/^\d{4}$/.test(cleanNewPin)) {
+      res.status(400).json({ reset: false, error: 'Temporary password must be exactly 4 digits.' });
+      return;
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId) {
+      res.status(500).json({ reset: false, error: 'Firebase project configuration missing.' });
+      return;
+    }
+
+    const baseDocsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+    const docUrl = `${baseDocsUrl}/phone_accounts/${encodeURIComponent(normalizedMobile)}`;
+    const commitUrl = `${baseDocsUrl}:commit`;
+    const docResourcePath = `projects/${projectId}/databases/${databaseId}/documents/phone_accounts/${normalizedMobile}`;
+    const e164Phone = `+${normalizedMobile}`;
+
+    try {
+      const getRes = await fetch(docUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${firebaseIdToken}` },
+      });
+      if (getRes.status === 404) {
+        res.status(404).json({
+          reset: false,
+          error: `No login password record found for ${e164Phone}. Customer may have placed a legacy order without registering a 4-digit PIN yet.`,
+        });
+        return;
+      }
+      if (!getRes.ok) {
+        const errText = await getRes.text();
+        res.status(502).json({
+          reset: false,
+          error: `Unable to read customer record: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      const existingDoc = (await getRes.json()) as {
+        fields?: Record<string, { stringValue?: string }>;
+      };
+      const customerName = existingDoc.fields?.name?.stringValue || 'Customer';
+      const newSalt = crypto.randomBytes(16).toString('hex');
+      const newHash = crypto.scryptSync(cleanNewPin, newSalt, 32).toString('hex');
+
+      const updateRes = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${firebaseIdToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              currentDocument: { exists: true },
+              updateMask: { fieldPaths: ['pinSalt', 'pinHash'] },
+              update: {
+                name: docResourcePath,
+                fields: {
+                  pinSalt: { stringValue: newSalt },
+                  pinHash: { stringValue: newHash },
+                },
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+        }),
+      });
+
+      if (!updateRes.ok) {
+        const errText = await updateRes.text();
+        res.status(502).json({
+          reset: false,
+          error: `Unable to update customer password: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      pinFailStore.delete(normalizedMobile);
+      pinResetFailStore.delete(normalizedMobile);
+      logAdminAuditAction({
+        req,
+        adminUid: adminSession.uid,
+        action: 'ADMIN_RESET_CUSTOMER_PIN',
+        target: `phone_accounts/${normalizedMobile}`,
+        details: `Admin reset 4-digit password for ${customerName} (${e164Phone})`,
+      });
+
+      res.json({ reset: true, phone: e164Phone, name: customerName });
+    } catch (err) {
+      res.status(502).json({
+        reset: false,
+        error: err instanceof Error ? err.message : 'Unable to reset customer password.',
+      });
+    }
+  });
+
+  // --- Admin Panel Session & 3-Attempt Persistent Lockout Authentication ---
+
+  app.get('/api/admin/session', (req, res) => {
+    const verified = verifyAdminRequest(req);
+    if (verified) {
+      const authHeader = req.headers.authorization;
+      const cookies = parseCookies(req.headers.cookie);
+      const token =
+        authHeader && authHeader.startsWith('Bearer zka_')
+          ? authHeader.slice(7).trim()
+          : cookies[ADMIN_COOKIE_NAME] || null;
+      res.json({
+        unlocked: true,
+        uid: verified.uid,
+        role: verified.role,
+        name: verified.displayName || null,
+        teamMemberId: verified.teamMemberId || null,
+        sessionId: verified.sessionId,
+        sessionToken: token,
+      });
+      return;
+    }
+
+    res.json({ unlocked: false, uid: null, role: null, sessionId: null, sessionToken: null });
+  });
+
+  app.post('/api/admin/lock', (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const existingAdmin = verifyAdminRequest(req);
+    if (existingAdmin) {
+      revokeAdminSessionById(existingAdmin.sessionId, existingAdmin.uid, req);
+    }
+    res.clearCookie(ADMIN_COOKIE_NAME, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      partitioned: true,
+      path: '/',
+    });
+    res.json({ unlocked: false });
+  });
+
+  app.post('/api/admin/unlock', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ unlocked: false, error: 'Invalid request origin.' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ unlocked: false, error: 'Firebase session token is required.' });
+      return;
+    }
+
+    const idToken = authHeader.slice(7).trim();
+    const fbUser = await verifyFirebaseBearerToken(idToken);
+    if (!fbUser?.uid || !SAFE_ID_REGEX.test(fbUser.uid)) {
+      res.status(401).json({ unlocked: false, error: 'Invalid Firebase session token.' });
+      return;
+    }
+
+    const clientMeta = getTrustedClientMeta(req);
+    const lockoutStatus = checkAdminLockout(fbUser.uid, clientMeta.ip);
+    if (lockoutStatus.blocked) {
+      logSecurityEvent({
+        req,
+        category: 'auth',
+        eventType: 'ADMIN_LOCKED_OUT_ATTEMPT',
+        severity: 'critical',
+        endpoint: '/api/admin/unlock',
+        accountIdentifier: fbUser.uid,
+        actionTaken: 'Blocked login attempt during active 3-strike temporary lockout',
+        result: `Rejected (HTTP 429, ${lockoutStatus.remainingSeconds}s remaining)`,
+        suspicious: true,
+      });
+      res.status(429).json({
+        unlocked: false,
+        lockoutActive: true,
+        retryAfterSeconds: lockoutStatus.remainingSeconds,
+        lockoutMinutes: Math.round(ADMIN_LOCKOUT_MS / 60000),
+        error: LOCKOUT_PRIMARY_MESSAGE,
+        cybercrimeWarning: CYBERCRIME_WARNING_MESSAGE,
+      });
+      return;
+    }
+
+    const { password } = req.body as { password?: unknown };
+    if (typeof password !== 'string') {
+      res.status(400).json({ unlocked: false, error: 'Admin password is required.' });
+      return;
+    }
+
+    const trimmedPassword = password.trim();
+    if (trimmedPassword.length < 4 || trimmedPassword.length > 128) {
+      res.status(400).json({ unlocked: false, error: 'Admin password must be between 4 and 128 characters.' });
+      return;
+    }
+
+    const handleFailedPassword = (reason: string) => {
+      const outcome = recordAdminFailedAttempt(req, fbUser.uid, reason);
+      if (outcome.nowLocked) {
+        res.status(429).json({
+          unlocked: false,
+          lockoutActive: true,
+          retryAfterSeconds: Math.round(ADMIN_LOCKOUT_MS / 1000),
+          lockoutMinutes: Math.round(ADMIN_LOCKOUT_MS / 60000),
+          error: LOCKOUT_PRIMARY_MESSAGE,
+          cybercrimeWarning: CYBERCRIME_WARNING_MESSAGE,
+        });
+        return;
+      }
+      res.status(401).json({
+        unlocked: false,
+        lockoutActive: false,
+        remainingAttempts: outcome.remainingAttempts,
+        error: `Invalid admin password. (${outcome.remainingAttempts} attempt${outcome.remainingAttempts === 1 ? '' : 's'} remaining before temporary lockout.)`,
+      });
+    };
+
+    const verification = verifyAdminPasswordCredential(trimmedPassword);
+    if (!verification.matched) {
+      handleFailedPassword('Incorrect admin password entered');
+      return;
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId) {
+      res.status(500).json({ unlocked: false, error: 'Firebase project configuration missing.' });
+      return;
+    }
+
+    const credDigest = verification.envOverride
+      ? crypto.createHash('sha256').update(trimmedPassword, 'utf8').digest('hex')
+      : crypto
+          .createHash('sha256')
+          .update(`zaikora-admin-v2:${verification.slot}:${trimmedPassword}`, 'utf8')
+          .digest('hex');
+    const proofDigest = crypto
+      .createHash('sha256')
+      .update(`${fbUser.uid}:${credDigest}`, 'utf8')
+      .digest('hex');
+
+    const baseFirestore = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}`;
+    const commitUrl = `${baseFirestore}/documents:commit`;
+    const lockConfigPath = `projects/${projectId}/databases/${databaseId}/documents/admin_lock_config/primary`;
+    const adminDocUrl = `${baseFirestore}/documents/admins/${encodeURIComponent(fbUser.uid)}`;
+    const adminDocPath = `projects/${projectId}/databases/${databaseId}/documents/admins/${fbUser.uid}`;
+
+    try {
+      const existingAdminRes = await fetch(adminDocUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+
+      if (verification.envOverride) {
+        await fetch(commitUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            writes: [
+              {
+                update: {
+                  name: lockConfigPath,
+                  fields: { lockDigest: { stringValue: credDigest } },
+                },
+                updateTransforms: [
+                  { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+                ],
+              },
+            ],
+          }),
+        });
+      }
+
+      const writeOp =
+        existingAdminRes.status === 200
+          ? {
+              currentDocument: { exists: true },
+              updateMask: { fieldPaths: ['name', 'role', 'active', 'proofDigest'] },
+              update: {
+                name: adminDocPath,
+                fields: {
+                  name: { stringValue: 'ZAIKORA Admin' },
+                  role: { stringValue: 'super_admin' },
+                  active: { booleanValue: true },
+                  proofDigest: { stringValue: proofDigest },
+                },
+              },
+            }
+          : {
+              currentDocument: { exists: false },
+              update: {
+                name: adminDocPath,
+                fields: {
+                  uid: { stringValue: fbUser.uid },
+                  name: { stringValue: 'ZAIKORA Admin' },
+                  role: { stringValue: 'super_admin' },
+                  active: { booleanValue: true },
+                  proofDigest: { stringValue: proofDigest },
+                },
+              },
+              updateTransforms: [
+                { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            };
+
+      const adminCommitRes = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ writes: [writeOp] }),
+      });
+
+      if (!adminCommitRes.ok) {
+        const errText = await adminCommitRes.text();
+        if (adminCommitRes.status === 403 || errText.includes('PERMISSION_DENIED')) {
+          handleFailedPassword('Firestore admin proof verification denied');
+          return;
+        }
+        res.status(502).json({
+          unlocked: false,
+          error: `Unable to authorize admin session in Firestore: ${errText.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      const issued = signAdminSessionToken(fbUser.uid);
+      recordAdminSuccessfulLogin(req, fbUser.uid, issued.sessionId, issued.expiresAt);
+      res.cookie(ADMIN_COOKIE_NAME, issued.token, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'none',
+        partitioned: true,
+        maxAge: SESSION_TTL_MS,
+        path: '/',
+      });
+
+      res.json({
+        unlocked: true,
+        uid: fbUser.uid,
+        sessionId: issued.sessionId,
+        sessionToken: issued.token,
+      });
+    } catch (err) {
+      res.status(502).json({
+        unlocked: false,
+        error: err instanceof Error ? err.message : 'Unable to unlock admin panel.',
+      });
+    }
+  });
+
+  // --- Order Preparation, Idempotency, Anti-Spam Challenge & Review Flagging ---
+
+  app.post('/api/orders/challenge', async (req, res) => {
+    const user = await verifyRequestAuth(req);
+    if (!user?.firebaseUid) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.json({ challenge: issueCheckoutChallenge(req) });
+  });
+
+  app.post('/api/orders/prepare', async (req, res) => {
+    const user = await verifyRequestAuth(req);
+    if (!user?.firebaseUid) {
+      res.status(401).json({ error: 'Please sign in to submit an order.' });
+      return;
+    }
+
+    const openCheck = await checkRestaurantOpenFromFirestore({
+      projectId: firebaseConfig.projectId,
+      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+      bearerToken: user.firebaseIdToken,
+    });
+    if (openCheck.ok === false) {
+      res.status(openCheck.status).json({
+        ok: false,
+        restaurantClosed: openCheck.closed,
+        error: openCheck.error,
+      });
+      return;
+    }
+
+    const {
+      idempotencyKey,
+      fulfillmentType,
+      addressSummary,
+      totalItemCount,
+      items,
+      challengeId,
+      challengeSolution,
+    } = req.body as {
+      idempotencyKey?: unknown;
+      fulfillmentType?: unknown;
+      addressSummary?: unknown;
+      totalItemCount?: unknown;
+      items?: unknown;
+      challengeId?: unknown;
+      challengeSolution?: unknown;
+    };
+
+    if (typeof idempotencyKey !== 'string' || !SAFE_ID_REGEX.test(idempotencyKey)) {
+      res.status(400).json({ error: 'Valid idempotencyKey is required.' });
+      return;
+    }
+
+    const cleanFulfillment = fulfillmentType === 'collection' ? 'collection' : 'delivery';
+    const cleanAddress = typeof addressSummary === 'string' ? addressSummary.trim().slice(0, 350) : '';
+    const itemCount = Number(totalItemCount);
+    if (!cleanAddress || !Number.isFinite(itemCount) || itemCount < 1 || !Array.isArray(items) || items.length === 0) {
+      res.status(400).json({ error: 'Complete order items and delivery/collection details are required.' });
+      return;
+    }
+
+    const parsedItems = items
+      .filter((it): it is {
+        productId: string;
+        productType: string;
+        quantity: number;
+        selectedFlavour?: string;
+        selectedWeightLabel?: string;
+        selectedWeightGrams?: number;
+        scheduledDeliveryDate?: string;
+      } =>
+        Boolean(it) &&
+        typeof it === 'object' &&
+        typeof (it as { productId?: unknown }).productId === 'string' &&
+        typeof (it as { quantity?: unknown }).quantity === 'number'
+      )
+      .slice(0, 100);
+
+    if (parsedItems.length === 0) {
+      res.status(400).json({ error: 'Order must include at least one valid item.' });
+      return;
+    }
+
+    // Return existing idempotent order cleanly before applying repeat/burst penalties
+    const existing = getIdempotentOrder(user.firebaseUid, idempotencyKey);
+    if (existing) {
+      const fingerprint = computeCheckoutFingerprint({
+        customerUid: user.firebaseUid,
+        fulfillmentType: cleanFulfillment,
+        addressSummary: cleanAddress,
+        items: parsedItems,
+      });
+      if (existing.fingerprint === fingerprint) {
+        res.json({
+          ok: true,
+          idempotentReplay: true,
+          idempotencyKey,
+          orderId: existing.orderId,
+          paymentId: existing.paymentId,
+          razorpayOrderId: existing.razorpayOrderId || null,
+          status: existing.status,
+          reviewFlagged: false,
+          reviewFlagReason: '',
+          suspiciousScore: 0,
+        });
+        return;
+      }
+    }
+
+    const stockPrecheck = await precheckOrderItemsInventoryFromFirestore({
+      projectId: firebaseConfig.projectId,
+      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+      items: parsedItems,
+    });
+    if (stockPrecheck.ok === false) {
+      res.status(stockPrecheck.status).json({ error: stockPrecheck.error });
+      return;
+    }
+
+    const rateCheck = checkAndRecordCheckoutRateLimit(req, user.firebaseUid);
+    if (!rateCheck.allowed) {
+      res.status(rateCheck.status || 429).json({ error: rateCheck.error || 'Too many checkout attempts.' });
+      return;
+    }
+
+    if (rateCheck.requiresChallenge) {
+      const solved =
+        typeof challengeId === 'string' &&
+        typeof challengeSolution === 'string' &&
+        verifyCheckoutChallenge(challengeId, challengeSolution);
+      if (!solved) {
+        res.status(428).json({
+          requiresChallenge: true,
+          challenge: issueCheckoutChallenge(req),
+          error: 'Automated or burst traffic detected. Please complete the quick verification check.',
+        });
+        return;
+      }
+    }
+
+    const orderId = `ZK${Date.now().toString().slice(-6)}${crypto.randomInt(10, 99)}`;
+    const paymentId = `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    const fingerprint = computeCheckoutFingerprint({
+      customerUid: user.firebaseUid,
+      fulfillmentType: cleanFulfillment,
+      addressSummary: cleanAddress,
+      items: parsedItems,
+    });
+
+    const review = evaluateOrderReviewFlags({
+      req,
+      customerUid: user.firebaseUid,
+      fingerprint,
+      totalItemCount: Math.round(itemCount),
+      orderId,
+    });
+
+    upsertIdempotentOrder({
+      customerUid: user.firebaseUid,
+      key: idempotencyKey,
+      orderId,
+      paymentId,
+      fingerprint,
+      amountRupees: 0,
+      status: 'PREPARED',
+    });
+
+    res.json({
+      ok: true,
+      idempotentReplay: false,
+      idempotencyKey,
+      orderId,
+      paymentId,
+      reviewFlagged: review.reviewFlagged,
+      reviewFlagReason: review.reviewFlagReason,
+      suspiciousScore: review.suspiciousScore,
+    });
+  });
+
+  // --- Razorpay Order & Payment Verification (Server-Calculated Pricing) ---
+
+  async function incrementCouponUsageAfterPayment(
+    bearerToken: string,
+    couponCode: string
+  ): Promise<void> {
+    if (!couponCode) return;
+    const { docRoot } = getFirestorePaths();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const couponDoc = await fsGetDocument(
+        bearerToken,
+        `coupons/${encodeURIComponent(couponCode)}`
+      );
+      if (!couponDoc.ok) return;
+      const coupon = couponDoc.data;
+      const active = coupon.active === true;
+      const usageLimit = typeof coupon.usageLimit === 'number' ? coupon.usageLimit : 0;
+      const usedCount = typeof coupon.usedCount === 'number' ? coupon.usedCount : 0;
+      if (!active || (usageLimit > 0 && usedCount >= usageLimit)) {
+        return;
+      }
+      const commitRes = await fsCommitWrites(bearerToken, [
+        {
+          currentDocument: couponDoc.updateTime
+            ? { updateTime: couponDoc.updateTime }
+            : { exists: true },
+          updateMask: { fieldPaths: ['usedCount'] },
+          update: {
+            name: `${docRoot}/coupons/${couponCode}`,
+            fields: {
+              usedCount: { integerValue: String(usedCount + 1) },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+      ]);
+      if (commitRes.ok || (commitRes.status !== 409 && commitRes.status !== 412)) {
+        return;
+      }
+    }
+  }
+
+  async function finalizeVerifiedPaymentForOrder(params: {
+    req: express.Request;
+    res: express.Response;
+    fbToken: string;
+    actorUid: string;
+    isAdminActor: boolean;
+    orderId: string;
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature?: string;
+    skipSignatureCheck?: boolean;
+    via: 'verify' | 'reconcile';
+  }): Promise<boolean> {
+    const {
+      req,
+      res,
+      fbToken,
+      actorUid,
+      isAdminActor,
+      orderId,
+      razorpayOrderId,
+      razorpayPaymentId,
+      razorpaySignature,
+      skipSignatureCheck,
+      via,
+    } = params;
+
+    const rzpConfig = getRazorpayRuntimeConfig();
+    if (!rzpConfig.razorpayConfigured || rzpConfig.blockedTestInProd) {
+      res.status(503).json({
+        verified: false,
+        error: rzpConfig.blockedTestInProd
+          ? 'Razorpay test keys (rzp_test_*) are disabled in production. Configure live Razorpay keys.'
+          : 'RAZORPAY_KEY_SECRET is not configured on the server.',
+      });
+      return false;
+    }
+
+    const { keySecret } = rzpConfig;
+
+    const expectedOrder = getExpectedOrderPayment(orderId);
+    if (expectedOrder) {
+      if (
+        (!isAdminActor && expectedOrder.customerUid !== actorUid) ||
+        (expectedOrder.razorpayOrderId &&
+          razorpayOrderId &&
+          expectedOrder.razorpayOrderId !== razorpayOrderId)
+      ) {
+        logSecurityEvent({
+          req,
+          category: 'payment',
+          eventType: 'PAYMENT_ORDER_MISMATCH_BLOCKED',
+          severity: 'critical',
+          endpoint: req.originalUrl,
+          accountIdentifier: actorUid,
+          actionTaken: `Blocked mismatched Razorpay order ${razorpayOrderId} for order ${orderId}`,
+          result: 'Rejected (HTTP 403)',
+          suspicious: true,
+          notifyAdmin: true,
+        });
+        res.status(403).json({
+          verified: false,
+          error: 'Razorpay order does not match the customer order record.',
+        });
+        return false;
+      }
+    }
+
+    const existingRecord = getProcessedPayment(razorpayPaymentId);
+    if (existingRecord && existingRecord.orderId !== orderId) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'PAYMENT_REPLAY_BLOCKED',
+        severity: 'critical',
+        endpoint: req.originalUrl,
+        accountIdentifier: actorUid,
+        actionTaken: `Blocked duplicate reuse of Razorpay payment ${razorpayPaymentId} on order ${orderId}`,
+        result: 'Rejected (HTTP 409)',
+        suspicious: true,
+        notifyAdmin: true,
+      });
+      res.status(409).json({
+        verified: false,
+        error:
+          'Duplicate payment detected: this Razorpay payment ID was already used for another order.',
+      });
+      return false;
+    }
+
+    if (!skipSignatureCheck) {
+      const expectedSignature = crypto
+        .createHmac('sha256', keySecret)
+        .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+        .digest('hex');
+
+      const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+      const providedBuf = Buffer.from(razorpaySignature || '', 'utf8');
+
+      const isSignatureValid =
+        expectedBuf.length === providedBuf.length &&
+        crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+      if (!isSignatureValid) {
+        logSecurityEvent({
+          req,
+          category: 'payment',
+          eventType: 'RAZORPAY_INVALID_SIGNATURE',
+          severity: 'critical',
+          endpoint: req.originalUrl,
+          accountIdentifier: actorUid,
+          actionTaken: `Rejected invalid Razorpay signature for order ${orderId}`,
+          result: 'Rejected (HTTP 400)',
+          suspicious: true,
+          notifyAdmin: true,
+        });
+        res.status(400).json({
+          verified: false,
+          error: 'Razorpay payment signature verification failed.',
+        });
+        return false;
+      }
+    }
+
+    const orderDoc = await fsGetDocument(fbToken, `orders/${encodeURIComponent(orderId)}`);
+    if (!orderDoc.ok) {
+      res.status(orderDoc.status === 404 ? 404 : 502).json({
+        verified: false,
+        error: orderDoc.status === 404 ? 'Order record not found.' : 'Unable to load order record.',
+      });
+      return false;
+    }
+
+    const orderData = orderDoc.data;
+    const orderCustomerId = String(orderData.customerId || '');
+    if (!isAdminActor && orderCustomerId !== actorUid) {
+      res.status(403).json({
+        verified: false,
+        error: 'You are not authorized to verify this order.',
+      });
+      return false;
+    }
+
+    if (
+      orderData.adminRejected === true ||
+      orderData.status === 'REJECTED' ||
+      orderData.status === 'Cancelled' ||
+      orderData.status === 'REFUNDED' ||
+      orderData.status === 'REFUND PROCESSING'
+    ) {
+      res.status(409).json({ verified: false, error: 'Order is closed or rejected.' });
+      return false;
+    }
+
+    if (orderData.paymentStatus === 'successful' || orderData.paymentStatus === 'verified') {
+      if (orderData.razorpayPaymentId === razorpayPaymentId) {
+        res.json({
+          verified: true,
+          reconciled: via === 'reconcile',
+          alreadyVerified: true,
+          orderId,
+          status: String(orderData.status || 'PENDING ADMIN APPROVAL'),
+          paymentStatus: 'successful',
+          message: PENDING_APPROVAL_CUSTOMER_MESSAGE,
+          razorpayOrderId: String(orderData.razorpayOrderId || razorpayOrderId),
+          razorpayPaymentId,
+          verifiedAt: String(orderData.paymentVerifiedAt || new Date().toISOString()),
+        });
+        return true;
+      }
+      res.status(409).json({
+        verified: false,
+        error: 'A different payment has already been verified for this order.',
+      });
+      return false;
+    }
+
+    const orderFinalRupees = Number(orderData.finalAmount || expectedOrder?.amountRupees || 0);
+    const effectiveRzpOrderId =
+      razorpayOrderId ||
+      (typeof orderData.razorpayOrderId === 'string' ? orderData.razorpayOrderId : '');
+
+    const apiVerification = await verifyRazorpayPaymentViaApi({
+      razorpayPaymentId,
+      expectedRazorpayOrderId: effectiveRzpOrderId || undefined,
+      expectedZaikoraOrderId: orderId,
+      expectedAmountPaise: orderFinalRupees > 0 ? Math.round(orderFinalRupees * 100) : undefined,
+    });
+
+    if (apiVerification.ok === false) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'RAZORPAY_API_VERIFICATION_FAILED',
+        severity: 'critical',
+        endpoint: req.originalUrl,
+        accountIdentifier: actorUid,
+        actionTaken: `Razorpay Payments API verification failed for payment ${razorpayPaymentId} (Order ${orderId})`,
+        result: `Rejected (HTTP ${apiVerification.status})`,
+        suspicious: true,
+        notifyAdmin: true,
+        details: apiVerification.error,
+      });
+      res.status(apiVerification.status).json({
+        verified: false,
+        error: apiVerification.error,
+      });
+      return false;
+    }
+
+    const finalRazorpayOrderId =
+      effectiveRzpOrderId || apiVerification.orderIdFromRazorpay || '';
+
+    const openCheck = await checkRestaurantOpenFromFirestore({
+      projectId: firebaseConfig.projectId,
+      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+      bearerToken: fbToken,
+    });
+    const closedMidPayment = openCheck.ok === false && openCheck.closed === true;
+
+    const { projectId, databaseId, docRoot } = getFirestorePaths();
+    const itemsQuery = await runFirestoreQuery({
+      projectId,
+      databaseId,
+      collectionId: 'items',
+      parentRelativePath: `orders/${orderId}`,
+      limit: 100,
+      bearerToken: fbToken,
+    });
+    if (!itemsQuery.ok) {
+      res.status(502).json({
+        verified: false,
+        error: 'Unable to load ordered items for inventory verification.',
+      });
+      return false;
+    }
+
+    const aggregatedItems = new Map<
+      string,
+      { productId: string; productType: 'food' | 'cake'; qty: number; name: string }
+    >();
+    for (const item of itemsQuery.docs) {
+      const productId = typeof item.productId === 'string' ? item.productId : '';
+      const productType = item.productType === 'cake' ? 'cake' : 'food';
+      const qty = typeof item.quantity === 'number' ? Math.round(item.quantity) : 0;
+      const itemName = typeof item.name === 'string' && item.name ? item.name : productId;
+      if (!productId || qty < 1) continue;
+      const key = `${productType}:${productId}`;
+      const existingAgg = aggregatedItems.get(key);
+      aggregatedItems.set(key, {
+        productId,
+        productType,
+        qty: (existingAgg?.qty || 0) + qty,
+        name: existingAgg?.name || itemName,
+      });
+    }
+
+    const MAX_STOCK_COMMIT_ATTEMPTS = 4;
+    let commitSucceeded = false;
+    let lastCommitError = '';
+    let stockConflictMessage = '';
+    let latestOrderData = orderData;
+
+    for (let attempt = 0; attempt < MAX_STOCK_COMMIT_ATTEMPTS; attempt++) {
+      const freshOrderDoc =
+        attempt === 0
+          ? orderDoc
+          : await fsGetDocument(fbToken, `orders/${encodeURIComponent(orderId)}`);
+      if (!freshOrderDoc.ok) {
+        lastCommitError = freshOrderDoc.error || 'Unable to reload order document.';
+        break;
+      }
+      latestOrderData = freshOrderDoc.data;
+
+      if (
+        latestOrderData.paymentStatus === 'successful' &&
+        latestOrderData.razorpayPaymentId === razorpayPaymentId
+      ) {
+        commitSucceeded = true;
+        break;
+      }
+
+      const menuEntries = Array.from(aggregatedItems.values());
+      const menuDocs = await Promise.all(
+        menuEntries.map((entry) =>
+          fsGetDocument(
+            fbToken,
+            `${entry.productType === 'cake' ? 'cake_menu' : 'food_menu'}/${encodeURIComponent(entry.productId)}`
+          )
+        )
+      );
+
+      const limitedDeductions: Array<{
+        collection: 'food_menu' | 'cake_menu';
+        productId: string;
+        productName: string;
+        productType: 'food' | 'cake';
+        previousStock: number;
+        qty: number;
+        newStock: number;
+        stockUnit: string;
+        updateTime?: string;
+      }> = [];
+
+      stockConflictMessage = '';
+      for (let i = 0; i < menuEntries.length; i++) {
+        const entry = menuEntries[i];
+        const menuDoc = menuDocs[i];
+        if (!menuDoc.ok) {
+          if (menuDoc.status === 404) {
+            continue;
+          }
+          lastCommitError = menuDoc.error || `Unable to check stock for ${entry.name}.`;
+          break;
+        }
+        const norm = normalizeInventoryFields(menuDoc.data, {
+          isCake: entry.productType === 'cake',
+        });
+        const displayName =
+          typeof menuDoc.data.name === 'string' && menuDoc.data.name
+            ? menuDoc.data.name
+            : entry.name;
+
+        if (!norm.available) {
+          stockConflictMessage = `"${displayName}" just became unavailable while payment was completing.`;
+          break;
+        }
+        if (norm.stockMode === 'limited') {
+          if (norm.soldOut || norm.stockQuantity <= 0) {
+            stockConflictMessage = `"${displayName}" just sold out while your payment was being finalized.`;
+            break;
+          }
+          if (entry.qty > norm.stockQuantity) {
+            stockConflictMessage = `Only ${norm.stockQuantity} ${norm.stockUnit.toLowerCase()} remaining for "${displayName}" (ordered ${entry.qty}).`;
+            break;
+          }
+          limitedDeductions.push({
+            collection: entry.productType === 'cake' ? 'cake_menu' : 'food_menu',
+            productId: entry.productId,
+            productName: displayName,
+            productType: entry.productType,
+            previousStock: norm.stockQuantity,
+            qty: entry.qty,
+            newStock: Math.max(0, norm.stockQuantity - entry.qty),
+            stockUnit: norm.stockUnit,
+            updateTime: menuDoc.updateTime,
+          });
+        }
+      }
+
+      if (stockConflictMessage || lastCommitError) {
+        break;
+      }
+
+      const paymentDocId =
+        typeof latestOrderData.paymentId === 'string' && SAFE_ID_REGEX.test(latestOrderData.paymentId)
+          ? latestOrderData.paymentId
+          : `pay_${orderId}`;
+      const existingPaymentDoc = await fsGetDocument(
+        fbToken,
+        `payments/${encodeURIComponent(paymentDocId)}`
+      );
+      const tsBase = Date.now() + attempt * 10;
+      const histVerifiedId = `hist_verified_${tsBase}`;
+      const histPendingId = `hist_pending_${tsBase + 1}`;
+      const notifId = `notif_received_${tsBase + 2}`;
+
+      const orderMask = [
+        'paymentStatus',
+        'status',
+        'paymentId',
+        'razorpayOrderId',
+        'razorpayPaymentId',
+        'inventoryDeducted',
+        'inventoryRestored',
+      ];
+      const orderUpdateFields: Record<string, unknown> = {
+        paymentStatus: { stringValue: 'successful' },
+        status: { stringValue: 'PENDING ADMIN APPROVAL' },
+        paymentId: { stringValue: paymentDocId },
+        razorpayOrderId: { stringValue: finalRazorpayOrderId },
+        razorpayPaymentId: { stringValue: razorpayPaymentId },
+        inventoryDeducted: { booleanValue: true },
+        inventoryRestored: { booleanValue: false },
+      };
+
+      if (closedMidPayment) {
+        const existingReason =
+          typeof latestOrderData.reviewFlagReason === 'string'
+            ? latestOrderData.reviewFlagReason.trim()
+            : '';
+        const closedNote =
+          'Payment captured after restaurant closed — Admin must Accept or Reject with 100% refund.';
+        const mergedReason = existingReason
+          ? `${existingReason}; ${closedNote}`.slice(0, 298)
+          : closedNote;
+        orderMask.push('reviewFlagged', 'reviewFlagReason');
+        orderUpdateFields.reviewFlagged = { booleanValue: true };
+        orderUpdateFields.reviewFlagReason = { stringValue: mergedReason };
+      }
+
+      const targetCustomerId = orderCustomerId || actorUid;
+
+      const writes: Array<Record<string, unknown>> = [
+        {
+          currentDocument: freshOrderDoc.updateTime
+            ? { updateTime: freshOrderDoc.updateTime }
+            : { exists: true },
+          updateMask: { fieldPaths: orderMask },
+          update: {
+            name: `${docRoot}/orders/${orderId}`,
+            fields: orderUpdateFields,
+          },
+          updateTransforms: [
+            { fieldPath: 'paymentVerifiedAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'inventoryDeductedAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        },
+      ];
+
+      if (existingPaymentDoc.ok) {
+        const curPayStatus = String(existingPaymentDoc.data.status || '');
+        const hasValidExistingPaymentShape =
+          existingPaymentDoc.data.paymentId === paymentDocId &&
+          existingPaymentDoc.data.orderId === orderId &&
+          existingPaymentDoc.data.customerId === targetCustomerId &&
+          existingPaymentDoc.data.currency === 'INR' &&
+          typeof existingPaymentDoc.data.amount === 'number' &&
+          existingPaymentDoc.data.amount > 0 &&
+          Boolean(existingPaymentDoc.data.createdAt);
+        const shouldUpdatePaymentDoc =
+          hasValidExistingPaymentShape &&
+          (isAdminActor || curPayStatus === 'pending' || curPayStatus === 'failed');
+        if (shouldUpdatePaymentDoc) {
+          writes.push({
+            currentDocument: existingPaymentDoc.updateTime
+              ? { updateTime: existingPaymentDoc.updateTime }
+              : { exists: true },
+            updateMask: {
+              fieldPaths: [
+                'status',
+                'razorpayOrderId',
+                'razorpayPaymentId',
+                'signatureVerified',
+                'verifiedByServer',
+              ],
+            },
+            update: {
+              name: `${docRoot}/payments/${paymentDocId}`,
+              fields: {
+                status: { stringValue: 'successful' },
+                razorpayOrderId: { stringValue: finalRazorpayOrderId },
+                razorpayPaymentId: { stringValue: razorpayPaymentId },
+                signatureVerified: { booleanValue: true },
+                verifiedByServer: { booleanValue: true },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+      } else if (existingPaymentDoc.status === 404) {
+        const safePaymentAmount = Math.max(
+          1,
+          Math.round(Number(latestOrderData.finalAmount || orderFinalRupees || 1))
+        );
+        writes.push({
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/payments/${paymentDocId}`,
+            fields: {
+              paymentId: { stringValue: paymentDocId },
+              orderId: { stringValue: orderId },
+              customerId: { stringValue: targetCustomerId },
+              amount: { integerValue: String(safePaymentAmount) },
+              currency: { stringValue: 'INR' },
+              status: { stringValue: 'successful' },
+              razorpayOrderId: { stringValue: finalRazorpayOrderId },
+              razorpayPaymentId: { stringValue: razorpayPaymentId },
+              signatureVerified: { booleanValue: true },
+              verifiedByServer: { booleanValue: true },
+            },
+          },
+          updateTransforms: [
+            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        });
+      }
+
+      writes.push(
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/orders/${orderId}/status_history/${histVerifiedId}`,
+            fields: {
+              id: { stringValue: histVerifiedId },
+              orderId: { stringValue: orderId },
+              customerId: { stringValue: targetCustomerId },
+              status: { stringValue: 'PAYMENT VERIFIED' },
+              note: {
+                stringValue: `${via === 'reconcile' ? 'Razorpay payment reconciled by server' : 'Razorpay payment verified by server'} (${razorpayPaymentId}).`.slice(
+                  0,
+                  240
+                ),
+              },
+              updatedBy: { stringValue: actorUid },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/orders/${orderId}/status_history/${histPendingId}`,
+            fields: {
+              id: { stringValue: histPendingId },
+              orderId: { stringValue: orderId },
+              customerId: { stringValue: targetCustomerId },
+              status: { stringValue: 'PENDING ADMIN APPROVAL' },
+              note: {
+                stringValue: (closedMidPayment
+                  ? 'Payment received just as kitchen closed. Sent to Admin for approval or 100% refund.'
+                  : PENDING_APPROVAL_CUSTOMER_MESSAGE
+                ).slice(0, 240),
+              },
+              updatedBy: { stringValue: actorUid },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        }
+      );
+
+      // Customer notification can be created by owner or admin
+      writes.push({
+        currentDocument: { exists: false },
+        update: {
+          name: `${docRoot}/customers/${targetCustomerId}/notifications/${notifId}`,
+          fields: {
+            id: { stringValue: notifId },
+            customerId: { stringValue: targetCustomerId },
+            orderId: { stringValue: orderId },
+            title: { stringValue: 'Order Request Received' },
+            message: { stringValue: PENDING_APPROVAL_CUSTOMER_MESSAGE },
+            smsSent: { booleanValue: false },
+            smsStatusDetail: { stringValue: 'Awaiting kitchen review and confirmation.' },
+            read: { booleanValue: false },
+          },
+        },
+        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+      });
+
+      for (const d of limitedDeductions) {
+        const histId = `${orderId}_${d.productId}`.slice(0, 128);
+        writes.push(
+          {
+            currentDocument: d.updateTime ? { updateTime: d.updateTime } : { exists: true },
+            updateMask: {
+              fieldPaths: [
+                'stockQuantity',
+                'soldOut',
+                'lastStockUpdatedBy',
+                'lastStockOrderId',
+              ],
+            },
+            update: {
+              name: `${docRoot}/${d.collection}/${d.productId}`,
+              fields: {
+                stockQuantity: { integerValue: String(d.newStock) },
+                soldOut: { booleanValue: d.newStock === 0 },
+                lastStockUpdatedBy: { stringValue: actorUid },
+                lastStockOrderId: { stringValue: orderId },
+              },
+            },
+            updateTransforms: [
+              { fieldPath: 'lastStockUpdatedAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/stock_history/${histId}`,
+              fields: {
+                historyId: { stringValue: histId },
+                productId: { stringValue: d.productId },
+                productName: { stringValue: d.productName.slice(0, 120) },
+                productType: { stringValue: d.productType },
+                actionType: { stringValue: 'order_deduction' },
+                previousStock: { integerValue: String(d.previousStock) },
+                changeDelta: { integerValue: String(-d.qty) },
+                newStock: { integerValue: String(d.newStock) },
+                stockUnit: { stringValue: d.stockUnit },
+                stockMode: { stringValue: 'limited' },
+                orderId: { stringValue: orderId },
+                actorUid: { stringValue: actorUid },
+                reason: {
+                  stringValue: `Order ${orderId} verified payment deduction`.slice(0, 240),
+                },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          }
+        );
+      }
+
+      const commitRes = await fsCommitWrites(fbToken, writes);
+      if (commitRes.ok) {
+        commitSucceeded = true;
+        break;
+      }
+
+      const isPreconditionRetry = commitRes.status === 409 || commitRes.status === 412;
+      if (isPreconditionRetry && attempt < MAX_STOCK_COMMIT_ATTEMPTS - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 45 + attempt * 55));
+        continue;
+      }
+      if (commitRes.status === 403) {
+        const actorAdminDoc = await fsGetDocument(fbToken, `admins/${encodeURIComponent(actorUid)}`).catch(
+          () => ({ ok: false, status: 500, data: {} as Record<string, unknown> })
+        );
+        const writeTargets = writes
+          .map((w) => {
+            const name = (w as { update?: { name?: string } }).update?.name || '';
+            return name.split('/documents/')[1] || name;
+          })
+          .join(', ');
+        const diag = `actor=${actorUid}, isAdminActor=${isAdminActor}, fsAdminActive=${actorAdminDoc.ok && actorAdminDoc.data.active === true}, fsAdminRole=${String(actorAdminDoc.data.role || 'none')}, orderCustomer=${targetCustomerId}, orderState=${String(latestOrderData.status || '')}/${String(latestOrderData.paymentStatus || '')}, paymentDocStatus=${existingPaymentDoc.status}, targets=[${writeTargets}]`;
+        console.error('[PaymentFinalize 403]', diag, commitRes.error);
+        logSecurityEvent({
+          req,
+          category: 'payment',
+          eventType: 'PAYMENT_FIRESTORE_PERMISSION_DENIED',
+          severity: 'critical',
+          endpoint: req.originalUrl,
+          accountIdentifier: actorUid,
+          actionTaken: `Firestore 403 finalizing payment ${razorpayPaymentId} for order ${orderId}`,
+          result: 'Rejected (HTTP 403)',
+          suspicious: false,
+          notifyAdmin: true,
+          details: `${diag} :: ${commitRes.error || ''}`.slice(0, 480),
+        });
+        lastCommitError = `${commitRes.error || '403 PERMISSION_DENIED'} [${diag}]`;
+        break;
+      }
+      lastCommitError = commitRes.error || 'Firestore commit error';
+      break;
+    }
+
+    if (stockConflictMessage) {
+      const refundAmountRupees = Math.max(1, Math.round(orderFinalRupees));
+      const refundRes = await initiateRazorpayFullRefund({
+        razorpayPaymentId,
+        amountRupees: refundAmountRupees,
+        orderId,
+        reason: stockConflictMessage,
+        adminUid: 'SYSTEM_STOCK_GUARD',
+      });
+
+      if (refundRes.ok) {
+        const nowIso = new Date().toISOString();
+        upsertRefundRecord({
+          orderId,
+          refundId: refundRes.refundId,
+          razorpayPaymentId,
+          amountRupees: refundRes.amountRupees,
+          status: refundRes.refundStatus,
+          razorpayStatus: refundRes.razorpayRefundStatus,
+          reason: stockConflictMessage,
+          adminUid: 'SYSTEM_STOCK_GUARD',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          completedAt: refundRes.refundStatus === 'Refund Completed' ? nowIso : undefined,
+        });
+      }
+
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'PAYMENT_STOCK_CONFLICT_AUTO_REFUND',
+        severity: 'warning',
+        endpoint: req.originalUrl,
+        accountIdentifier: actorUid,
+        actionTaken: `Stock exhausted mid-payment for Order ${orderId}: ${stockConflictMessage}`,
+        result: refundRes.ok ? `Auto-refunded (${refundRes.refundId})` : 'Refund attempt logged',
+        suspicious: false,
+      });
+
+      res.status(409).json({
+        verified: false,
+        stockConflict: true,
+        refundInitiated: refundRes.ok,
+        refundId: refundRes.ok ? refundRes.refundId : null,
+        error: refundRes.ok
+          ? `${stockConflictMessage} Your payment has been automatically scheduled for a full refund (Ref: ${refundRes.refundId}).`
+          : `${stockConflictMessage} Please contact support with Payment ID ${razorpayPaymentId} for an immediate refund.`,
+      });
+      return false;
+    }
+
+    if (!commitSucceeded) {
+      res.status(502).json({
+        verified: false,
+        error: `Payment verified with Razorpay, but order status update failed: ${lastCommitError || 'Firestore commit error'}`,
+      });
+      return false;
+    }
+
+    // Increment coupon usage count only AFTER verified payment succeeds
+    const appliedCouponCode =
+      typeof latestOrderData.couponCode === 'string'
+        ? latestOrderData.couponCode.trim().toUpperCase()
+        : '';
+    if (appliedCouponCode) {
+      await incrementCouponUsageAfterPayment(fbToken, appliedCouponCode).catch(() => undefined);
+    }
+
+    const verifiedAt = new Date().toISOString();
+    recordProcessedPayment({
+      paymentId: razorpayPaymentId,
+      orderId,
+      razorpayOrderId: finalRazorpayOrderId,
+      amountRupees: orderFinalRupees,
+    });
+    updateIdempotentStatus(orderId, {
+      status: 'PENDING ADMIN APPROVAL',
+      razorpayOrderId: finalRazorpayOrderId,
+    });
+
+    logSecurityEvent({
+      req,
+      category: 'payment',
+      eventType: closedMidPayment
+        ? 'PAYMENT_VERIFIED_AFTER_CLOSE_FLAGGED'
+        : 'PAYMENT_VERIFIED_PENDING_ADMIN_APPROVAL',
+      severity: closedMidPayment ? 'warning' : 'info',
+      endpoint: req.originalUrl,
+      accountIdentifier: actorUid,
+      actionTaken: `${via === 'reconcile' ? 'Reconciled' : 'Verified'} payment ${razorpayPaymentId} via ${skipSignatureCheck ? 'Razorpay API' : 'HMAC + Razorpay API'}; moved Order ${orderId} to PENDING ADMIN APPROVAL${closedMidPayment ? ' (flagged: captured after close)' : ''}`,
+      result: 'PENDING ADMIN APPROVAL',
+      suspicious: false,
+      notifyAdmin: closedMidPayment,
+      notificationTitle: closedMidPayment
+        ? 'Paid Order Captured Right After Closing'
+        : undefined,
+    });
+
+    await syncVerifiedOrderToSalesRegister({
+      deps: accountingDeps,
+      bearerToken: fbToken,
+      orderId,
+      actorUid,
+    }).catch(() => undefined);
+
+    res.json({
+      verified: true,
+      reconciled: via === 'reconcile',
+      closedMidPayment,
+      orderId,
+      status: 'PENDING ADMIN APPROVAL',
+      paymentStatus: 'successful',
+      message: PENDING_APPROVAL_CUSTOMER_MESSAGE,
+      razorpayOrderId: finalRazorpayOrderId,
+      razorpayPaymentId,
+      verifiedAt,
+    });
+    return true;
+  }
+
+  const handleCreateOrder = async (req: express.Request, res: express.Response) => {
+    const user = await verifyRequestAuth(req);
+    if (!user) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'UNAUTHENTICATED_PAYMENT_ATTEMPT',
+        severity: 'warning',
+        endpoint: req.originalUrl,
+        actionTaken: 'Blocked unauthenticated Razorpay order creation',
+        result: 'Rejected (HTTP 401)',
+        suspicious: true,
+      });
+      res.status(401).json({ error: 'Authentication required to initiate payment.' });
+      return;
+    }
+
+    if (!user.firebaseIdToken || !user.firebaseUid) {
+      res.status(401).json({
+        error: 'Verified Firebase session header is required to create an order.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      orderId?: unknown;
+      paymentId?: unknown;
+      amount?: unknown;
+      amountInRupees?: unknown;
+      idempotencyKey?: unknown;
+      fulfillmentType?: unknown;
+      deliveryCommunity?: unknown;
+      deliveryAddressSummary?: unknown;
+      customerName?: unknown;
+      customerPhone?: unknown;
+      customerEmail?: unknown;
+      couponCode?: unknown;
+      reviewFlagged?: unknown;
+      reviewFlagReason?: unknown;
+      suspiciousScore?: unknown;
+      items?: unknown;
+    };
+
+    // Quick validation if caller explicitly supplied an invalid amount < 100 paise
+    if (body.amount !== undefined) {
+      const rawPaise = Number(body.amount);
+      if (!Number.isFinite(rawPaise) || rawPaise < 100) {
+        res.status(400).json({ error: 'Minimum payable amount for Razorpay is ₹1 (100 paise).' });
+        return;
+      }
+    }
+    if (body.amountInRupees !== undefined) {
+      const rawRupees = Number(body.amountInRupees);
+      if (!Number.isFinite(rawRupees) || rawRupees < 1) {
+        res.status(400).json({ error: 'Minimum payable amount for Razorpay is ₹1 (100 paise).' });
+        return;
+      }
+    }
+
+    const requestedOrderId =
+      typeof body.orderId === 'string' && SAFE_ID_REGEX.test(body.orderId)
+        ? body.orderId
+        : '';
+
+    const openCheck = await checkRestaurantOpenFromFirestore({
+      projectId: firebaseConfig.projectId,
+      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+      bearerToken: user.firebaseIdToken,
+    });
+    if (openCheck.ok === false) {
+      res.status(openCheck.status).json({
+        ok: false,
+        configured: true,
+        restaurantClosed: openCheck.closed,
+        error: openCheck.error,
+      });
+      return;
+    }
+
+    const rzpConfig = getRazorpayRuntimeConfig();
+    if (!rzpConfig.razorpayConfigured || rzpConfig.blockedTestInProd) {
+      if (rzpConfig.blockedTestInProd) {
+        logSecurityEvent({
+          req,
+          category: 'payment',
+          eventType: 'RAZORPAY_TEST_KEY_BLOCKED_IN_PROD',
+          severity: 'warning',
+          endpoint: req.originalUrl,
+          accountIdentifier: user.firebaseUid,
+          actionTaken: `Blocked production Razorpay test-key checkout attempt`,
+          result: 'Rejected (HTTP 503)',
+          suspicious: false,
+        });
+      }
+      res.status(503).json({
+        configured: false,
+        error: rzpConfig.blockedTestInProd
+          ? 'Razorpay test keys (rzp_test_*) are disabled in production. Configure live Razorpay keys.'
+          : 'Razorpay credentials (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) are not configured on the server.',
+      });
+      return;
+    }
+
+    const { keyId, keySecret } = rzpConfig;
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+
+    const hasCartItems = Array.isArray(body.items) && body.items.length > 0;
+
+    // Determine whether orderId already exists in Firestore (retry / pre-created draft) or we should create atomically
+    let existingOrderDoc: Awaited<ReturnType<typeof fsGetDocument>> | null = null;
+    if (requestedOrderId) {
+      const expectedExisting = getExpectedOrderPayment(requestedOrderId);
+      if (expectedExisting && expectedExisting.customerUid !== user.firebaseUid) {
+        res.status(403).json({ error: 'You are not authorized to pay for this order.' });
+        return;
+      }
+      existingOrderDoc = await fsGetDocument(
+        user.firebaseIdToken,
+        `orders/${encodeURIComponent(requestedOrderId)}`
+      );
+      if (!existingOrderDoc.ok && existingOrderDoc.status === 403 && !hasCartItems) {
+        res.status(403).json({ error: 'You are not authorized to pay for this order.' });
+        return;
+      }
+    }
+
+    const createNewOrderAtomically = (!existingOrderDoc || !existingOrderDoc.ok) && hasCartItems;
+
+    if (!createNewOrderAtomically && !requestedOrderId) {
+      res.status(400).json({ error: 'Either an existing orderId or cart items are required.' });
+      return;
+    }
+
+    if (createNewOrderAtomically) {
+      const cleanName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
+      const cleanPhone = typeof body.customerPhone === 'string' ? body.customerPhone.trim() : '';
+      const cleanAddress =
+        typeof body.deliveryAddressSummary === 'string'
+          ? body.deliveryAddressSummary.trim()
+          : '';
+      const fulfillmentType = body.fulfillmentType === 'collection' ? 'collection' : 'delivery';
+      const deliveryCommunity =
+        body.deliveryCommunity === 'brigade_eldorado' ||
+        body.deliveryCommunity === 'outside_eldorado' ||
+        body.deliveryCommunity === 'collection_gate'
+          ? body.deliveryCommunity
+          : fulfillmentType === 'collection'
+            ? 'collection_gate'
+            : 'brigade_eldorado';
+
+      if (cleanName.length < 1 || cleanPhone.length < 10 || cleanAddress.length < 1) {
+        res.status(400).json({
+          error: 'Customer name, valid mobile number, and delivery/collection address are required.',
+        });
+        return;
+      }
+
+      const rawItems = (body.items as Array<Record<string, unknown>>)
+        .filter(
+          (it) =>
+            it &&
+            typeof it === 'object' &&
+            typeof it.productId === 'string' &&
+            typeof it.quantity === 'number'
+        )
+        .slice(0, 100)
+        .map((it) => ({
+          productId: String(it.productId),
+          productType: it.productType === 'cake' ? 'cake' : 'food',
+          quantity: Number(it.quantity),
+          selectedFlavour: typeof it.selectedFlavour === 'string' ? it.selectedFlavour : undefined,
+          selectedWeightLabel:
+            typeof it.selectedWeightLabel === 'string' ? it.selectedWeightLabel : undefined,
+          selectedWeightGrams:
+            typeof it.selectedWeightGrams === 'number' ? Number(it.selectedWeightGrams) : undefined,
+          scheduledDeliveryDate:
+            typeof it.scheduledDeliveryDate === 'string' ? it.scheduledDeliveryDate : undefined,
+          originalPrice:
+            typeof it.originalPrice === 'number' ? Number(it.originalPrice) : undefined,
+        }));
+
+      const finalOrderId =
+        requestedOrderId ||
+        `ZK${Date.now().toString().slice(-6)}${crypto.randomInt(10, 99)}`;
+      const finalPaymentId =
+        typeof body.paymentId === 'string' && SAFE_ID_REGEX.test(body.paymentId)
+          ? body.paymentId
+          : `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+
+      const couponCodeStr =
+        typeof body.couponCode === 'string' ? body.couponCode.trim().toUpperCase() : '';
+
+      const pricingRes = await computeTrustedOrderPricingFromFirestore({
+        req,
+        bearerToken: user.firebaseIdToken,
+        customerUid: user.firebaseUid,
+        items: rawItems,
+        fulfillmentType,
+        couponCode: couponCodeStr,
+        projectId,
+        databaseId,
+        couponAlreadyIncremented: false,
+        orderIdForLogs: finalOrderId,
+      });
+
+      if (pricingRes.ok === false) {
+        res.status(pricingRes.status).json({
+          configured: true,
+          restaurantClosed: pricingRes.restaurantClosed,
+          stockConflict: pricingRes.stockConflict,
+          error: pricingRes.error,
+        });
+        return;
+      }
+
+      const pricing = pricingRes.pricing;
+      const amountPaise = Math.round(pricing.finalAmount * 100);
+      if (!Number.isFinite(amountPaise) || amountPaise < 100) {
+        res.status(400).json({ error: 'Minimum payable amount for Razorpay is ₹1 (100 paise).' });
+        return;
+      }
+
+      try {
+        const Razorpay = await getRazorpayCtor();
+        const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+        const rzpData = (await razorpay.orders.create({
+          amount: amountPaise,
+          currency: 'INR',
+          receipt: finalOrderId,
+          notes: {
+            zaikoraOrderId: finalOrderId,
+            customerUid: user.firebaseUid,
+            ...(typeof body.idempotencyKey === 'string' && body.idempotencyKey
+              ? { idempotencyKey: body.idempotencyKey.slice(0, 128) }
+              : {}),
+          },
+        })) as { id?: string; amount?: number; currency?: string };
+
+        if (!rzpData?.id) {
+          res.status(500).json({ configured: true, error: 'Failed to create Razorpay order.' });
+          return;
+        }
+
+        const { docRoot } = getFirestorePaths();
+        const nowStamp = Date.now();
+        const orderFields: Record<string, unknown> = {
+          orderId: { stringValue: finalOrderId },
+          customerId: { stringValue: user.firebaseUid },
+          customerName: { stringValue: cleanName.slice(0, 100) },
+          customerPhone: { stringValue: cleanPhone.slice(0, 20) },
+          fulfillmentType: { stringValue: fulfillmentType },
+          deliveryCommunity: { stringValue: deliveryCommunity },
+          deliveryAddressSummary: { stringValue: cleanAddress.slice(0, 350) },
+          deliveryRuleAcknowledged: { booleanValue: true },
+          displayedSubtotal: { integerValue: String(pricing.displayedSubtotal) },
+          autoDiscountTotal: { integerValue: String(pricing.autoDiscountTotal) },
+          couponDiscount: { integerValue: String(pricing.couponDiscount) },
+          deliveryCharge: { integerValue: String(pricing.deliveryCharge) },
+          handlingCharge: { integerValue: String(pricing.handlingCharge) },
+          additionalChargesTotal: { integerValue: String(pricing.additionalChargesTotal) },
+          appliedCharges: {
+            arrayValue: {
+              values: pricing.appliedCharges.slice(0, 20).map((c) => ({
+                mapValue: {
+                  fields: {
+                    id: { stringValue: String(c.id).slice(0, 64) },
+                    name: { stringValue: String(c.name).slice(0, 60) },
+                    type: { stringValue: c.type === 'percentage' ? 'percentage' : 'fixed' },
+                    appliesOn: {
+                      stringValue: c.appliesOn === 'delivery_only' ? 'delivery_only' : 'all',
+                    },
+                    rate: Number.isInteger(c.rate)
+                      ? { integerValue: String(c.rate) }
+                      : { doubleValue: Number(c.rate) },
+                    calculatedAmount: {
+                      integerValue: String(Math.max(0, Math.round(Number(c.calculatedAmount)))),
+                    },
+                    isFree: { booleanValue: Boolean(c.isFree) },
+                  },
+                },
+              })),
+            },
+          },
+          finalAmount: { integerValue: String(pricing.finalAmount) },
+          totalItemCount: { integerValue: String(pricing.totalItemCount) },
+          itemsPreview: { stringValue: pricing.itemsPreview },
+          paymentStatus: { stringValue: 'pending' },
+          paymentId: { stringValue: finalPaymentId },
+          razorpayOrderId: { stringValue: rzpData.id },
+          status: { stringValue: 'PAYMENT PENDING' },
+          estimatedPrepMinutes: { integerValue: String(pricing.safePrepMinutes) },
+          prepCalculationMethod: { stringValue: pricing.prepCalculationMethod },
+          adminAccepted: { booleanValue: false },
+          adminRejected: { booleanValue: false },
+          inventoryDeducted: { booleanValue: false },
+        };
+
+        if (pricing.hasPreOrderItems) {
+          orderFields.hasPreOrderItems = { booleanValue: true };
+          if (pricing.preOrderDatesSummary) {
+            orderFields.preOrderDatesSummary = {
+              stringValue: pricing.preOrderDatesSummary.slice(0, 160),
+            };
+          }
+        }
+        if (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) {
+          orderFields.idempotencyKey = { stringValue: body.idempotencyKey.trim().slice(0, 128) };
+        }
+        const cleanEmail =
+          typeof body.customerEmail === 'string' && body.customerEmail.trim()
+            ? body.customerEmail.trim().slice(0, 160)
+            : '';
+        if (cleanEmail) {
+          orderFields.customerEmail = { stringValue: cleanEmail };
+        }
+        if (pricing.couponCode && pricing.couponDiscount > 0) {
+          orderFields.couponCode = { stringValue: pricing.couponCode };
+        }
+        if (body.reviewFlagged === true) {
+          orderFields.reviewFlagged = { booleanValue: true };
+          if (typeof body.reviewFlagReason === 'string' && body.reviewFlagReason.trim()) {
+            orderFields.reviewFlagReason = {
+              stringValue: body.reviewFlagReason.trim().slice(0, 300),
+            };
+          }
+          if (typeof body.suspiciousScore === 'number') {
+            orderFields.suspiciousScore = {
+              integerValue: String(
+                Math.min(100, Math.max(0, Math.round(body.suspiciousScore)))
+              ),
+            };
+          }
+        }
+
+        const writes: Array<Record<string, unknown>> = [
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/orders/${finalOrderId}`,
+              fields: orderFields,
+            },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+        ];
+
+        pricing.normalizedItems.forEach((item, index) => {
+          const itemDocId = `item_${index + 1}_${nowStamp}`;
+          const itemFields: Record<string, unknown> = {
+            id: { stringValue: itemDocId },
+            orderId: { stringValue: finalOrderId },
+            customerId: { stringValue: user.firebaseUid! },
+            productId: { stringValue: item.productId },
+            productType: { stringValue: item.productType },
+            name: { stringValue: item.name },
+            quantityLabel: { stringValue: item.quantityLabel },
+            quantity: { integerValue: String(item.quantity) },
+            originalPrice: { integerValue: String(item.originalPrice) },
+            displayedPrice: { integerValue: String(item.displayedPrice) },
+            autoDiscountPerUnit: { integerValue: String(item.autoDiscountPerUnit) },
+            prepTimeMinutes: { integerValue: String(item.prepTimeMinutes) },
+            lineTotal: { integerValue: String(item.lineTotal) },
+          };
+          if (item.selectedFlavour) {
+            itemFields.selectedFlavour = { stringValue: item.selectedFlavour };
+          }
+          if (item.selectedWeightLabel) {
+            itemFields.selectedWeightLabel = {
+              stringValue: item.selectedWeightLabel.slice(0, 60),
+            };
+          }
+          if (typeof item.selectedWeightGrams === 'number' && Number.isFinite(item.selectedWeightGrams)) {
+            itemFields.selectedWeightGrams = {
+              integerValue: String(Math.round(item.selectedWeightGrams)),
+            };
+          }
+          if (item.scheduledDeliveryDate) {
+            itemFields.scheduledDeliveryDate = {
+              stringValue: item.scheduledDeliveryDate.slice(0, 10),
+            };
+          }
+          writes.push({
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/orders/${finalOrderId}/items/${itemDocId}`,
+              fields: itemFields,
+            },
+          });
+        });
+
+        const histId = `hist_pending_pay_${nowStamp}`;
+        writes.push(
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/orders/${finalOrderId}/status_history/${histId}`,
+              fields: {
+                id: { stringValue: histId },
+                orderId: { stringValue: finalOrderId },
+                customerId: { stringValue: user.firebaseUid },
+                status: { stringValue: 'PAYMENT PENDING' },
+                note: {
+                  stringValue: 'Order draft recorded. Awaiting full Razorpay payment completion.',
+                },
+                updatedBy: { stringValue: user.firebaseUid },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/payments/${finalPaymentId}`,
+              fields: {
+                paymentId: { stringValue: finalPaymentId },
+                orderId: { stringValue: finalOrderId },
+                customerId: { stringValue: user.firebaseUid },
+                amount: { integerValue: String(pricing.finalAmount) },
+                currency: { stringValue: 'INR' },
+                status: { stringValue: 'pending' },
+                razorpayOrderId: { stringValue: rzpData.id },
+                signatureVerified: { booleanValue: false },
+                verifiedByServer: { booleanValue: false },
+              },
+            },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          }
+        );
+
+        const commitRes = await fsCommitWrites(user.firebaseIdToken, writes);
+        if (!commitRes.ok) {
+          res.status(commitRes.status === 403 ? 403 : 502).json({
+            configured: true,
+            error:
+              commitRes.status === 403
+                ? 'Could not record order draft due to account/permission checks. Please refresh and sign in again.'
+                : `Unable to save order draft: ${commitRes.error || 'Firestore commit error'}`,
+          });
+          return;
+        }
+
+        setExpectedOrderPayment({
+          orderId: finalOrderId,
+          customerUid: user.firebaseUid,
+          amountRupees: pricing.finalAmount,
+          razorpayOrderId: rzpData.id,
+        });
+        updateIdempotentStatus(finalOrderId, {
+          status: 'PAYMENT PENDING',
+          razorpayOrderId: rzpData.id,
+        });
+
+        logSecurityEvent({
+          req,
+          category: 'payment',
+          eventType: 'RAZORPAY_ORDER_CREATED',
+          severity: 'info',
+          endpoint: req.originalUrl,
+          accountIdentifier: user.firebaseUid,
+          actionTaken: `Created order ${finalOrderId} (₹${pricing.finalAmount}) and Razorpay order ${rzpData.id}`,
+          result: 'Success',
+          suspicious: false,
+        });
+
+        res.json({
+          ok: true,
+          configured: true,
+          id: rzpData.id,
+          order_id: rzpData.id,
+          razorpayOrderId: rzpData.id,
+          zaikoraOrderId: finalOrderId,
+          paymentId: finalPaymentId,
+          receipt: finalOrderId,
+          amount: rzpData.amount ?? amountPaise,
+          amountInRupees: pricing.finalAmount,
+          currency: rzpData.currency || 'INR',
+          keyId,
+        });
+        return;
+      } catch (err) {
+        const rzpErr = err as {
+          statusCode?: number;
+          error?: { description?: string };
+          message?: string;
+        };
+        const statusCode = rzpErr?.statusCode === 401 ? 401 : 500;
+        const errMessage =
+          rzpErr?.error?.description ||
+          (err instanceof Error ? err.message : 'Unable to reach Razorpay API.');
+        logSecurityEvent({
+          req,
+          category: 'payment',
+          eventType: 'RAZORPAY_ORDER_CREATION_FAILED',
+          severity: statusCode === 401 ? 'critical' : 'warning',
+          endpoint: req.originalUrl,
+          accountIdentifier: user.firebaseUid,
+          actionTaken: `Razorpay order creation failed for ${finalOrderId}`,
+          result: `${statusCode}: ${errMessage}`.slice(0, 200),
+          suspicious: false,
+        });
+        res.status(statusCode).json({
+          configured: statusCode !== 401,
+          error: errMessage,
+        });
+        return;
+      }
+    }
+
+    // Existing Firestore draft or retry path
+    const verifiedPricing = await verifyAndComputeOrderAmountFromFirestore({
+      req,
+      bearerToken: user.firebaseIdToken,
+      customerUid: user.firebaseUid,
+      orderId: requestedOrderId,
+      clientAmountInRupees: body.amountInRupees,
+      projectId,
+      databaseId,
+    });
+
+    if (verifiedPricing.ok === false) {
+      res.status(verifiedPricing.status).json({
+        configured: true,
+        restaurantClosed: verifiedPricing.restaurantClosed,
+        stockConflict: verifiedPricing.stockConflict,
+        error: verifiedPricing.error,
+      });
+      return;
+    }
+
+    const amount = verifiedPricing.verifiedAmountRupees;
+    const existingOrderData = verifiedPricing.existingOrder;
+    const amountPaise = Math.round(amount * 100);
+    if (!Number.isFinite(amountPaise) || amountPaise < 100) {
+      res.status(400).json({ error: 'Minimum payable amount for Razorpay is ₹1 (100 paise).' });
+      return;
+    }
+
+    const existingExpected = getExpectedOrderPayment(requestedOrderId);
+    const isFailedRetry =
+      existingOrderData.paymentStatus === 'failed' ||
+      existingOrderData.status === 'PAYMENT FAILED';
+    const reusableRzpId =
+      !isFailedRetry &&
+      ((existingExpected &&
+        existingExpected.customerUid === user.firebaseUid &&
+        existingExpected.amountRupees === amount &&
+        existingExpected.razorpayOrderId) ||
+        (typeof existingOrderData.razorpayOrderId === 'string' &&
+        existingOrderData.razorpayOrderId.trim()
+          ? existingOrderData.razorpayOrderId.trim()
+          : ''));
+
+    if (reusableRzpId) {
+      setExpectedOrderPayment({
+        orderId: requestedOrderId,
+        customerUid: user.firebaseUid,
+        amountRupees: amount,
+        razorpayOrderId: reusableRzpId,
+      });
+      res.json({
+        ok: true,
+        configured: true,
+        id: reusableRzpId,
+        order_id: reusableRzpId,
+        razorpayOrderId: reusableRzpId,
+        zaikoraOrderId: requestedOrderId,
+        paymentId:
+          typeof existingOrderData.paymentId === 'string' ? existingOrderData.paymentId : undefined,
+        receipt: requestedOrderId,
+        amount: amountPaise,
+        amountInRupees: amount,
+        currency: 'INR',
+        keyId,
+        reusedExisting: true,
+      });
+      return;
+    }
+
+    try {
+      const Razorpay = await getRazorpayCtor();
+      const razorpay = new Razorpay({
+        key_id: keyId,
+        key_secret: keySecret,
+      });
+
+      const rzpData = (await razorpay.orders.create({
+        amount: amountPaise,
+        currency: 'INR',
+        receipt: requestedOrderId,
+        notes: {
+          zaikoraOrderId: requestedOrderId,
+          customerUid: user.firebaseUid,
+          ...(typeof body.idempotencyKey === 'string' && body.idempotencyKey
+            ? { idempotencyKey: body.idempotencyKey.slice(0, 128) }
+            : {}),
+        },
+      })) as {
+        id?: string;
+        amount?: number;
+        currency?: string;
+      };
+
+      if (!rzpData || !rzpData.id) {
+        logSecurityEvent({
+          req,
+          category: 'payment',
+          eventType: 'RAZORPAY_ORDER_CREATION_FAILED',
+          severity: 'warning',
+          endpoint: req.originalUrl,
+          accountIdentifier: user.firebaseUid,
+          actionTaken: `Razorpay rejected order creation for ${requestedOrderId}`,
+          result: 'Missing order ID',
+          suspicious: false,
+        });
+        res.status(500).json({
+          configured: true,
+          error: 'Failed to create Razorpay order.',
+        });
+        return;
+      }
+
+      // Persist new razorpayOrderId into Firestore orders & payments documents cleanly
+      const { docRoot } = getFirestorePaths();
+      const persistWrites: Array<Record<string, unknown>> = [
+        {
+          currentDocument: { exists: true },
+          updateMask: { fieldPaths: ['razorpayOrderId', 'paymentStatus', 'status'] },
+          update: {
+            name: `${docRoot}/orders/${requestedOrderId}`,
+            fields: {
+              razorpayOrderId: { stringValue: rzpData.id },
+              paymentStatus: { stringValue: 'pending' },
+              status: { stringValue: 'PAYMENT PENDING' },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+      ];
+      if (
+        typeof existingOrderData.paymentId === 'string' &&
+        SAFE_ID_REGEX.test(existingOrderData.paymentId)
+      ) {
+        persistWrites.push({
+          currentDocument: { exists: true },
+          updateMask: { fieldPaths: ['razorpayOrderId', 'status'] },
+          update: {
+            name: `${docRoot}/payments/${existingOrderData.paymentId}`,
+            fields: {
+              razorpayOrderId: { stringValue: rzpData.id },
+              status: { stringValue: 'pending' },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+        });
+      }
+      await fsCommitWrites(user.firebaseIdToken, persistWrites).catch(() => undefined);
+
+      setExpectedOrderPayment({
+        orderId: requestedOrderId,
+        customerUid: user.firebaseUid,
+        amountRupees: amount,
+        razorpayOrderId: rzpData.id,
+      });
+      updateIdempotentStatus(requestedOrderId, {
+        status: 'PAYMENT PENDING',
+        razorpayOrderId: rzpData.id,
+      });
+
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'RAZORPAY_ORDER_CREATED',
+        severity: 'info',
+        endpoint: req.originalUrl,
+        accountIdentifier: user.firebaseUid,
+        actionTaken: `Verified order ${requestedOrderId} pricing (₹${amount}) and created Razorpay order ${rzpData.id}`,
+        result: 'Success',
+        suspicious: false,
+      });
+
+      res.json({
+        ok: true,
+        configured: true,
+        id: rzpData.id,
+        order_id: rzpData.id,
+        razorpayOrderId: rzpData.id,
+        zaikoraOrderId: requestedOrderId,
+        paymentId:
+          typeof existingOrderData.paymentId === 'string' ? existingOrderData.paymentId : undefined,
+        receipt: requestedOrderId,
+        amount: rzpData.amount ?? amountPaise,
+        amountInRupees: amount,
+        currency: rzpData.currency || 'INR',
+        keyId,
+      });
+    } catch (err) {
+      const rzpErr = err as {
+        statusCode?: number;
+        error?: { description?: string };
+        message?: string;
+      };
+      const statusCode = rzpErr?.statusCode === 401 ? 401 : 500;
+      const errMessage =
+        rzpErr?.error?.description ||
+        (err instanceof Error ? err.message : 'Unable to reach Razorpay API.');
+
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'RAZORPAY_ORDER_CREATION_FAILED',
+        severity: statusCode === 401 ? 'critical' : 'warning',
+        endpoint: req.originalUrl,
+        accountIdentifier: user.firebaseUid,
+        actionTaken: `Razorpay order creation failed for ${requestedOrderId}`,
+        result: `${statusCode}: ${errMessage}`.slice(0, 200),
+        suspicious: false,
+      });
+
+      res.status(statusCode).json({
+        configured: statusCode !== 401,
+        error: errMessage,
+      });
+    }
+  };
+
+  app.post('/api/payments/create-order', handleCreateOrder);
+  app.post('/api/create-order', handleCreateOrder);
+
+  const handleVerifyPayment = async (req: express.Request, res: express.Response) => {
+    const user = await verifyRequestAuth(req);
+    if (!user || !user.firebaseUid || !user.firebaseIdToken) {
+      res.status(401).json({ error: 'Authenticated Firebase session is required to verify payment.' });
+      return;
+    }
+
+    const rawBody = (req.body || {}) as Record<string, unknown>;
+    const razorpay_order_id = rawBody.razorpay_order_id ?? rawBody.razorpayOrderId;
+    const razorpay_payment_id = rawBody.razorpay_payment_id ?? rawBody.razorpayPaymentId;
+    const razorpay_signature = rawBody.razorpay_signature ?? rawBody.razorpaySignature;
+    const orderId = rawBody.orderId;
+
+    if (
+      typeof razorpay_order_id !== 'string' ||
+      typeof razorpay_payment_id !== 'string' ||
+      typeof razorpay_signature !== 'string' ||
+      !razorpay_order_id.trim() ||
+      !razorpay_payment_id.trim() ||
+      !razorpay_signature.trim()
+    ) {
+      res.status(400).json({ verified: false, error: 'Missing required Razorpay verification fields.' });
+      return;
+    }
+
+    let resolvedOrderId =
+      typeof orderId === 'string' && SAFE_ID_REGEX.test(orderId) ? orderId : '';
+
+    if (!resolvedOrderId) {
+      // Fallback: resolve internal ZK orderId from webhook store or Razorpay Order receipt
+      const webhookMatch = getWebhookPaymentOutcome(razorpay_order_id);
+      if (webhookMatch?.zaikoraOrderId && SAFE_ID_REGEX.test(webhookMatch.zaikoraOrderId)) {
+        resolvedOrderId = webhookMatch.zaikoraOrderId;
+      } else {
+        const rzpCfg = getRazorpayRuntimeConfig();
+        if (rzpCfg.razorpayConfigured && !rzpCfg.blockedTestInProd) {
+          try {
+            const authToken = Buffer.from(`${rzpCfg.keyId}:${rzpCfg.keySecret}`).toString('base64');
+            const rzpOrderRes = await fetch(
+              `https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpay_order_id)}`,
+              { headers: { Authorization: `Basic ${authToken}` } }
+            );
+            if (rzpOrderRes.ok) {
+              const rzpOrderJson = (await rzpOrderRes.json()) as {
+                receipt?: string;
+                notes?: { zaikoraOrderId?: string };
+              };
+              const candidate = rzpOrderJson.notes?.zaikoraOrderId || rzpOrderJson.receipt || '';
+              if (SAFE_ID_REGEX.test(candidate)) {
+                resolvedOrderId = candidate;
+              }
+            }
+          } catch {
+            // Fall through to 400 below if unresolvable
+          }
+        }
+      }
+    }
+
+    if (!resolvedOrderId || !SAFE_ID_REGEX.test(resolvedOrderId)) {
+      res.status(400).json({ verified: false, error: 'Valid orderId could not be resolved.' });
+      return;
+    }
+
+    await finalizeVerifiedPaymentForOrder({
+      req,
+      res,
+      fbToken: user.firebaseIdToken,
+      actorUid: user.firebaseUid,
+      isAdminActor: false,
+      orderId: resolvedOrderId,
+      razorpayOrderId: razorpay_order_id.trim(),
+      razorpayPaymentId: razorpay_payment_id.trim(),
+      razorpaySignature: razorpay_signature.trim(),
+      skipSignatureCheck: false,
+      via: 'verify',
+    });
+  };
+
+  app.post('/api/payments/verify', handleVerifyPayment);
+  app.post('/api/verify-payment', handleVerifyPayment);
+
+  app.post('/api/payments/reconcile', async (req, res) => {
+    // Allow either dual-auth Admin (with Firestore active admin continuity fallback) OR authenticated customer owning the order
+    let fbToken = '';
+    let actorUid = '';
+    let isAdminActor = false;
+
+    const adminResolved = await resolveAdminSessionWithFirestoreFallback(req, {
+      allowedRoles: ['super_admin', 'admin', 'manager'],
+      requireFirebaseToken: true,
+    });
+    if (adminResolved.ok) {
+      fbToken = adminResolved.fbToken;
+      actorUid = adminResolved.session.uid;
+      isAdminActor = true;
+    }
+
+    if (!fbToken) {
+      const user = await verifyRequestAuth(req);
+      if (!user?.firebaseUid || !user.firebaseIdToken) {
+        res.status(401).json({ ok: false, error: 'Authentication required to reconcile payment.' });
+        return;
+      }
+      fbToken = user.firebaseIdToken;
+      actorUid = user.firebaseUid;
+    }
+
+    const { orderId, razorpayOrderId: rawRzpOrderId } = (req.body || {}) as {
+      orderId?: unknown;
+      razorpayOrderId?: unknown;
+    };
+
+    if (typeof orderId !== 'string' || !SAFE_ID_REGEX.test(orderId)) {
+      res.status(400).json({ ok: false, error: 'Valid orderId is required.' });
+      return;
+    }
+
+    const orderDoc = await fsGetDocument(fbToken, `orders/${encodeURIComponent(orderId)}`);
+    if (!orderDoc.ok) {
+      res.status(orderDoc.status === 404 ? 404 : 502).json({
+        ok: false,
+        error: orderDoc.status === 404 ? 'Order not found.' : 'Unable to load order.',
+      });
+      return;
+    }
+
+    const orderData = orderDoc.data;
+    if (!isAdminActor && orderData.customerId !== actorUid) {
+      res.status(403).json({ ok: false, error: 'Access denied for this order.' });
+      return;
+    }
+
+    if (orderData.paymentStatus === 'successful' || orderData.paymentStatus === 'verified') {
+      res.json({
+        ok: true,
+        reconciled: true,
+        alreadyVerified: true,
+        verified: true,
+        orderId,
+        status: String(orderData.status || 'PENDING ADMIN APPROVAL'),
+        paymentStatus: 'successful',
+        razorpayOrderId: String(orderData.razorpayOrderId || ''),
+        razorpayPaymentId: String(orderData.razorpayPaymentId || ''),
+      });
+      return;
+    }
+
+    if (
+      orderData.adminRejected === true ||
+      orderData.status === 'REJECTED' ||
+      orderData.status === 'Cancelled' ||
+      orderData.status === 'REFUNDED' ||
+      orderData.status === 'REFUND PROCESSING'
+    ) {
+      res.json({
+        ok: true,
+        reconciled: false,
+        orderId,
+        status: String(orderData.status || 'REJECTED'),
+        paymentStatus: String(orderData.paymentStatus || 'failed'),
+      });
+      return;
+    }
+
+    const rzpOrderIdCandidate =
+      (typeof rawRzpOrderId === 'string' && rawRzpOrderId.trim()) ||
+      (typeof orderData.razorpayOrderId === 'string' && orderData.razorpayOrderId.trim()) ||
+      getExpectedOrderPayment(orderId)?.razorpayOrderId ||
+      '';
+
+    // Check local verified webhook record first
+    const webhookOutcome = getWebhookPaymentOutcome(rzpOrderIdCandidate, orderId);
+    if (
+      webhookOutcome &&
+      (webhookOutcome.status === 'captured' || webhookOutcome.status === 'authorized') &&
+      webhookOutcome.razorpayPaymentId
+    ) {
+      await finalizeVerifiedPaymentForOrder({
+        req,
+        res,
+        fbToken,
+        actorUid,
+        isAdminActor,
+        orderId,
+        razorpayOrderId: webhookOutcome.razorpayOrderId || rzpOrderIdCandidate,
+        razorpayPaymentId: webhookOutcome.razorpayPaymentId,
+        skipSignatureCheck: true,
+        via: 'reconcile',
+      });
+      return;
+    }
+
+    // Query Razorpay Orders & Payments REST API directly
+    const lookupRes = await fetchRazorpayOrderPaymentsViaApi({
+      razorpayOrderId: rzpOrderIdCandidate || undefined,
+      zaikoraOrderId: orderId,
+    });
+
+    if (lookupRes.ok === false) {
+      res.status(lookupRes.status).json({
+        ok: false,
+        reconciled: false,
+        error: lookupRes.error,
+      });
+      return;
+    }
+
+    const lookup = lookupRes.lookup;
+    if ((lookup.foundCaptured || lookup.foundAuthorized) && lookup.paymentId) {
+      await finalizeVerifiedPaymentForOrder({
+        req,
+        res,
+        fbToken,
+        actorUid,
+        isAdminActor,
+        orderId,
+        razorpayOrderId: lookup.razorpayOrderId || rzpOrderIdCandidate,
+        razorpayPaymentId: lookup.paymentId,
+        skipSignatureCheck: true,
+        via: 'reconcile',
+      });
+      return;
+    }
+
+    if (lookup.foundFailed) {
+      if (orderData.paymentStatus === 'pending') {
+        const { docRoot } = getFirestorePaths();
+        const histId = `hist_failed_${Date.now()}`;
+        const failMsg = (lookup.failureReason || 'Payment failed at Razorpay gateway.').slice(0, 230);
+        const failWrites: Array<Record<string, unknown>> = [
+          {
+            currentDocument: { exists: true },
+            updateMask: {
+              fieldPaths: ['paymentStatus', 'status', 'razorpayOrderId', 'razorpayPaymentId'],
+            },
+            update: {
+              name: `${docRoot}/orders/${orderId}`,
+              fields: {
+                paymentStatus: { stringValue: 'failed' },
+                status: { stringValue: 'PAYMENT FAILED' },
+                razorpayOrderId: { stringValue: lookup.razorpayOrderId || rzpOrderIdCandidate },
+                razorpayPaymentId: { stringValue: lookup.paymentId || '' },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/orders/${orderId}/status_history/${histId}`,
+              fields: {
+                id: { stringValue: histId },
+                orderId: { stringValue: orderId },
+                customerId: { stringValue: String(orderData.customerId || actorUid) },
+                status: { stringValue: 'PAYMENT FAILED' },
+                note: { stringValue: failMsg },
+                updatedBy: { stringValue: actorUid },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ];
+        if (typeof orderData.paymentId === 'string' && SAFE_ID_REGEX.test(orderData.paymentId)) {
+          failWrites.push({
+            currentDocument: { exists: true },
+            updateMask: {
+              fieldPaths: [
+                'status',
+                'razorpayOrderId',
+                'razorpayPaymentId',
+                'signatureVerified',
+                'verifiedByServer',
+                'failureReason',
+              ],
+            },
+            update: {
+              name: `${docRoot}/payments/${orderData.paymentId}`,
+              fields: {
+                status: { stringValue: 'failed' },
+                razorpayOrderId: { stringValue: lookup.razorpayOrderId || rzpOrderIdCandidate },
+                razorpayPaymentId: { stringValue: lookup.paymentId || '' },
+                signatureVerified: { booleanValue: false },
+                verifiedByServer: { booleanValue: false },
+                failureReason: { stringValue: failMsg },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+        await fsCommitWrites(fbToken, failWrites).catch(() => undefined);
+      }
+
+      res.json({
+        ok: true,
+        reconciled: false,
+        orderId,
+        status: 'PAYMENT FAILED',
+        paymentStatus: 'failed',
+        razorpayOrderId: lookup.razorpayOrderId || rzpOrderIdCandidate,
+        razorpayPaymentId: lookup.paymentId,
+        error: lookup.failureReason || 'Payment failed at Razorpay gateway.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      reconciled: false,
+      orderId,
+      status: String(orderData.status || 'PAYMENT PENDING'),
+      paymentStatus: String(orderData.paymentStatus || 'pending'),
+      razorpayOrderId: lookup.razorpayOrderId || rzpOrderIdCandidate,
+      message: 'No completed payment found on Razorpay yet.',
+    });
+  });
+
+  app.post('/api/payments/mark-failed', async (req, res) => {
+    const user = await verifyRequestAuth(req);
+    if (!user?.firebaseUid || !user.firebaseIdToken) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+
+    const { orderId, reason, razorpayOrderId, razorpayPaymentId } = req.body as {
+      orderId?: unknown;
+      reason?: unknown;
+      razorpayOrderId?: unknown;
+      razorpayPaymentId?: unknown;
+    };
+
+    if (typeof orderId !== 'string' || !SAFE_ID_REGEX.test(orderId)) {
+      res.status(400).json({ ok: false, error: 'Valid orderId is required.' });
+      return;
+    }
+
+    const cleanReason =
+      typeof reason === 'string' && reason.trim()
+        ? reason.trim().slice(0, 230)
+        : 'Payment was cancelled or failed before completion.';
+
+    const orderDoc = await fsGetDocument(user.firebaseIdToken, `orders/${encodeURIComponent(orderId)}`);
+    if (!orderDoc.ok) {
+      res.status(orderDoc.status).json({ ok: false, error: 'Order not found.' });
+      return;
+    }
+    const orderData = orderDoc.data;
+    if (orderData.customerId !== user.firebaseUid) {
+      res.status(403).json({ ok: false, error: 'Access denied.' });
+      return;
+    }
+    if (orderData.paymentStatus !== 'pending' && orderData.paymentStatus !== 'failed') {
+      res.status(409).json({ ok: false, error: 'Payment for this order is already completed or closed.' });
+      return;
+    }
+
+    const { docRoot } = getFirestorePaths();
+    const orderFieldPaths = ['paymentStatus', 'status'];
+    const orderFields: Record<string, unknown> = {
+      paymentStatus: { stringValue: 'failed' },
+      status: { stringValue: 'PAYMENT FAILED' },
+    };
+    if (typeof razorpayOrderId === 'string' && razorpayOrderId) {
+      orderFieldPaths.push('razorpayOrderId');
+      orderFields.razorpayOrderId = { stringValue: razorpayOrderId.slice(0, 128) };
+    }
+    if (typeof razorpayPaymentId === 'string' && razorpayPaymentId) {
+      orderFieldPaths.push('razorpayPaymentId');
+      orderFields.razorpayPaymentId = { stringValue: razorpayPaymentId.slice(0, 128) };
+    }
+
+    const histId = `hist_failed_${Date.now()}`;
+    const writes: Array<Record<string, unknown>> = [
+      {
+        currentDocument: { exists: true },
+        updateMask: { fieldPaths: orderFieldPaths },
+        update: {
+          name: `${docRoot}/orders/${orderId}`,
+          fields: orderFields,
+        },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+      {
+        currentDocument: { exists: false },
+        update: {
+          name: `${docRoot}/orders/${orderId}/status_history/${histId}`,
+          fields: {
+            id: { stringValue: histId },
+            orderId: { stringValue: orderId },
+            customerId: { stringValue: user.firebaseUid },
+            status: { stringValue: 'PAYMENT FAILED' },
+            note: { stringValue: cleanReason },
+            updatedBy: { stringValue: user.firebaseUid },
+          },
+        },
+        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+    ];
+
+    if (typeof orderData.paymentId === 'string' && SAFE_ID_REGEX.test(orderData.paymentId)) {
+      const payFieldPaths = ['status', 'signatureVerified', 'verifiedByServer', 'failureReason'];
+      const payFields: Record<string, unknown> = {
+        status: { stringValue: 'failed' },
+        signatureVerified: { booleanValue: false },
+        verifiedByServer: { booleanValue: false },
+        failureReason: { stringValue: cleanReason },
+      };
+      if (typeof razorpayOrderId === 'string' && razorpayOrderId) {
+        payFieldPaths.push('razorpayOrderId');
+        payFields.razorpayOrderId = { stringValue: razorpayOrderId.slice(0, 128) };
+      }
+      if (typeof razorpayPaymentId === 'string' && razorpayPaymentId) {
+        payFieldPaths.push('razorpayPaymentId');
+        payFields.razorpayPaymentId = { stringValue: razorpayPaymentId.slice(0, 128) };
+      }
+      writes.push({
+        currentDocument: { exists: true },
+        updateMask: { fieldPaths: payFieldPaths },
+        update: {
+          name: `${docRoot}/payments/${orderData.paymentId}`,
+          fields: payFields,
+        },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      });
+    }
+
+    const commitRes = await fsCommitWrites(user.firebaseIdToken, writes);
+    if (!commitRes.ok) {
+      res.status(502).json({ ok: false, error: commitRes.error || 'Unable to record failed payment.' });
+      return;
+    }
+
+    updateIdempotentStatus(orderId, { status: 'PAYMENT FAILED' });
+
+    logSecurityEvent({
+      req,
+      category: 'payment',
+      eventType: 'ORDER_PAYMENT_FAILED',
+      severity: 'info',
+      endpoint: '/api/payments/mark-failed',
+      accountIdentifier: user.firebaseUid,
+      actionTaken: `Recorded PAYMENT FAILED for order ${orderId}`,
+      result: 'PAYMENT FAILED',
+      suspicious: false,
+      details: cleanReason,
+    });
+
+    res.json({ ok: true, orderId, status: 'PAYMENT FAILED' });
+  });
+
+  const handleRazorpayWebhook = (req: express.Request, res: express.Response) => {
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim();
+    if (!webhookSecret) {
+      res.status(503).json({ error: 'RAZORPAY_WEBHOOK_SECRET is not configured.' });
+      return;
+    }
+
+    const signature = req.headers['x-razorpay-signature'];
+    const eventId = req.headers['x-razorpay-event-id'];
+    const reqWithRaw = req as express.Request & { rawBody?: Buffer; rawLambdaBody?: Buffer };
+    const rawBody =
+      reqWithRaw.rawBody ||
+      reqWithRaw.rawLambdaBody ||
+      (Buffer.isBuffer(req.body)
+        ? req.body
+        : typeof req.body === 'string'
+          ? Buffer.from(req.body, 'utf8')
+          : undefined);
+
+    if (typeof signature !== 'string' || !rawBody) {
+      res.status(400).json({ error: 'Missing webhook signature or payload.' });
+      return;
+    }
+
+    const expectedSignature = crypto
+      .createHmac('sha256', webhookSecret)
+      .update(rawBody)
+      .digest('hex');
+
+    const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+    const providedBuf = Buffer.from(signature, 'utf8');
+
+    if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'RAZORPAY_WEBHOOK_INVALID_SIGNATURE',
+        severity: 'critical',
+        endpoint: req.originalUrl,
+        accountIdentifier: 'webhook',
+        actionTaken: 'Rejected Razorpay webhook with invalid HMAC signature',
+        result: 'Rejected (HTTP 400)',
+        suspicious: true,
+        notifyAdmin: true,
+      });
+      res.status(400).json({ error: 'Invalid Razorpay webhook signature.' });
+      return;
+    }
+
+    if (typeof eventId === 'string' && hasProcessedWebhookEvent(eventId)) {
+      res.json({ status: 'duplicate_ignored' });
+      return;
+    }
+
+    let parsedBody: Record<string, unknown> = {};
+    if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+      parsedBody = req.body as Record<string, unknown>;
+    } else {
+      try {
+        parsedBody = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
+      } catch {
+        parsedBody = {};
+      }
+    }
+
+    if (typeof eventId === 'string') {
+      markProcessedWebhookEvent(eventId);
+    }
+
+    const payload = parsedBody as {
+      event?: string;
+      payload?: {
+        payment?: {
+          entity?: {
+            id?: string;
+            order_id?: string;
+            amount?: number;
+            status?: string;
+            error_description?: string;
+            notes?: { zaikoraOrderId?: string };
+          };
+        };
+        order?: {
+          entity?: {
+            id?: string;
+            receipt?: string;
+            amount?: number;
+            status?: string;
+            notes?: { zaikoraOrderId?: string };
+          };
+        };
+        refund?: {
+          entity?: {
+            id?: string;
+            payment_id?: string;
+            amount?: number;
+            status?: string;
+            notes?: { zaikoraOrderId?: string };
+          };
+        };
+      };
+    };
+
+    const paymentEntity = payload.payload?.payment?.entity;
+    const orderEntity = payload.payload?.order?.entity;
+    const refundEntity = payload.payload?.refund?.entity;
+    const zaikoraOrderId =
+      paymentEntity?.notes?.zaikoraOrderId ||
+      orderEntity?.notes?.zaikoraOrderId ||
+      orderEntity?.receipt ||
+      refundEntity?.notes?.zaikoraOrderId;
+
+    if (zaikoraOrderId && typeof paymentEntity?.amount === 'number') {
+      const expectedOrder = getExpectedOrderPayment(zaikoraOrderId);
+      if (expectedOrder && expectedOrder.amountRupees * 100 !== paymentEntity.amount) {
+        logSecurityEvent({
+          req,
+          category: 'payment',
+          eventType: 'WEBHOOK_AMOUNT_MISMATCH',
+          severity: 'critical',
+          endpoint: req.originalUrl,
+          accountIdentifier: zaikoraOrderId,
+          actionTaken: `Webhook amount mismatch for ${zaikoraOrderId}: expected ${expectedOrder.amountRupees * 100}p, got ${paymentEntity.amount}p`,
+          result: 'Flagged',
+          suspicious: true,
+          notifyAdmin: true,
+        });
+      }
+    }
+
+    if (paymentEntity?.id || orderEntity?.id) {
+      const rzpOrderId = paymentEntity?.order_id || orderEntity?.id || '';
+      const outcomeStatus =
+        payload.event === 'order.paid'
+          ? 'captured'
+          : payload.event === 'payment.failed'
+            ? 'failed'
+            : paymentEntity?.status || orderEntity?.status || 'received';
+
+      recordWebhookPaymentOutcome({
+        event: payload.event || 'unknown',
+        razorpayPaymentId: paymentEntity?.id || '',
+        razorpayOrderId: rzpOrderId,
+        zaikoraOrderId,
+        status: outcomeStatus,
+        amountPaise: paymentEntity?.amount || orderEntity?.amount || 0,
+        failureReason: paymentEntity?.error_description,
+      });
+
+      if (outcomeStatus === 'captured' && paymentEntity?.id && zaikoraOrderId) {
+        recordProcessedPayment({
+          paymentId: paymentEntity.id,
+          orderId: zaikoraOrderId,
+          razorpayOrderId: rzpOrderId,
+          amountRupees: Math.round((paymentEntity.amount || 0) / 100),
+        });
+      }
+    }
+
+    // Sync local refund record if Razorpay webhook reports refund status updates
+    if (refundEntity?.id) {
+      const tracked = getRefundByOrderOrPayment(
+        zaikoraOrderId || '',
+        refundEntity.payment_id
+      );
+      if (tracked) {
+        const mappedStatus =
+          refundEntity.status === 'processed'
+            ? 'Refund Completed'
+            : refundEntity.status === 'failed'
+              ? 'Refund Rejected'
+              : 'Refund Processing';
+        upsertRefundRecord({
+          ...tracked,
+          refundId: refundEntity.id,
+          status: mappedStatus,
+          razorpayStatus: refundEntity.status || tracked.razorpayStatus,
+          updatedAt: new Date().toISOString(),
+          completedAt:
+            refundEntity.status === 'processed' ? new Date().toISOString() : tracked.completedAt,
+        });
+      }
+    }
+
+    recentWebhookLogs.unshift({
+      eventId: typeof eventId === 'string' ? eventId : `evt_${Date.now()}`,
+      event: payload.event || 'unknown',
+      orderId: zaikoraOrderId,
+      paymentId: paymentEntity?.id || refundEntity?.payment_id,
+      status: refundEntity?.status || paymentEntity?.status || orderEntity?.status || 'received',
+      receivedAt: new Date().toISOString(),
+    });
+    if (recentWebhookLogs.length > 50) {
+      recentWebhookLogs.pop();
+    }
+
+    logSecurityEvent({
+      req,
+      category: 'payment',
+      eventType: 'RAZORPAY_WEBHOOK_PROCESSED',
+      severity: 'info',
+      endpoint: req.originalUrl,
+      accountIdentifier:
+        zaikoraOrderId || paymentEntity?.id || orderEntity?.id || refundEntity?.id || 'webhook',
+      actionTaken: `Processed verified Razorpay webhook (${payload.event || 'unknown'})`,
+      result: refundEntity?.status || paymentEntity?.status || orderEntity?.status || 'ok',
+      suspicious: false,
+    });
+
+    res.json({ status: 'ok' });
+  };
+
+  app.post('/api/payments/webhook', handleRazorpayWebhook);
+  app.post('/api/webhook', handleRazorpayWebhook);
+
+  app.get('/api/payments/webhook-events', async (req, res) => {
+    const resolved = await resolveAdminSessionWithFirestoreFallback(req);
+    if (resolved.ok === false) {
+      res.status(resolved.status).json({ error: resolved.error });
+      return;
+    }
+    res.json({ events: recentWebhookLogs });
+  });
+
+  // --- Admin Order Approval, Rejection & Refund Sync ---
+
+  async function verifyAdminDualAuth(
+    req: express.Request,
+    res: express.Response
+  ): Promise<{ adminSession: AccountingAuthSession; fbToken: string } | null> {
+    const resolved = await resolveAdminSessionWithFirestoreFallback(req, {
+      allowedRoles: ['super_admin', 'admin', 'manager'],
+      requireFirebaseToken: true,
+    });
+    if (resolved.ok === false) {
+      if (resolved.status === 401) {
+        logSecurityEvent({
+          req,
+          category: 'admin',
+          eventType: 'UNAUTHORISED_ADMIN_API_ACCESS',
+          severity: 'warning',
+          endpoint: req.originalUrl,
+          actionTaken: `Blocked unauthenticated access to protected admin endpoint ${req.path}`,
+          result: 'Rejected (HTTP 401)',
+          suspicious: true,
+        });
+      }
+      res.status(resolved.status).json({ error: resolved.error });
+      return null;
+    }
+    return { adminSession: resolved.session, fbToken: resolved.fbToken };
+  }
+
+  app.post('/api/admin/orders/:orderId/accept', async (req, res) => {
+    const auth = await verifyAdminDualAuth(req, res);
+    if (!auth) return;
+
+    const orderId = req.params.orderId;
+    if (!SAFE_ID_REGEX.test(orderId)) {
+      res.status(400).json({ accepted: false, error: 'Invalid orderId.' });
+      return;
+    }
+
+    const orderDoc = await fsGetDocument(auth.fbToken, `orders/${encodeURIComponent(orderId)}`);
+    if (!orderDoc.ok) {
+      res.status(orderDoc.status === 404 ? 404 : 502).json({
+        accepted: false,
+        error: orderDoc.status === 404 ? 'Order not found.' : 'Unable to load order.',
+      });
+      return;
+    }
+
+    const order = orderDoc.data;
+    if (order.adminRejected === true || order.status === 'REJECTED' || order.status === 'Cancelled' || order.status === 'REFUNDED' || order.status === 'REFUND PROCESSING') {
+      res.status(409).json({ accepted: false, error: 'This order was already rejected or closed.' });
+      return;
+    }
+    if (order.adminAccepted === true) {
+      res.json({ accepted: true, alreadyAccepted: true, orderId, status: String(order.status || 'CONFIRMED') });
+      return;
+    }
+
+    // Re-verify payment server-side before allowing kitchen acceptance
+    if (order.paymentStatus !== 'successful' && order.paymentStatus !== 'verified') {
+      res.status(400).json({
+        accepted: false,
+        error: `Cannot accept order while payment status is "${String(order.paymentStatus || 'pending')}". Payment must be verified first.`,
+      });
+      return;
+    }
+
+    const rzpPaymentId = typeof order.razorpayPaymentId === 'string' ? order.razorpayPaymentId.trim() : '';
+    const rzpOrderId = typeof order.razorpayOrderId === 'string' ? order.razorpayOrderId.trim() : '';
+    if (!rzpPaymentId) {
+      res.status(400).json({
+        accepted: false,
+        error: 'Cannot accept order: Razorpay payment transaction reference is missing.',
+      });
+      return;
+    }
+
+    const processedPay = getProcessedPayment(rzpPaymentId);
+    if (processedPay && processedPay.orderId !== orderId) {
+      res.status(409).json({
+        accepted: false,
+        error: 'Payment transaction reference conflicts with another order.',
+      });
+      return;
+    }
+
+    const finalAmountRupees = Number(order.finalAmount || 0);
+    const liveVerify = await verifyRazorpayPaymentViaApi({
+      razorpayPaymentId: rzpPaymentId,
+      expectedRazorpayOrderId: rzpOrderId || undefined,
+      expectedAmountPaise: finalAmountRupees > 0 ? Math.round(finalAmountRupees * 100) : undefined,
+    });
+    if (liveVerify.ok === false) {
+      res.status(liveVerify.status).json({
+        accepted: false,
+        error: `Payment verification check failed before acceptance: ${liveVerify.error}`,
+      });
+      return;
+    }
+
+    const { estimatedPrepMinutes, note } = (req.body || {}) as {
+      estimatedPrepMinutes?: unknown;
+      note?: unknown;
+    };
+    const prepMinutes =
+      Number.isInteger(Number(estimatedPrepMinutes)) && Number(estimatedPrepMinutes) >= 1 && Number(estimatedPrepMinutes) <= 1440
+        ? Number(estimatedPrepMinutes)
+        : Number(order.estimatedPrepMinutes || 30);
+    const acceptNote =
+      typeof note === 'string' && note.trim()
+        ? note.trim().slice(0, 240)
+        : ORDER_ACCEPTED_NOTIFICATION_MESSAGE;
+
+    const notificationDetail = 'Live in-website notification delivered.';
+
+    const { projectId, databaseId, docRoot } = getFirestorePaths();
+    const customerId = String(order.customerId || '');
+    const needDefensiveDeduct = order.inventoryDeducted !== true;
+    const aggregatedAcceptItems = new Map<
+      string,
+      { productId: string; productType: 'food' | 'cake'; qty: number; name: string }
+    >();
+
+    if (needDefensiveDeduct) {
+      const itemsQuery = await runFirestoreQuery({
+        projectId,
+        databaseId,
+        collectionId: 'items',
+        parentRelativePath: `orders/${orderId}`,
+        limit: 100,
+        bearerToken: auth.fbToken,
+      });
+      if (itemsQuery.ok) {
+        for (const item of itemsQuery.docs) {
+          const productId = typeof item.productId === 'string' ? item.productId : '';
+          const productType = item.productType === 'cake' ? 'cake' : 'food';
+          const qty = typeof item.quantity === 'number' ? Math.round(item.quantity) : 0;
+          const itemName = typeof item.name === 'string' && item.name ? item.name : productId;
+          if (!productId || qty < 1) continue;
+          const key = `${productType}:${productId}`;
+          const prev = aggregatedAcceptItems.get(key);
+          aggregatedAcceptItems.set(key, {
+            productId,
+            productType,
+            qty: (prev?.qty || 0) + qty,
+            name: prev?.name || itemName,
+          });
+        }
+      }
+    }
+
+    let acceptCommitOk = false;
+    let acceptCommitErr = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const freshOrderDoc =
+        attempt === 0
+          ? orderDoc
+          : await fsGetDocument(auth.fbToken, `orders/${encodeURIComponent(orderId)}`);
+      if (!freshOrderDoc.ok) {
+        acceptCommitErr = freshOrderDoc.error || 'Unable to load order.';
+        break;
+      }
+      const curOrder = freshOrderDoc.data;
+      if (curOrder.adminAccepted === true) {
+        res.json({
+          accepted: true,
+          alreadyAccepted: true,
+          orderId,
+          status: String(curOrder.status || 'CONFIRMED'),
+        });
+        return;
+      }
+
+      const histId = `hist_confirmed_${Date.now() + attempt}`;
+      const notifId = `notif_confirmed_${Date.now() + attempt}`;
+      const orderMask = ['status', 'adminAccepted', 'adminAcceptedBy', 'estimatedPrepMinutes'];
+      const orderFields: Record<string, unknown> = {
+        status: { stringValue: 'CONFIRMED' },
+        adminAccepted: { booleanValue: true },
+        adminAcceptedBy: { stringValue: auth.adminSession.uid },
+        estimatedPrepMinutes: { integerValue: String(prepMinutes) },
+      };
+      const orderTransforms: Array<Record<string, unknown>> = [
+        { fieldPath: 'adminAcceptedAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ];
+
+      const extraInventoryWrites: Array<Record<string, unknown>> = [];
+      if (curOrder.inventoryDeducted !== true && aggregatedAcceptItems.size > 0) {
+        const entries = Array.from(aggregatedAcceptItems.values());
+        const menuDocs = await Promise.all(
+          entries.map((entry) =>
+            fsGetDocument(
+              auth.fbToken,
+              `${entry.productType === 'cake' ? 'cake_menu' : 'food_menu'}/${encodeURIComponent(entry.productId)}`
+            )
+          )
+        );
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          const menuDoc = menuDocs[i];
+          if (!menuDoc.ok) continue;
+          const norm = normalizeInventoryFields(menuDoc.data, {
+            isCake: entry.productType === 'cake',
+          });
+          if (norm.stockMode === 'limited') {
+            if (norm.stockQuantity < entry.qty) {
+              res.status(409).json({
+                accepted: false,
+                error: `Insufficient remaining stock for "${entry.name}" (${norm.stockQuantity} left, order needs ${entry.qty}). Reject order or restock first.`,
+              });
+              return;
+            }
+            const newStock = Math.max(0, norm.stockQuantity - entry.qty);
+            const histStockId = `${orderId}_${entry.productId}`.slice(0, 128);
+            const col = entry.productType === 'cake' ? 'cake_menu' : 'food_menu';
+            extraInventoryWrites.push(
+              {
+                currentDocument: menuDoc.updateTime
+                  ? { updateTime: menuDoc.updateTime }
+                  : { exists: true },
+                updateMask: {
+                  fieldPaths: [
+                    'stockQuantity',
+                    'soldOut',
+                    'lastStockUpdatedBy',
+                    'lastStockOrderId',
+                  ],
+                },
+                update: {
+                  name: `${docRoot}/${col}/${entry.productId}`,
+                  fields: {
+                    stockQuantity: { integerValue: String(newStock) },
+                    soldOut: { booleanValue: newStock === 0 },
+                    lastStockUpdatedBy: { stringValue: auth.adminSession.uid },
+                    lastStockOrderId: { stringValue: orderId },
+                  },
+                },
+                updateTransforms: [
+                  { fieldPath: 'lastStockUpdatedAt', setToServerValue: 'REQUEST_TIME' },
+                  { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+                ],
+              },
+              {
+                currentDocument: { exists: false },
+                update: {
+                  name: `${docRoot}/stock_history/${histStockId}`,
+                  fields: {
+                    historyId: { stringValue: histStockId },
+                    productId: { stringValue: entry.productId },
+                    productName: { stringValue: entry.name.slice(0, 120) },
+                    productType: { stringValue: entry.productType },
+                    actionType: { stringValue: 'order_deduction' },
+                    previousStock: { integerValue: String(norm.stockQuantity) },
+                    changeDelta: { integerValue: String(-entry.qty) },
+                    newStock: { integerValue: String(newStock) },
+                    stockUnit: { stringValue: norm.stockUnit },
+                    stockMode: { stringValue: 'limited' },
+                    orderId: { stringValue: orderId },
+                    actorUid: { stringValue: auth.adminSession.uid },
+                    reason: { stringValue: `Order ${orderId} admin-accept stock deduction`.slice(0, 240) },
+                  },
+                },
+                updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+              }
+            );
+          }
+        }
+        orderMask.push('inventoryDeducted', 'inventoryRestored');
+        orderFields.inventoryDeducted = { booleanValue: true };
+        orderFields.inventoryRestored = { booleanValue: false };
+        orderTransforms.push({ fieldPath: 'inventoryDeductedAt', setToServerValue: 'REQUEST_TIME' });
+      }
+
+      const writes: Array<Record<string, unknown>> = [
+        {
+          currentDocument: freshOrderDoc.updateTime
+            ? { updateTime: freshOrderDoc.updateTime }
+            : { exists: true },
+          updateMask: { fieldPaths: orderMask },
+          update: {
+            name: `${docRoot}/orders/${orderId}`,
+            fields: orderFields,
+          },
+          updateTransforms: orderTransforms,
+        },
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/orders/${orderId}/status_history/${histId}`,
+            fields: {
+              id: { stringValue: histId },
+              orderId: { stringValue: orderId },
+              customerId: { stringValue: customerId },
+              status: { stringValue: 'CONFIRMED' },
+              note: { stringValue: acceptNote },
+              updatedBy: { stringValue: auth.adminSession.uid },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+        ...extraInventoryWrites,
+      ];
+
+      if (customerId) {
+        writes.push({
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/customers/${customerId}/notifications/${notifId}`,
+            fields: {
+              id: { stringValue: notifId },
+              customerId: { stringValue: customerId },
+              orderId: { stringValue: orderId },
+              title: { stringValue: 'Order Confirmed by ZAIKORA KITCHENS' },
+              message: { stringValue: ORDER_ACCEPTED_NOTIFICATION_MESSAGE },
+              smsSent: { booleanValue: false },
+              smsStatusDetail: { stringValue: notificationDetail },
+              read: { booleanValue: false },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        });
+      }
+
+      const commitRes = await fsCommitWrites(auth.fbToken, writes);
+      if (commitRes.ok) {
+        acceptCommitOk = true;
+        break;
+      }
+      if ((commitRes.status === 409 || commitRes.status === 412) && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 45 + attempt * 50));
+        continue;
+      }
+      acceptCommitErr = commitRes.error || 'commit error';
+      break;
+    }
+
+    if (!acceptCommitOk) {
+      res.status(502).json({
+        accepted: false,
+        error: `Unable to confirm order in Firestore: ${acceptCommitErr || 'commit error'}`,
+      });
+      return;
+    }
+
+    updateIdempotentStatus(orderId, { status: 'CONFIRMED' });
+    logAdminAuditAction({
+      req,
+      adminUid: auth.adminSession.uid,
+      action: 'ACCEPT_ORDER',
+      target: orderId,
+      details: `Confirmed verified order ${orderId} (prep ${prepMinutes}m, payment ${rzpPaymentId})`,
+    });
+
+    await Promise.allSettled([
+      syncVerifiedOrderToSalesRegister({
+        deps: accountingDeps,
+        bearerToken: auth.fbToken,
+        orderId,
+        actorUid: auth.adminSession.uid,
+      }),
+      deductRecipeInventoryForConfirmedOrder({
+        deps: accountingDeps,
+        bearerToken: auth.fbToken,
+        orderId,
+        actorUid: auth.adminSession.uid,
+      }),
+    ]);
+
+    res.json({
+      accepted: true,
+      orderId,
+      status: 'CONFIRMED',
+      estimatedPrepMinutes: prepMinutes,
+    });
+  });
+
+  app.post('/api/admin/orders/:orderId/reject', async (req, res) => {
+    const auth = await verifyAdminDualAuth(req, res);
+    if (!auth) return;
+
+    const orderId = req.params.orderId;
+    if (!SAFE_ID_REGEX.test(orderId)) {
+      res.status(400).json({ rejected: false, error: 'Invalid orderId.' });
+      return;
+    }
+
+    const { reason } = (req.body || {}) as { reason?: unknown };
+    const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, 295) : '';
+    if (cleanReason.length < 3) {
+      res.status(400).json({
+        rejected: false,
+        error: 'Please enter a rejection reason (at least 3 characters) before rejecting this order.',
+      });
+      return;
+    }
+
+    const orderDoc = await fsGetDocument(auth.fbToken, `orders/${encodeURIComponent(orderId)}`);
+    if (!orderDoc.ok) {
+      res.status(orderDoc.status === 404 ? 404 : 502).json({
+        rejected: false,
+        error: orderDoc.status === 404 ? 'Order not found.' : 'Unable to load order.',
+      });
+      return;
+    }
+
+    const order = orderDoc.data;
+    if (
+      order.adminRejected === true ||
+      order.status === 'REJECTED' ||
+      order.status === 'REFUND PROCESSING' ||
+      order.status === 'REFUNDED' ||
+      order.status === 'DELIVERED' ||
+      order.status === 'COLLECTED' ||
+      order.status === 'Delivered / Collected' ||
+      order.status === 'Cancelled'
+    ) {
+      res.status(409).json({
+        rejected: false,
+        error: `Order is already in terminal state "${String(order.status || 'rejected')}".`,
+      });
+      return;
+    }
+
+    const rzpPaymentId = typeof order.razorpayPaymentId === 'string' ? order.razorpayPaymentId.trim() : '';
+    const existingRefund = getRefundByOrderOrPayment(orderId, rzpPaymentId || undefined);
+    if (existingRefund) {
+      res.status(409).json({
+        rejected: false,
+        error: `A refund (${existingRefund.refundId}) has already been initiated for this order/payment.`,
+      });
+      return;
+    }
+
+    const isPaid =
+      (order.paymentStatus === 'successful' || order.paymentStatus === 'verified') &&
+      Boolean(rzpPaymentId);
+
+    let finalOrderStatus: 'REJECTED' | 'REFUND PROCESSING' | 'REFUNDED' = 'REJECTED';
+    let finalPaymentStatus: string = String(order.paymentStatus || 'failed');
+    let refundId = '';
+    let refundStatus: 'Refund Processing' | 'Refund Completed' | undefined;
+    let refundAmount = 0;
+
+    if (isPaid) {
+      const amountRupees = Math.max(1, Math.round(Number(order.finalAmount || 0)));
+      const refundRes = await initiateRazorpayFullRefund({
+        razorpayPaymentId: rzpPaymentId,
+        amountRupees,
+        orderId,
+        reason: cleanReason,
+        adminUid: auth.adminSession.uid,
+      });
+
+      if (refundRes.ok === false) {
+        res.status(refundRes.status).json({
+          rejected: false,
+          error: refundRes.error,
+        });
+        return;
+      }
+
+      refundId = refundRes.refundId;
+      refundStatus = refundRes.refundStatus;
+      refundAmount = refundRes.amountRupees;
+      finalOrderStatus = refundRes.orderStatus;
+      finalPaymentStatus = refundRes.paymentStatus;
+
+      const nowIso = new Date().toISOString();
+      upsertRefundRecord({
+        orderId,
+        refundId: refundRes.refundId,
+        razorpayPaymentId: rzpPaymentId,
+        amountRupees: refundRes.amountRupees,
+        status: refundRes.refundStatus,
+        razorpayStatus: refundRes.razorpayRefundStatus,
+        reason: cleanReason,
+        adminUid: auth.adminSession.uid,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        completedAt:
+          refundRes.refundStatus === 'Refund Completed' ? nowIso : undefined,
+      });
+    }
+
+    const notificationDetail = 'Live in-website notification delivered.';
+
+    const { projectId, databaseId, docRoot } = getFirestorePaths();
+    const customerId = String(order.customerId || '');
+    const needStockRestore =
+      order.inventoryDeducted === true && order.inventoryRestored !== true;
+
+    const aggregatedRestoreItems = new Map<
+      string,
+      { productId: string; productType: 'food' | 'cake'; qty: number; name: string }
+    >();
+
+    if (needStockRestore) {
+      const itemsQuery = await runFirestoreQuery({
+        projectId,
+        databaseId,
+        collectionId: 'items',
+        parentRelativePath: `orders/${orderId}`,
+        limit: 100,
+        bearerToken: auth.fbToken,
+      });
+      if (itemsQuery.ok) {
+        for (const item of itemsQuery.docs) {
+          const productId = typeof item.productId === 'string' ? item.productId : '';
+          const productType = item.productType === 'cake' ? 'cake' : 'food';
+          const qty = typeof item.quantity === 'number' ? Math.round(item.quantity) : 0;
+          const itemName = typeof item.name === 'string' && item.name ? item.name : productId;
+          if (!productId || qty < 1) continue;
+          const key = `${productType}:${productId}`;
+          const prev = aggregatedRestoreItems.get(key);
+          aggregatedRestoreItems.set(key, {
+            productId,
+            productType,
+            qty: (prev?.qty || 0) + qty,
+            name: prev?.name || itemName,
+          });
+        }
+      }
+    }
+
+    let rejectCommitOk = false;
+    let rejectCommitErr = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const freshOrderDoc =
+        attempt === 0
+          ? orderDoc
+          : await fsGetDocument(auth.fbToken, `orders/${encodeURIComponent(orderId)}`);
+      if (!freshOrderDoc.ok) {
+        rejectCommitErr = freshOrderDoc.error || 'Unable to reload order.';
+        break;
+      }
+      const curOrder = freshOrderDoc.data;
+      const shouldRestoreNow =
+        curOrder.inventoryDeducted === true && curOrder.inventoryRestored !== true;
+
+      const orderMask = ['status', 'adminAccepted', 'adminRejected', 'adminRejectedBy', 'rejectionReason'];
+      const orderFields: Record<string, unknown> = {
+        status: { stringValue: finalOrderStatus },
+        adminAccepted: { booleanValue: false },
+        adminRejected: { booleanValue: true },
+        adminRejectedBy: { stringValue: auth.adminSession.uid },
+        rejectionReason: { stringValue: cleanReason },
+      };
+      const orderTransforms: Array<Record<string, unknown>> = [
+        { fieldPath: 'adminRejectedAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ];
+
+      if (isPaid && refundId && refundStatus) {
+        orderMask.push('paymentStatus', 'refundId', 'refundStatus', 'refundAmount');
+        orderFields.paymentStatus = { stringValue: finalPaymentStatus };
+        orderFields.refundId = { stringValue: refundId };
+        orderFields.refundStatus = { stringValue: refundStatus };
+        orderFields.refundAmount = { integerValue: String(refundAmount) };
+        orderTransforms.push({ fieldPath: 'refundInitiatedAt', setToServerValue: 'REQUEST_TIME' });
+        if (finalOrderStatus === 'REFUNDED') {
+          orderTransforms.push({ fieldPath: 'refundCompletedAt', setToServerValue: 'REQUEST_TIME' });
+        }
+      }
+
+      const restoreWrites: Array<Record<string, unknown>> = [];
+      if (shouldRestoreNow) {
+        orderMask.push('inventoryRestored');
+        orderFields.inventoryRestored = { booleanValue: true };
+        orderTransforms.push({ fieldPath: 'inventoryRestoredAt', setToServerValue: 'REQUEST_TIME' });
+
+        if (aggregatedRestoreItems.size > 0) {
+          const entries = Array.from(aggregatedRestoreItems.values());
+          const menuDocs = await Promise.all(
+            entries.map((entry) =>
+              fsGetDocument(
+                auth.fbToken,
+                `${entry.productType === 'cake' ? 'cake_menu' : 'food_menu'}/${encodeURIComponent(entry.productId)}`
+              )
+            )
+          );
+          for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            const menuDoc = menuDocs[i];
+            if (!menuDoc.ok) continue;
+            const norm = normalizeInventoryFields(menuDoc.data, {
+              isCake: entry.productType === 'cake',
+            });
+            if (norm.stockMode === 'limited') {
+              const displayName =
+                typeof menuDoc.data.name === 'string' && menuDoc.data.name
+                  ? menuDoc.data.name
+                  : entry.name;
+              const newStock = norm.stockQuantity + entry.qty;
+              const col = entry.productType === 'cake' ? 'cake_menu' : 'food_menu';
+              const histStockId = `restore_${orderId}_${entry.productId}`.slice(0, 128);
+              restoreWrites.push(
+                {
+                  currentDocument: menuDoc.updateTime
+                    ? { updateTime: menuDoc.updateTime }
+                    : { exists: true },
+                  updateMask: {
+                    fieldPaths: [
+                      'stockQuantity',
+                      'soldOut',
+                      'lastStockUpdatedBy',
+                      'lastStockOrderId',
+                    ],
+                  },
+                  update: {
+                    name: `${docRoot}/${col}/${entry.productId}`,
+                    fields: {
+                      stockQuantity: { integerValue: String(newStock) },
+                      soldOut: { booleanValue: newStock === 0 },
+                      lastStockUpdatedBy: { stringValue: auth.adminSession.uid },
+                      lastStockOrderId: { stringValue: orderId },
+                    },
+                  },
+                  updateTransforms: [
+                    { fieldPath: 'lastStockUpdatedAt', setToServerValue: 'REQUEST_TIME' },
+                    { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+                  ],
+                },
+                {
+                  currentDocument: { exists: false },
+                  update: {
+                    name: `${docRoot}/stock_history/${histStockId}`,
+                    fields: {
+                      historyId: { stringValue: histStockId },
+                      productId: { stringValue: entry.productId },
+                      productName: { stringValue: displayName.slice(0, 120) },
+                      productType: { stringValue: entry.productType },
+                      actionType: { stringValue: 'order_restore' },
+                      previousStock: { integerValue: String(norm.stockQuantity) },
+                      changeDelta: { integerValue: String(entry.qty) },
+                      newStock: { integerValue: String(newStock) },
+                      stockUnit: { stringValue: norm.stockUnit },
+                      stockMode: { stringValue: 'limited' },
+                      orderId: { stringValue: orderId },
+                      actorUid: { stringValue: auth.adminSession.uid },
+                      reason: {
+                        stringValue: `Restored stock from rejected order ${orderId}: ${cleanReason}`.slice(
+                          0,
+                          240
+                        ),
+                      },
+                    },
+                  },
+                  updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+                }
+              );
+            }
+          }
+        }
+      }
+
+      const tsBase = Date.now() + attempt * 10;
+      const histRejectedId = `hist_rejected_${tsBase}`;
+      const writes: Array<Record<string, unknown>> = [
+        {
+          currentDocument: freshOrderDoc.updateTime
+            ? { updateTime: freshOrderDoc.updateTime }
+            : { exists: true },
+          updateMask: { fieldPaths: orderMask },
+          update: {
+            name: `${docRoot}/orders/${orderId}`,
+            fields: orderFields,
+          },
+          updateTransforms: orderTransforms,
+        },
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/orders/${orderId}/status_history/${histRejectedId}`,
+            fields: {
+              id: { stringValue: histRejectedId },
+              orderId: { stringValue: orderId },
+              customerId: { stringValue: customerId },
+              status: { stringValue: 'REJECTED' },
+              note: { stringValue: `Order not accepted: ${cleanReason}`.slice(0, 240) },
+              updatedBy: { stringValue: auth.adminSession.uid },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+        ...restoreWrites,
+      ];
+
+      if (isPaid && refundId && refundStatus) {
+        const histRefundId = `hist_refund_${tsBase + 1}`;
+        writes.push({
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/orders/${orderId}/status_history/${histRefundId}`,
+            fields: {
+              id: { stringValue: histRefundId },
+              orderId: { stringValue: orderId },
+              customerId: { stringValue: customerId },
+              status: { stringValue: finalOrderStatus },
+              note: {
+                stringValue: `Full refund (₹${refundAmount}) status: ${refundStatus}. Ref: ${refundId}`.slice(0, 240),
+              },
+              updatedBy: { stringValue: auth.adminSession.uid },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        });
+
+        if (typeof order.paymentId === 'string' && SAFE_ID_REGEX.test(order.paymentId)) {
+          writes.push({
+            currentDocument: { exists: true },
+            updateMask: { fieldPaths: ['status', 'refundId', 'refundStatus', 'refundAmount'] },
+            update: {
+              name: `${docRoot}/payments/${order.paymentId}`,
+              fields: {
+                status: { stringValue: finalPaymentStatus },
+                refundId: { stringValue: refundId },
+                refundStatus: { stringValue: refundStatus },
+                refundAmount: { integerValue: String(refundAmount) },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+      }
+
+      if (customerId) {
+        const notifId = `notif_rejected_${tsBase + 2}`;
+        const notifMessage = isPaid
+          ? `${ORDER_REJECTED_NOTIFICATION_MESSAGE} Reason: ${cleanReason} Refund Ref: ${refundId} (Status: ${refundStatus}).`.slice(
+              0,
+              495
+            )
+          : `Your ZAIKORA KITCHENS order request (${orderId}) could not be accepted. Reason: ${cleanReason}`.slice(
+              0,
+              495
+            );
+        writes.push({
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/customers/${customerId}/notifications/${notifId}`,
+            fields: {
+              id: { stringValue: notifId },
+              customerId: { stringValue: customerId },
+              orderId: { stringValue: orderId },
+              title: { stringValue: isPaid ? 'Order Not Accepted — Refund Initiated' : 'Order Not Accepted' },
+              message: { stringValue: notifMessage },
+              smsSent: { booleanValue: false },
+              smsStatusDetail: { stringValue: notificationDetail },
+              read: { booleanValue: false },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        });
+      }
+
+      const commitRes = await fsCommitWrites(auth.fbToken, writes);
+      if (commitRes.ok) {
+        rejectCommitOk = true;
+        break;
+      }
+      if ((commitRes.status === 409 || commitRes.status === 412) && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 45 + attempt * 50));
+        continue;
+      }
+      rejectCommitErr = commitRes.error || 'commit error';
+      break;
+    }
+
+    if (!rejectCommitOk) {
+      res.status(502).json({
+        rejected: false,
+        error: `Unable to update rejected order in Firestore: ${rejectCommitErr || 'commit error'}`,
+      });
+      return;
+    }
+
+    updateIdempotentStatus(orderId, { status: finalOrderStatus });
+    logAdminAuditAction({
+      req,
+      adminUid: auth.adminSession.uid,
+      action: 'REJECT_ORDER',
+      target: orderId,
+      details: isPaid
+        ? `Rejected paid order ${orderId}; Razorpay refund ${refundId} (${refundStatus}, ₹${refundAmount}). Reason: ${cleanReason}`
+        : `Rejected unpaid order ${orderId}. Reason: ${cleanReason}`,
+    });
+
+    if (isPaid && refundId) {
+      await syncRefundCreditNoteToSalesRegister({
+        deps: accountingDeps,
+        bearerToken: auth.fbToken,
+        orderId,
+        refundAmount,
+        refundId,
+        reason: cleanReason,
+        orderStatus: finalOrderStatus,
+        paymentStatus: finalPaymentStatus,
+        actorUid: auth.adminSession.uid,
+      }).catch(() => undefined);
+    }
+
+    res.json({
+      rejected: true,
+      orderId,
+      status: finalOrderStatus,
+      rejectionReason: cleanReason,
+      refundId: refundId || null,
+      refundStatus: refundStatus || null,
+      refundAmount: refundAmount || 0,
+    });
+  });
+
+  app.post('/api/admin/orders/:orderId/refund-sync', async (req, res) => {
+    const auth = await verifyAdminDualAuth(req, res);
+    if (!auth) return;
+
+    const orderId = req.params.orderId;
+    if (!SAFE_ID_REGEX.test(orderId)) {
+      res.status(400).json({ error: 'Invalid orderId.' });
+      return;
+    }
+
+    const orderDoc = await fsGetDocument(auth.fbToken, `orders/${encodeURIComponent(orderId)}`);
+    if (!orderDoc.ok) {
+      res.status(orderDoc.status).json({ error: 'Order not found.' });
+      return;
+    }
+
+    const order = orderDoc.data;
+    const refundId = typeof order.refundId === 'string' ? order.refundId : '';
+    if (!refundId) {
+      res.status(400).json({ error: 'No Razorpay refund ID recorded on this order yet.' });
+      return;
+    }
+
+    const rzpRefund = await fetchRazorpayRefundStatus(refundId);
+    if (rzpRefund.ok === false) {
+      res.status(rzpRefund.status).json({ error: rzpRefund.error });
+      return;
+    }
+
+    const isProcessed = rzpRefund.status === 'processed';
+    const isFailed = rzpRefund.status === 'failed';
+    const nextRefundStatus = isProcessed
+      ? 'Refund Completed'
+      : isFailed
+        ? 'Refund Rejected'
+        : 'Refund Processing';
+    const nextOrderStatus = isProcessed ? 'REFUNDED' : isFailed ? 'REJECTED' : 'REFUND PROCESSING';
+    const nextPaymentStatus = isProcessed ? 'refunded' : 'refund_processing';
+
+    const { docRoot } = getFirestorePaths();
+    const orderTransforms: Array<Record<string, unknown>> = [
+      { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+    ];
+    if (isProcessed) {
+      orderTransforms.push({ fieldPath: 'refundCompletedAt', setToServerValue: 'REQUEST_TIME' });
+    }
+
+    const writes: Array<Record<string, unknown>> = [
+      {
+        currentDocument: { exists: true },
+        updateMask: { fieldPaths: ['status', 'paymentStatus', 'refundStatus'] },
+        update: {
+          name: `${docRoot}/orders/${orderId}`,
+          fields: {
+            status: { stringValue: nextOrderStatus },
+            paymentStatus: { stringValue: nextPaymentStatus },
+            refundStatus: { stringValue: nextRefundStatus },
+          },
+        },
+        updateTransforms: orderTransforms,
+      },
+    ];
+
+    if (typeof order.paymentId === 'string' && SAFE_ID_REGEX.test(order.paymentId)) {
+      writes.push({
+        currentDocument: { exists: true },
+        updateMask: { fieldPaths: ['status', 'refundStatus'] },
+        update: {
+          name: `${docRoot}/payments/${order.paymentId}`,
+          fields: {
+            status: { stringValue: nextPaymentStatus },
+            refundStatus: { stringValue: nextRefundStatus },
+          },
+        },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      });
+    }
+
+    if (isProcessed && order.status !== 'REFUNDED') {
+      const histId = `hist_refunded_${Date.now()}`;
+      writes.push({
+        currentDocument: { exists: false },
+        update: {
+          name: `${docRoot}/orders/${orderId}/status_history/${histId}`,
+          fields: {
+            id: { stringValue: histId },
+            orderId: { stringValue: orderId },
+            customerId: { stringValue: String(order.customerId || '') },
+            status: { stringValue: 'REFUNDED' },
+            note: { stringValue: `Razorpay confirmed refund ${refundId} as processed.` },
+            updatedBy: { stringValue: auth.adminSession.uid },
+          },
+        },
+        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+      });
+    }
+
+    const commitRes = await fsCommitWrites(auth.fbToken, writes);
+    if (!commitRes.ok) {
+      res.status(502).json({ error: commitRes.error || 'Unable to sync refund status.' });
+      return;
+    }
+
+    const tracked = getRefundByOrderOrPayment(orderId);
+    if (tracked) {
+      const nowIso = new Date().toISOString();
+      upsertRefundRecord({
+        ...tracked,
+        status: nextRefundStatus,
+        razorpayStatus: rzpRefund.status,
+        updatedAt: nowIso,
+        completedAt: isProcessed ? nowIso : tracked.completedAt,
+      });
+    }
+
+    if (isProcessed) {
+      await syncRefundCreditNoteToSalesRegister({
+        deps: accountingDeps,
+        bearerToken: auth.fbToken,
+        orderId,
+        refundAmount: Number(order.refundAmount || order.finalAmount || 0),
+        refundId,
+        reason: String(order.rejectionReason || 'Razorpay refund completed'),
+        orderStatus: nextOrderStatus,
+        paymentStatus: nextPaymentStatus,
+        actorUid: auth.adminSession.uid,
+      }).catch(() => undefined);
+    }
+
+    res.json({
+      ok: true,
+      orderId,
+      refundId,
+      razorpayStatus: rzpRefund.status,
+      refundStatus: nextRefundStatus,
+      orderStatus: nextOrderStatus,
+    });
+  });
+
+  // --- Admin Security Centre & Protected Upload / Audit APIs ---
+
+  async function requireAdminOrLog(
+    req: express.Request,
+    res: express.Response
+  ): Promise<AccountingAuthSession | null> {
+    const resolved = await resolveAdminSessionWithFirestoreFallback(req, {
+      allowedRoles: ['super_admin', 'admin', 'manager'],
+    });
+    if (resolved.ok === false) {
+      if (resolved.status === 401) {
+        logSecurityEvent({
+          req,
+          category: 'admin',
+          eventType: 'UNAUTHORISED_ADMIN_API_ACCESS',
+          severity: 'warning',
+          endpoint: req.originalUrl,
+          actionTaken: `Blocked unauthenticated access to protected admin endpoint ${req.path}`,
+          result: 'Rejected (HTTP 401)',
+          suspicious: true,
+        });
+      }
+      res.status(resolved.status).json({ error: resolved.error });
+      return null;
+    }
+    return resolved.session;
+  }
+
+  app.post('/api/admin/upload-authorize', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+
+    const { filename, mimeType, sizeBytes, magicBytesBase64 } = req.body as {
+      filename?: unknown;
+      mimeType?: unknown;
+      sizeBytes?: unknown;
+      magicBytesBase64?: unknown;
+    };
+
+    const result = validateAdminMediaUploadPayload({
+      filename,
+      mimeType,
+      sizeBytes,
+      magicBytesBase64,
+    });
+
+    if (result.ok === false) {
+      logSecurityEvent({
+        req,
+        category: 'upload',
+        eventType: 'MALICIOUS_OR_INVALID_UPLOAD_BLOCKED',
+        severity: 'critical',
+        endpoint: '/api/admin/upload-authorize',
+        accountIdentifier: adminSession.uid,
+        actionTaken: `Blocked disallowed file upload "${String(filename || 'unknown').slice(0, 80)}"`,
+        result: 'Rejected (HTTP 400)',
+        suspicious: true,
+        notifyAdmin: true,
+        details: result.error,
+      });
+      res.status(400).json({ authorized: false, error: result.error });
+      return;
+    }
+
+    logSecurityEvent({
+      req,
+      category: 'upload',
+      eventType: result.mediaType === 'video' ? 'VIDEO_UPLOAD_AUTHORIZED' : 'IMAGE_UPLOAD_AUTHORIZED',
+      severity: 'info',
+      endpoint: '/api/admin/upload-authorize',
+      accountIdentifier: adminSession.uid,
+      actionTaken: `Verified ${result.mediaType} signature (${result.safeExtension}, ${Number(sizeBytes)} bytes)`,
+      result: 'Authorized',
+      suspicious: false,
+    });
+
+    res.json({ authorized: true, safeExtension: result.safeExtension, mediaType: result.mediaType });
+  });
+
+  app.post('/api/media/report-error', (req, res) => {
+    const { url, mediaType, label, stage } = (req.body || {}) as {
+      url?: unknown;
+      mediaType?: unknown;
+      label?: unknown;
+      stage?: unknown;
+    };
+    const safeUrl = typeof url === 'string' ? url.slice(0, 300) : 'unknown';
+    const safeType = mediaType === 'video' ? 'video' : 'image';
+    const safeLabel = typeof label === 'string' ? label.slice(0, 120) : 'Media asset';
+    const safeStage = typeof stage === 'string' ? stage.slice(0, 60) : 'playback';
+    logSecurityEvent({
+      req,
+      category: 'api',
+      eventType: 'MEDIA_LOAD_ERROR',
+      severity: 'warning',
+      endpoint: '/api/media/report-error',
+      actionTaken: `${safeType.toUpperCase()} load failed (${safeStage}): ${safeLabel}`,
+      result: 'Fallback displayed cleanly',
+      suspicious: false,
+      details: safeUrl,
+    });
+    res.json({ ok: true });
+  });
+
+  app.get('/api/security/overview', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+
+    const overview = getSecurityOverview({
+      category: typeof req.query.category === 'string' ? req.query.category : undefined,
+      severity: typeof req.query.severity === 'string' ? req.query.severity : undefined,
+      from: typeof req.query.from === 'string' ? req.query.from : undefined,
+      to: typeof req.query.to === 'string' ? req.query.to : undefined,
+    });
+    res.json(overview);
+  });
+
+  app.post('/api/security/lockouts/unblock', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+
+    const { lockoutId } = req.body as { lockoutId?: unknown };
+    if (typeof lockoutId !== 'string' || !lockoutId) {
+      res.status(400).json({ error: 'lockoutId is required.' });
+      return;
+    }
+    const ok = unblockAdminLockoutById(lockoutId, adminSession.uid, req);
+    if (!ok) {
+      res.status(404).json({ error: 'Lockout record not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/security/sessions/revoke', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+
+    const { sessionId } = req.body as { sessionId?: unknown };
+    if (typeof sessionId !== 'string' || !sessionId) {
+      res.status(400).json({ error: 'sessionId is required.' });
+      return;
+    }
+    const ok = revokeAdminSessionById(sessionId, adminSession.uid, req);
+    if (!ok) {
+      res.status(404).json({ error: 'Session not found.' });
+      return;
+    }
+    res.json({ ok: true, revokedSelf: sessionId === adminSession.sessionId });
+  });
+
+  app.post('/api/security/notifications/read', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+
+    const { notificationId } = (req.body || {}) as { notificationId?: unknown };
+    const count = markNotificationsRead(
+      adminSession.uid,
+      typeof notificationId === 'string' ? notificationId : undefined
+    );
+    res.json({ ok: true, markedRead: count });
+  });
+
+  app.post('/api/security/audit-action', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+
+    const { action, target, details } = req.body as {
+      action?: unknown;
+      target?: unknown;
+      details?: unknown;
+    };
+    if (typeof action !== 'string' || typeof target !== 'string') {
+      res.status(400).json({ error: 'action and target are required.' });
+      return;
+    }
+    const cleanDetails = typeof details === 'string' ? details : '';
+    const entry = logAdminAuditAction({
+      req,
+      adminUid: adminSession.uid,
+      action,
+      target,
+      details: cleanDetails,
+    });
+    logSecurityEvent({
+      req,
+      category: 'database',
+      eventType: action.toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 60),
+      severity: 'info',
+      endpoint: '/api/security/audit-action',
+      accountIdentifier: adminSession.uid,
+      actionTaken: `${action} on ${target}`,
+      result: 'Recorded',
+      suspicious: false,
+      details: cleanDetails,
+    });
+    res.json({ ok: true, entry });
+  });
+
+  app.get('/api/security/incidents/export', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+
+    const format = req.query.format === 'csv' ? 'csv' : 'json';
+    const exported = buildIncidentEvidenceExport(format, {
+      category: typeof req.query.category === 'string' ? req.query.category : undefined,
+      severity: typeof req.query.severity === 'string' ? req.query.severity : undefined,
+      from: typeof req.query.from === 'string' ? req.query.from : undefined,
+      to: typeof req.query.to === 'string' ? req.query.to : undefined,
+    });
+
+    logAdminAuditAction({
+      req,
+      adminUid: adminSession.uid,
+      action: 'EXPORT_SECURITY_EVIDENCE',
+      target: exported.filename,
+      details: `Exported ${format.toUpperCase()} security incident report`,
+    });
+
+    res.setHeader('Content-Type', exported.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+    res.send(exported.body);
+  });
+
+  app.post('/api/security/database-audit', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const authHeader = req.headers['x-firebase-auth'];
+    const idToken = typeof authHeader === 'string' ? authHeader.trim() : '';
+
+    let firestoreReachable = false;
+    let adminsDocsCount = 0;
+    let securityLogsCount = 0;
+
+    if (projectId && idToken) {
+      try {
+        const [adminsQuery, logsQuery] = await Promise.all([
+          runFirestoreQuery({
+            projectId,
+            databaseId,
+            collectionId: 'admins',
+            limit: 50,
+            bearerToken: idToken,
+          }),
+          runFirestoreQuery({
+            projectId,
+            databaseId,
+            collectionId: 'security_logs',
+            limit: 50,
+            bearerToken: idToken,
+          }),
+        ]);
+        firestoreReachable = adminsQuery.ok || logsQuery.ok;
+        if (adminsQuery.ok) {
+          adminsDocsCount = adminsQuery.docs.length;
+        }
+        if (logsQuery.ok) {
+          securityLogsCount = logsQuery.docs.length;
+        }
+      } catch {
+        firestoreReachable = false;
+      }
+    }
+
+    logAdminAuditAction({
+      req,
+      adminUid: adminSession.uid,
+      action: 'RUN_DATABASE_AUDIT',
+      target: 'firestore',
+      details: `Database audit run (reachable=${firestoreReachable}, admins=${adminsDocsCount}, securityLogs=${securityLogsCount})`,
+    });
+
+    res.json({
+      checkedAt: new Date().toISOString(),
+      firestoreProjectId: projectId || null,
+      firestoreDatabaseId: databaseId,
+      firestoreReachable,
+      adminsDocsCount,
+      securityLogsCount,
+      rulesSummary: [
+        'Default-deny catch-all rule enabled across all Firestore collections.',
+        'Customer data (orders, payments, addresses, notifications) scoped strictly to owner UID or active admin.',
+        'Immutable audit trails: security_logs and status_history forbid client updates & deletions.',
+        'Storage rules enforce admin-only uploads for food_menu/, cake_menu/, media_library/, and site_media/ (safe images <= 10 MB & videos <= 50 MB).',
+      ],
+    });
+  });
+
+  // --- Order-Aware AI Customer Support (Order Tracking Page Only) ---
+
+  type FirestoreVal = {
+    stringValue?: string;
+    integerValue?: string;
+    doubleValue?: number;
+    booleanValue?: boolean;
+    timestampValue?: string;
+  };
+
+  function unwrapFsFields(fields?: Record<string, FirestoreVal>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    if (!fields) return out;
+    for (const [k, v] of Object.entries(fields)) {
+      if (v.stringValue !== undefined) out[k] = v.stringValue;
+      else if (v.integerValue !== undefined) out[k] = Number(v.integerValue);
+      else if (v.doubleValue !== undefined) out[k] = Number(v.doubleValue);
+      else if (v.booleanValue !== undefined) out[k] = v.booleanValue;
+      else if (v.timestampValue !== undefined) out[k] = v.timestampValue;
+    }
+    return out;
+  }
+
+  app.post('/api/support/chat', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    const idToken =
+      authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    const fbUser = idToken && !idToken.startsWith('zks_') ? await verifyFirebaseBearerToken(idToken) : null;
+    if (!fbUser?.uid) {
+      res.status(401).json({ error: 'Please sign in to your account to chat with customer support.' });
+      return;
+    }
+
+    const { message, orderId, history } = req.body as {
+      message?: unknown;
+      orderId?: unknown;
+      history?: unknown;
+    };
+
+    if (typeof message !== 'string' || !message.trim() || message.length > 600) {
+      res.status(400).json({ error: 'Please enter a valid support question (1–600 characters).' });
+      return;
+    }
+
+    const cleanOrderId =
+      typeof orderId === 'string' && SAFE_ID_REGEX.test(orderId.trim()) ? orderId.trim() : '';
+
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const baseFirestore = projectId
+      ? `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`
+      : '';
+
+    let supportContact = {
+      whatsappNumber: '918970007665',
+      contactPhone: '+91 8970007665',
+      contactEmail: 'contact.zaikoraventures@gmail.com',
+      defaultPrepMinutes: 60,
+    };
+
+    let orderContextSummary = 'No specific order selected yet.';
+
+    if (baseFirestore) {
+      try {
+        const settingsRes = await fetch(`${baseFirestore}/restaurant_settings/config`);
+        if (settingsRes.ok) {
+          const settingsDoc = (await settingsRes.json()) as { fields?: Record<string, FirestoreVal> };
+          const s = unwrapFsFields(settingsDoc.fields);
+          supportContact = {
+            whatsappNumber: (typeof s.whatsappNumber === 'string' && s.whatsappNumber.trim()) || supportContact.whatsappNumber,
+            contactPhone: (typeof s.contactPhone === 'string' && s.contactPhone.trim()) || supportContact.contactPhone,
+            contactEmail: (typeof s.contactEmail === 'string' && s.contactEmail.trim()) || supportContact.contactEmail,
+            defaultPrepMinutes: typeof s.defaultPrepMinutes === 'number' ? s.defaultPrepMinutes : 60,
+          };
+        }
+      } catch {
+        // Use fallback contact defaults
+      }
+
+      if (cleanOrderId) {
+        try {
+          const orderRes = await fetch(`${baseFirestore}/orders/${encodeURIComponent(cleanOrderId)}`, {
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+
+          if (orderRes.status === 403) {
+            res.status(403).json({
+              error: 'Access denied: you can only ask support about your own orders.',
+              contact: supportContact,
+            });
+            return;
+          }
+
+          if (orderRes.ok) {
+            const orderDoc = (await orderRes.json()) as { fields?: Record<string, FirestoreVal> };
+            const orderData = unwrapFsFields(orderDoc.fields);
+            if (orderData.customerId !== fbUser.uid) {
+              res.status(403).json({
+                error: 'Access denied: you can only ask support about your own orders.',
+                contact: supportContact,
+              });
+              return;
+            }
+
+            let itemsSummary: Array<Record<string, unknown>> = [];
+            try {
+              const itemsQ = await runFirestoreQuery({
+                projectId: projectId!,
+                databaseId,
+                collectionId: 'items',
+                parentRelativePath: `orders/${cleanOrderId}`,
+                limit: 100,
+                bearerToken: idToken,
+              });
+              if (itemsQ.ok) {
+                itemsSummary = itemsQ.docs.map((row) => ({
+                  name: row.name,
+                  quantity: row.quantity,
+                  selectedFlavour: row.selectedFlavour,
+                  lineTotalRupees: row.lineTotal,
+                }));
+              }
+            } catch {
+              // Fallback to itemsPreview
+            }
+
+            let statusHistorySummary: Array<Record<string, unknown>> = [];
+            try {
+              const histQ = await runFirestoreQuery({
+                projectId: projectId!,
+                databaseId,
+                collectionId: 'status_history',
+                parentRelativePath: `orders/${cleanOrderId}`,
+                limit: 50,
+                bearerToken: idToken,
+              });
+              if (histQ.ok) {
+                statusHistorySummary = histQ.docs.map((row) => ({
+                  status: row.status,
+                  note: row.note,
+                  createdAt: row.createdAt,
+                }));
+              }
+            } catch {
+              // Optional status history
+            }
+
+            orderContextSummary = JSON.stringify({
+              orderId: orderData.orderId,
+              currentStatus: orderData.status,
+              paymentStatus: orderData.paymentStatus,
+              estimatedPrepMinutes: orderData.estimatedPrepMinutes,
+              readySoonerNotice: orderData.readySoonerNotice || null,
+              adminAccepted: Boolean(orderData.adminAccepted),
+              adminRejected: Boolean(orderData.adminRejected),
+              rejectionReason: orderData.rejectionReason || null,
+              refundId: orderData.refundId || null,
+              refundStatus: orderData.refundStatus || null,
+              refundAmountRupees: orderData.refundAmount || null,
+              fulfillmentType: orderData.fulfillmentType,
+              deliveryCommunity: orderData.deliveryCommunity,
+              deliveryAddressSummary: orderData.deliveryAddressSummary,
+              finalAmountRupees: orderData.finalAmount,
+              deliveryChargeRupees: orderData.deliveryCharge,
+              handlingChargeRupees: orderData.handlingCharge,
+              couponCode: orderData.couponCode || null,
+              couponDiscountRupees: orderData.couponDiscount || 0,
+              itemsPreview: orderData.itemsPreview || null,
+              items: itemsSummary,
+              statusHistory: statusHistorySummary,
+              placedAt: orderData.createdAt,
+              lastUpdatedAt: orderData.updatedAt,
+            });
+          } else if (orderRes.status === 404) {
+            orderContextSummary = `Order ID ${cleanOrderId} was not found in the database.`;
+          }
+        } catch {
+          orderContextSummary = 'Could not load live order details right now.';
+        }
+      }
+    }
+
+    const geminiApiKey = process.env.GEMINI_API_KEY;
+    if (!geminiApiKey) {
+      res.status(503).json({
+        error: 'AI support service is currently unavailable. Please contact us on WhatsApp or phone below.',
+        escalationSuggested: true,
+        contact: supportContact,
+      });
+      return;
+    }
+
+    const lowerMsg = message.toLowerCase();
+    const looksLikeComplaintOrUnresolvable =
+      /(missing|wrong|incorrect|refund|damaged|spoiled|cold|cancel|complaint|spill|late|delay|human|manager|call)/.test(
+        lowerMsg
+      );
+
+    try {
+      const GoogleGenAI = await getGoogleGenAI();
+      const ai = new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const conversationTurns = Array.isArray(history)
+        ? history
+            .filter(
+              (h): h is { role: 'user' | 'assistant'; text: string } =>
+                Boolean(h) &&
+                typeof h === 'object' &&
+                ((h as { role?: unknown }).role === 'user' ||
+                  (h as { role?: unknown }).role === 'assistant') &&
+                typeof (h as { text?: unknown }).text === 'string'
+            )
+            .slice(-8)
+            .map((h) => `${h.role === 'user' ? 'Customer' : 'Support'}: ${h.text.slice(0, 400)}`)
+            .join('\n')
+        : '';
+
+      const systemInstruction = `You are the official AI Customer Support assistant on the ZAIKORA KITCHENS Order Tracking page.
+
+STRICT ACCURACY RULES:
+1. NEVER invent, guess, or promise delivery arrival times, rider details, payment confirmations, or order status updates that are not explicitly present in ORDER CONTEXT below.
+2. Only state factual order fields from ORDER CONTEXT. If a field says null/missing or no order is selected, state that clearly.
+3. Do NOT mention internal automatic pricing rules or +₹10 adjustments.
+4. Keep answers friendly, concise (2–5 sentences unless listing order items), and directly helpful.
+
+ZAIKORA KITCHENS OPERATIONAL & REFUND RULES:
+- Paid orders start as "PENDING ADMIN APPROVAL" (awaiting kitchen confirmation) and only begin preparation after admin acceptance ("CONFIRMED").
+- Standard preparation time: ${supportContact.defaultPrepMinutes} minutes after acceptance (unless "readySoonerNotice" or updated "estimatedPrepMinutes" says otherwise).
+- If an order is "REJECTED", "REFUND PROCESSING", or "REFUNDED", state the exact refundStatus and refundId from ORDER CONTEXT. Standard Razorpay refunds settle in 5–7 business days.
+- Official Refund and Cancellation Policy is available on the website at /refund-policy (pre-prep cancellation 10% fee / 90% refund; post-prep cancellation 45% fee / 55% refund; kitchen-cancelled orders 100% refund).
+- Delivery within Brigade Eldorado: delivered to customer's Brigade Eldorado address.
+- Delivery outside Brigade Eldorado: apartment main gate delivery only.
+- Self-collection / takeaway: customer collects directly at Brigade Eldorado Main Gate once status is "READY FOR COLLECTION" / "Ready for Collection".
+- Direct escalation contacts (if missing items, incorrect order, delay investigation, refund, or unresolved complaint): WhatsApp +${supportContact.whatsappNumber.replace(/\D/g, '')}, Phone ${supportContact.contactPhone}, Email ${supportContact.contactEmail}.
+
+AUTHENTICATED CUSTOMER ORDER CONTEXT:
+${orderContextSummary}`;
+
+      const prompt = conversationTurns
+        ? `Previous conversation:\n${conversationTurns}\n\nLatest customer message: ${message.trim()}`
+        : `Customer message: ${message.trim()}`;
+
+      const result = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          systemInstruction,
+        },
+      });
+
+      const replyText =
+        result.text?.trim() ||
+        `I'm sorry, I couldn't process that right now. Please reach our kitchen directly on WhatsApp (+${supportContact.whatsappNumber.replace(/\D/g, '')}) or call ${supportContact.contactPhone}.`;
+
+      const aiMentionsWhatsApp = /whatsapp|contact the restaurant|call/i.test(replyText);
+
+      res.json({
+        reply: replyText,
+        escalationSuggested: looksLikeComplaintOrUnresolvable || aiMentionsWhatsApp,
+        contact: {
+          whatsappNumber: supportContact.whatsappNumber,
+          contactPhone: supportContact.contactPhone,
+          contactEmail: supportContact.contactEmail,
+        },
+      });
+    } catch {
+      res.status(502).json({
+        error: 'Unable to reach AI Customer Support right now. Please contact us directly via WhatsApp or phone.',
+        escalationSuggested: true,
+        contact: supportContact,
+      });
+    }
+  });
+
+  registerAccountingRoutes(app, accountingDeps);
+
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+    });
+  });
+
+  return app;
+}

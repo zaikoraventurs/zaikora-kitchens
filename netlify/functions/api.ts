@@ -1,6 +1,6 @@
 import serverless from 'serverless-http';
 import type express from 'express';
-import { createApiApp } from '../../server.ts';
+import { createApiApp } from '../../serverApp.ts';
 
 const apiApp = createApiApp();
 

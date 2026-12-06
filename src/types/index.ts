@@ -339,6 +339,11 @@ export interface OrderRecord {
   inventoryDeductedAt?: unknown;
   inventoryRestored?: boolean;
   inventoryRestoredAt?: unknown;
+  isDeleted?: boolean;
+  deletedAt?: unknown;
+  deletedBy?: string;
+  restoredAt?: unknown;
+  restoredBy?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1177,4 +1182,180 @@ export interface DashboardMetricsSummary {
   inventoryValuationCoverageNote: string;
 }
 
+// ============================================================================
+// ZAIKORA KITCHENS — MULTI-BRAND ADVERTISING PLATFORM & ARCHIVE TYPES
+// ============================================================================
 
+export type AdBusinessCategory =
+  | 'Restaurant'
+  | 'Hotel & Hospitality'
+  | 'Hospital & Healthcare'
+  | 'Clinic & Diagnostics'
+  | 'Clothing & Fashion'
+  | 'Jewellery'
+  | 'Shopping Centre & Mall'
+  | 'Supermarket & Grocery'
+  | 'Real Estate & Builders'
+  | 'Educational Institution'
+  | 'Coaching & Training'
+  | 'Electronics & Appliances'
+  | 'Automobile & Showroom'
+  | 'Travel & Tourism'
+  | 'Salon & Beauty'
+  | 'Furniture & Home Decor'
+  | 'Fitness & Wellness'
+  | 'Professional Services'
+  | 'Local Business'
+  | 'Other';
+
+export type AdPriority = 'standard' | 'premium' | 'exclusive';
+
+export type AdStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'active'
+  | 'paused'
+  | 'expired'
+  | 'rejected'
+  | 'deleted';
+
+export type AdPaymentStatus =
+  | 'pending'
+  | 'paid'
+  | 'partially_paid'
+  | 'refunded'
+  | 'cancelled';
+
+export type AdPrimaryLinkType = 'website' | 'whatsapp' | 'instagram' | 'none';
+
+export interface AdPaymentRecord {
+  paymentRecordId: string;
+  amount: number;
+  paidDate: string;
+  method: string;
+  transactionRef?: string;
+  notes?: string;
+  recordedBy: string;
+  recordedAt: string;
+}
+
+export interface AdvertisementRecord {
+  advertisementId: string;
+  businessName: string;
+  advertisementTitle: string;
+  description?: string;
+  category: AdBusinessCategory | string;
+  contactPerson?: string;
+  contactNumber?: string;
+  websiteUrl?: string;
+  whatsappUrl?: string;
+  instagramUrl?: string;
+  primaryLinkType?: AdPrimaryLinkType;
+  imageStoragePath: string;
+  imageDownloadUrl: string;
+  imageDerivativeStoragePath?: string;
+  imageDerivativeUrl?: string;
+  imageMimeType?: string;
+  imageFileSize?: number;
+  imageWidth?: number;
+  imageHeight?: number;
+  packageId?: string;
+  packageName: string;
+  packageDurationDays?: number;
+  price: number;
+  amountPaid: number;
+  outstandingAmount: number;
+  requiresPayment: boolean;
+  startDate: string; // YYYY-MM-DD (IST)
+  expiryDate: string; // YYYY-MM-DD (IST)
+  priority: AdPriority;
+  status: AdStatus;
+  approvalStatus: 'approved' | 'pending' | 'rejected';
+  paymentStatus: AdPaymentStatus;
+  paymentHistory?: AdPaymentRecord[];
+  internalNotes?: string;
+  impressionsCount: number;
+  clicksCount: number;
+  brokenImageErrors?: number;
+  lastBrokenImageAt?: string;
+  createdBy: string;
+  updatedBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PublicAdvertisementRecord {
+  advertisementId: string;
+  businessName: string;
+  advertisementTitle: string;
+  description?: string;
+  category: string;
+  websiteUrl?: string;
+  whatsappUrl?: string;
+  instagramUrl?: string;
+  primaryLinkType?: AdPrimaryLinkType;
+  imageStoragePath: string;
+  imageDownloadUrl: string;
+  imageDerivativeStoragePath?: string;
+  imageDerivativeUrl?: string;
+  priority: AdPriority;
+  status: 'active';
+  startDate: string;
+  expiryDate: string;
+  requiresPayment: boolean;
+  paymentStatus: AdPaymentStatus;
+  updatedAt?: unknown;
+}
+
+export interface AdPackageRecord {
+  packageId: string;
+  name: string;
+  durationDays: number;
+  price: number;
+  defaultPriority: AdPriority;
+  description?: string;
+  active: boolean;
+  sortOrder: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AdSettingsRecord {
+  id: 'config';
+  sectionVisible: boolean;
+  rotationPaused: boolean;
+  displayDurationSeconds: number;
+  standardWeight: number;
+  premiumWeight: number;
+  exclusiveWeight: number;
+  exclusiveSlotMode: 'weighted' | 'spotlight_first';
+  maxImageUploadMb: number;
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+export interface AdAnalyticsSummary {
+  advertisementId: string;
+  impressionsCount: number;
+  clicksCount: number;
+  brokenImageCount: number;
+  lastImpressionAt?: string;
+  lastClickAt?: string;
+  lastBrokenImageAt?: string;
+  lastBrokenImageUrl?: string;
+}
+
+export interface CustomerHistoryArchiveRecord {
+  orderId: string;
+  customerId: string;
+  customerPhone: string;
+  customerName: string;
+  finalAmount: number;
+  paymentStatus: PaymentStatus;
+  orderStatus: string;
+  totalItemCount: number;
+  itemsPreview?: string;
+  orderCreatedAt?: string;
+  archivedAt?: unknown;
+  archivedBy: string;
+}

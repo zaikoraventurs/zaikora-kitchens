@@ -28,4 +28,7 @@
 14. **Unauthorized Stock Inflation / Tampering**: Customer increasing `stockQuantity` on `/food_menu/chicken-biryani` or decrementing outside an atomic verified payment commit -> `PERMISSION_DENIED`.
 15. **Stock History Forgery**: Non-admin reading, listing, modifying, or creating non-order `/stock_history/{historyId}` entries -> `PERMISSION_DENIED`.
 16. **Unauthorized Checkout Charge Tampering**: Non-admin creating, updating (e.g. making charges `₹0` or negative), or deleting `/checkout_charges/{chargeId}` -> `PERMISSION_DENIED`.
+17. **Private Advertiser Contact & Revenue Leakage**: Non-admin reading/listing `/advertisements` or `/ad_packages` -> `PERMISSION_DENIED`; public reads limited strictly to active sanitized records in `/public_advertisements`.
+18. **Unauthorized Order Deletion**: Non-admin deleting `/orders/{orderId}`, or anyone deleting an order whose `isDeleted` is not `true` -> `PERMISSION_DENIED`.
+19. **Customer History Archive Tampering**: Non-admin writing `/customer_history_archives/{orderId}`, or anyone updating/deleting existing archives -> `PERMISSION_DENIED`.
 

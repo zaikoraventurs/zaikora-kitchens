@@ -218,6 +218,11 @@
         "inventoryDeductedAt": { "type": "string", "format": "date-time" },
         "inventoryRestored": { "type": "boolean" },
         "inventoryRestoredAt": { "type": "string", "format": "date-time" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAt": { "type": "string", "format": "date-time" },
+        "deletedBy": { "type": "string", "maxLength": 128 },
+        "restoredAt": { "type": "string", "format": "date-time" },
+        "restoredBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -498,6 +503,141 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "amount", "type", "appliesOn", "enabled", "displayOrder", "createdAt", "updatedAt"]
+    },
+    "Advertisement": {
+      "title": "Advertisement",
+      "description": "Admin-managed multi-brand advertisement campaign with advertiser contacts, pricing, payment tracking, and IST schedule.",
+      "type": "object",
+      "properties": {
+        "advertisementId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "advertisementTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "contactPerson": { "type": "string", "maxLength": 100 },
+        "contactNumber": { "type": "string", "maxLength": 30 },
+        "websiteUrl": { "type": "string", "maxLength": 500 },
+        "whatsappUrl": { "type": "string", "maxLength": 500 },
+        "instagramUrl": { "type": "string", "maxLength": 500 },
+        "primaryLinkType": { "type": "string", "enum": ["website", "whatsapp", "instagram", "none"] },
+        "imageStoragePath": { "type": "string", "maxLength": 300 },
+        "imageDownloadUrl": { "type": "string", "maxLength": 1200 },
+        "imageDerivativeStoragePath": { "type": "string", "maxLength": 300 },
+        "imageDerivativeUrl": { "type": "string", "maxLength": 1200 },
+        "imageMimeType": { "type": "string", "maxLength": 80 },
+        "imageFileSize": { "type": "integer" },
+        "imageWidth": { "type": "integer" },
+        "imageHeight": { "type": "integer" },
+        "packageId": { "type": "string", "maxLength": 128 },
+        "packageName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "packageDurationDays": { "type": "integer" },
+        "price": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "outstandingAmount": { "type": "number" },
+        "requiresPayment": { "type": "boolean" },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "expiryDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "priority": { "type": "string", "enum": ["standard", "premium", "exclusive"] },
+        "status": { "type": "string", "enum": ["draft", "pending_approval", "active", "paused", "expired", "rejected", "deleted"] },
+        "approvalStatus": { "type": "string", "enum": ["approved", "pending", "rejected"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "partially_paid", "refunded", "cancelled"] },
+        "paymentHistory": { "type": "array" },
+        "internalNotes": { "type": "string", "maxLength": 1000 },
+        "impressionsCount": { "type": "integer" },
+        "clicksCount": { "type": "integer" },
+        "brokenImageErrors": { "type": "integer" },
+        "lastBrokenImageAt": { "type": "string", "maxLength": 60 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["advertisementId", "businessName", "advertisementTitle", "category", "packageName", "price", "amountPaid", "outstandingAmount", "requiresPayment", "startDate", "expiryDate", "priority", "status", "approvalStatus", "paymentStatus", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PublicAdvertisement": {
+      "title": "PublicAdvertisement",
+      "description": "Publicly readable sanitized advertisement display record without advertiser contact details or revenue data.",
+      "type": "object",
+      "properties": {
+        "advertisementId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "advertisementTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "websiteUrl": { "type": "string", "maxLength": 500 },
+        "whatsappUrl": { "type": "string", "maxLength": 500 },
+        "instagramUrl": { "type": "string", "maxLength": 500 },
+        "primaryLinkType": { "type": "string", "enum": ["website", "whatsapp", "instagram", "none"] },
+        "imageStoragePath": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "imageDownloadUrl": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "imageDerivativeStoragePath": { "type": "string", "maxLength": 300 },
+        "imageDerivativeUrl": { "type": "string", "maxLength": 1200 },
+        "priority": { "type": "string", "enum": ["standard", "premium", "exclusive"] },
+        "status": { "type": "string", "enum": ["active"] },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "expiryDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "requiresPayment": { "type": "boolean" },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "partially_paid", "refunded", "cancelled"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["advertisementId", "businessName", "advertisementTitle", "category", "imageStoragePath", "imageDownloadUrl", "priority", "status", "startDate", "expiryDate", "requiresPayment", "paymentStatus", "updatedAt"]
+    },
+    "AdPackage": {
+      "title": "AdPackage",
+      "description": "Configurable advertising pricing package.",
+      "type": "object",
+      "properties": {
+        "packageId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "durationDays": { "type": "integer" },
+        "price": { "type": "number" },
+        "defaultPriority": { "type": "string", "enum": ["standard", "premium", "exclusive"] },
+        "description": { "type": "string", "maxLength": 300 },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["packageId", "name", "durationDays", "price", "defaultPriority", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "AdSettings": {
+      "title": "AdSettings",
+      "description": "Global advertising rotation and section visibility settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "sectionVisible": { "type": "boolean" },
+        "rotationPaused": { "type": "boolean" },
+        "displayDurationSeconds": { "type": "integer" },
+        "standardWeight": { "type": "integer" },
+        "premiumWeight": { "type": "integer" },
+        "exclusiveWeight": { "type": "integer" },
+        "exclusiveSlotMode": { "type": "string", "enum": ["weighted", "spotlight_first"] },
+        "maxImageUploadMb": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sectionVisible", "rotationPaused", "displayDurationSeconds", "standardWeight", "premiumWeight", "exclusiveWeight", "exclusiveSlotMode", "maxImageUploadMb", "updatedAt"]
+    },
+    "CustomerHistoryArchive": {
+      "title": "CustomerHistoryArchive",
+      "description": "Immutable summary record preserving customer order count and lifetime spend when an order is permanently deleted by admin.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerPhone": { "type": "string", "maxLength": 20 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "finalAmount": { "type": "integer" },
+        "paymentStatus": { "type": "string", "enum": ["pending", "verified", "successful", "failed", "refund_processing", "refunded"] },
+        "orderStatus": { "type": "string", "maxLength": 80 },
+        "totalItemCount": { "type": "integer" },
+        "itemsPreview": { "type": "string", "maxLength": 300 },
+        "orderCreatedAt": { "type": "string", "maxLength": 60 },
+        "archivedAt": { "type": "string", "format": "date-time" },
+        "archivedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["orderId", "customerId", "customerPhone", "customerName", "finalAmount", "paymentStatus", "orderStatus", "totalItemCount", "archivedAt", "archivedBy"]
     }
   },
   "firestore": {
@@ -621,6 +761,26 @@
     },
     "/accounting_audit_logs/{logId}": {
       "description": "Immutable accounting and CA audit history."
+    },
+    "/advertisements/{adId}": {
+      "schema": { "$ref": "#/entities/Advertisement" },
+      "description": "Admin-only complete advertisement campaign records including contact info, payment history, and internal notes."
+    },
+    "/public_advertisements/{adId}": {
+      "schema": { "$ref": "#/entities/PublicAdvertisement" },
+      "description": "Sanitized active advertisements safe for public customer-facing display."
+    },
+    "/ad_packages/{packageId}": {
+      "schema": { "$ref": "#/entities/AdPackage" },
+      "description": "Admin-editable advertising packages and durations."
+    },
+    "/ad_settings/{docId}": {
+      "schema": { "$ref": "#/entities/AdSettings" },
+      "description": "Global advertisement banner rotation and visibility configuration."
+    },
+    "/customer_history_archives/{orderId}": {
+      "schema": { "$ref": "#/entities/CustomerHistoryArchive" },
+      "description": "Immutable customer order summary archived when an admin permanently deletes an order."
     }
   }
 }

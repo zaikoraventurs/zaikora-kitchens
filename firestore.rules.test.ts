@@ -142,5 +142,29 @@ export const DIRTY_DOZEN_SECURITY_TESTS: SecurityTestCase[] = [
     expectedOutcome: 'PERMISSION_DENIED',
     guardingRule: 'isAdmin() and isValidCheckoutCharge() required for create/update/delete on /checkout_charges/{chargeId}',
   },
+  {
+    id: 17,
+    name: 'Private Advertiser Contact & Revenue Scrape',
+    collectionPath: 'advertisements',
+    operation: 'list',
+    expectedOutcome: 'PERMISSION_DENIED',
+    guardingRule: 'isAdmin() required on /advertisements/{adId} and /ad_packages/{packageId}; public reads restricted to active /public_advertisements/{adId}',
+  },
+  {
+    id: 18,
+    name: 'Unauthorized or Direct Hard Order Deletion',
+    collectionPath: 'orders/ord_1',
+    operation: 'delete',
+    expectedOutcome: 'PERMISSION_DENIED',
+    guardingRule: 'isAdmin() && resource != null && existing().isDeleted == true required on /orders/{orderId}',
+  },
+  {
+    id: 19,
+    name: 'Customer History Archive Forgery or Mutation',
+    collectionPath: 'customer_history_archives/ord_1',
+    operation: 'update',
+    expectedOutcome: 'PERMISSION_DENIED',
+    guardingRule: 'Immutable after admin create; allow update, delete: if false on /customer_history_archives/{orderId}',
+  },
 ];
 

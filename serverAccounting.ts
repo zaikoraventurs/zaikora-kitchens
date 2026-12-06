@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import type express from 'express';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   aggregateDashboardMetrics,
   buildCreditNoteEntryForOrder,
@@ -47,6 +46,15 @@ import type {
   SalesRegisterEntry,
   SupplierRecord,
 } from './src/types/index.ts';
+
+type GenAiModule = typeof import('@google/genai');
+let genAiModulePromise: Promise<GenAiModule> | null = null;
+function loadGenAiModule(): Promise<GenAiModule> {
+  if (!genAiModulePromise) {
+    genAiModulePromise = import('@google/genai');
+  }
+  return genAiModulePromise;
+}
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const MAX_VAULT_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -1377,6 +1385,7 @@ export function registerAccountingRoutes(
     };
 
     try {
+      const { GoogleGenAI, ThinkingLevel, Type } = await loadGenAiModule();
       const ai = new GoogleGenAI({
         apiKey: geminiApiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },

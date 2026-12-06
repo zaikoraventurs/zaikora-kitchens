@@ -74,6 +74,170 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAdvertisement(data) {
+      return data.keys().hasAll([
+          'advertisementId', 'businessName', 'advertisementTitle', 'category',
+          'packageName', 'price', 'amountPaid', 'outstandingAmount', 'requiresPayment',
+          'startDate', 'expiryDate', 'priority', 'status', 'approvalStatus',
+          'paymentStatus', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'advertisementId', 'businessName', 'advertisementTitle', 'description', 'category',
+          'contactPerson', 'contactNumber', 'websiteUrl', 'whatsappUrl', 'instagramUrl', 'primaryLinkType',
+          'imageStoragePath', 'imageDownloadUrl', 'imageDerivativeStoragePath', 'imageDerivativeUrl',
+          'imageMimeType', 'imageFileSize', 'imageWidth', 'imageHeight',
+          'packageId', 'packageName', 'packageDurationDays', 'price', 'amountPaid', 'outstandingAmount',
+          'requiresPayment', 'startDate', 'expiryDate', 'priority', 'status', 'approvalStatus',
+          'paymentStatus', 'paymentHistory', 'internalNotes', 'impressionsCount', 'clicksCount',
+          'brokenImageErrors', 'lastBrokenImageAt', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.advertisementId)
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+        && data.advertisementTitle is string && data.advertisementTitle.size() >= 1 && data.advertisementTitle.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && (!('contactPerson' in data) || (data.contactPerson is string && data.contactPerson.size() <= 100))
+        && (!('contactNumber' in data) || (data.contactNumber is string && data.contactNumber.size() <= 30))
+        && (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 500))
+        && (!('whatsappUrl' in data) || (data.whatsappUrl is string && data.whatsappUrl.size() <= 500))
+        && (!('instagramUrl' in data) || (data.instagramUrl is string && data.instagramUrl.size() <= 500))
+        && (!('primaryLinkType' in data) || data.primaryLinkType in ['website', 'whatsapp', 'instagram', 'none'])
+        && (!('imageStoragePath' in data) || (data.imageStoragePath is string && data.imageStoragePath.size() <= 300))
+        && (!('imageDownloadUrl' in data) || (data.imageDownloadUrl is string && data.imageDownloadUrl.size() <= 1200))
+        && (!('imageDerivativeStoragePath' in data) || (data.imageDerivativeStoragePath is string && data.imageDerivativeStoragePath.size() <= 300))
+        && (!('imageDerivativeUrl' in data) || (data.imageDerivativeUrl is string && data.imageDerivativeUrl.size() <= 1200))
+        && (!('imageMimeType' in data) || (data.imageMimeType is string && data.imageMimeType.size() <= 80))
+        && (!('imageFileSize' in data) || (data.imageFileSize is int && data.imageFileSize >= 0 && data.imageFileSize <= 52428800))
+        && (!('imageWidth' in data) || (data.imageWidth is int && data.imageWidth >= 0 && data.imageWidth <= 20000))
+        && (!('imageHeight' in data) || (data.imageHeight is int && data.imageHeight >= 0 && data.imageHeight <= 20000))
+        && (!('packageId' in data) || (data.packageId is string && data.packageId.size() <= 128))
+        && data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 80
+        && (!('packageDurationDays' in data) || (data.packageDurationDays is int && data.packageDurationDays >= 1 && data.packageDurationDays <= 3650))
+        && (data.price is int || data.price is float) && data.price >= 0 && data.price <= 10000000
+        && (data.amountPaid is int || data.amountPaid is float) && data.amountPaid >= 0 && data.amountPaid <= 10000000
+        && (data.outstandingAmount is int || data.outstandingAmount is float) && data.outstandingAmount >= 0 && data.outstandingAmount <= 10000000
+        && data.requiresPayment is bool
+        && data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.expiryDate is string && data.expiryDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.priority in ['standard', 'premium', 'exclusive']
+        && data.status in ['draft', 'pending_approval', 'active', 'paused', 'expired', 'rejected', 'deleted']
+        && data.approvalStatus in ['approved', 'pending', 'rejected']
+        && data.paymentStatus in ['pending', 'paid', 'partially_paid', 'refunded', 'cancelled']
+        && (!('paymentHistory' in data) || (data.paymentHistory is list && data.paymentHistory.size() <= 100))
+        && (!('internalNotes' in data) || (data.internalNotes is string && data.internalNotes.size() <= 1000))
+        && (!('impressionsCount' in data) || (data.impressionsCount is int && data.impressionsCount >= 0))
+        && (!('clicksCount' in data) || (data.clicksCount is int && data.clicksCount >= 0))
+        && (!('brokenImageErrors' in data) || (data.brokenImageErrors is int && data.brokenImageErrors >= 0))
+        && (!('lastBrokenImageAt' in data) || (data.lastBrokenImageAt is string && data.lastBrokenImageAt.size() <= 60))
+        && isValidId(data.createdBy)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicAdvertisement(data) {
+      return data.keys().hasAll([
+          'advertisementId', 'businessName', 'advertisementTitle', 'category',
+          'imageStoragePath', 'imageDownloadUrl', 'priority', 'status',
+          'startDate', 'expiryDate', 'requiresPayment', 'paymentStatus', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'advertisementId', 'businessName', 'advertisementTitle', 'description', 'category',
+          'websiteUrl', 'whatsappUrl', 'instagramUrl', 'primaryLinkType',
+          'imageStoragePath', 'imageDownloadUrl', 'imageDerivativeStoragePath', 'imageDerivativeUrl',
+          'priority', 'status', 'startDate', 'expiryDate', 'requiresPayment', 'paymentStatus', 'updatedAt'
+        ])
+        && isValidId(data.advertisementId)
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+        && data.advertisementTitle is string && data.advertisementTitle.size() >= 1 && data.advertisementTitle.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 500))
+        && (!('whatsappUrl' in data) || (data.whatsappUrl is string && data.whatsappUrl.size() <= 500))
+        && (!('instagramUrl' in data) || (data.instagramUrl is string && data.instagramUrl.size() <= 500))
+        && (!('primaryLinkType' in data) || data.primaryLinkType in ['website', 'whatsapp', 'instagram', 'none'])
+        && data.imageStoragePath is string && data.imageStoragePath.size() >= 1 && data.imageStoragePath.size() <= 300
+        && data.imageDownloadUrl is string && data.imageDownloadUrl.size() >= 1 && data.imageDownloadUrl.size() <= 1200
+        && (!('imageDerivativeStoragePath' in data) || (data.imageDerivativeStoragePath is string && data.imageDerivativeStoragePath.size() <= 300))
+        && (!('imageDerivativeUrl' in data) || (data.imageDerivativeUrl is string && data.imageDerivativeUrl.size() <= 1200))
+        && data.priority in ['standard', 'premium', 'exclusive']
+        && data.status == 'active'
+        && data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.expiryDate is string && data.expiryDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.requiresPayment is bool
+        && data.paymentStatus in ['pending', 'paid', 'partially_paid', 'refunded', 'cancelled']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdPackage(data) {
+      return data.keys().hasAll([
+          'packageId', 'name', 'durationDays', 'price', 'defaultPriority',
+          'active', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'packageId', 'name', 'durationDays', 'price', 'defaultPriority',
+          'description', 'active', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.packageId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3650
+        && (data.price is int || data.price is float) && data.price >= 0 && data.price <= 10000000
+        && data.defaultPriority in ['standard', 'premium', 'exclusive']
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && data.active is bool
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdSettings(data) {
+      return data.keys().hasAll([
+          'id', 'sectionVisible', 'rotationPaused', 'displayDurationSeconds',
+          'standardWeight', 'premiumWeight', 'exclusiveWeight', 'exclusiveSlotMode',
+          'maxImageUploadMb', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sectionVisible', 'rotationPaused', 'displayDurationSeconds',
+          'standardWeight', 'premiumWeight', 'exclusiveWeight', 'exclusiveSlotMode',
+          'maxImageUploadMb', 'updatedBy', 'updatedAt'
+        ])
+        && data.id == 'config'
+        && data.sectionVisible is bool
+        && data.rotationPaused is bool
+        && data.displayDurationSeconds is int && data.displayDurationSeconds >= 3 && data.displayDurationSeconds <= 60
+        && data.standardWeight is int && data.standardWeight >= 1 && data.standardWeight <= 10
+        && data.premiumWeight is int && data.premiumWeight >= 1 && data.premiumWeight <= 15
+        && data.exclusiveWeight is int && data.exclusiveWeight >= 1 && data.exclusiveWeight <= 20
+        && data.exclusiveSlotMode in ['weighted', 'spotlight_first']
+        && data.maxImageUploadMb is int && data.maxImageUploadMb >= 1 && data.maxImageUploadMb <= 10
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerHistoryArchive(data) {
+      return data.keys().hasAll([
+          'orderId', 'customerId', 'customerPhone', 'customerName', 'finalAmount',
+          'paymentStatus', 'orderStatus', 'totalItemCount', 'archivedAt', 'archivedBy'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'customerId', 'customerPhone', 'customerName', 'finalAmount',
+          'paymentStatus', 'orderStatus', 'totalItemCount', 'itemsPreview',
+          'orderCreatedAt', 'archivedAt', 'archivedBy'
+        ])
+        && isValidId(data.orderId)
+        && isValidId(data.customerId)
+        && data.customerPhone is string && data.customerPhone.size() <= 20
+        && data.customerName is string && data.customerName.size() <= 100
+        && data.finalAmount is int && data.finalAmount >= 0 && data.finalAmount <= 500000
+        && data.paymentStatus in ['pending', 'verified', 'successful', 'failed', 'refund_processing', 'refunded']
+        && data.orderStatus is string && data.orderStatus.size() >= 1 && data.orderStatus.size() <= 80
+        && data.totalItemCount is int && data.totalItemCount >= 0 && data.totalItemCount <= 200
+        && (!('itemsPreview' in data) || (data.itemsPreview is string && data.itemsPreview.size() <= 300))
+        && (!('orderCreatedAt' in data) || (data.orderCreatedAt is string && data.orderCreatedAt.size() <= 60))
+        && data.archivedAt is timestamp
+        && isValidId(data.archivedBy);
+    }
+
     function isValidAddress(data) {
       return data.keys().hasAll(['id', 'customerId', 'label', 'recipientName', 'phone', 'community', 'apartmentName', 'isDefault', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'customerId', 'label', 'recipientName', 'phone', 'community', 'apartmentName', 'blockOrTower', 'flatNumber', 'landmark', 'isDefault', 'createdAt', 'updatedAt'])
@@ -309,7 +473,12 @@ service cloud.firestore {
         && (!('refundAmount' in data) || (data.refundAmount is int && data.refundAmount >= 0 && data.refundAmount <= 500000))
         && (!('refundInitiatedAt' in data) || data.refundInitiatedAt is timestamp)
         && (!('refundCompletedAt' in data) || data.refundCompletedAt is timestamp)
-        && (!('inventoryRestoredAt' in data) || data.inventoryRestoredAt is timestamp);
+        && (!('inventoryRestoredAt' in data) || data.inventoryRestoredAt is timestamp)
+        && (!('isDeleted' in data) || data.isDeleted is bool)
+        && (!('deletedAt' in data) || data.deletedAt is timestamp)
+        && (!('deletedBy' in data) || (data.deletedBy is string && data.deletedBy.size() <= 128))
+        && (!('restoredAt' in data) || data.restoredAt is timestamp)
+        && (!('restoredBy' in data) || (data.restoredBy is string && data.restoredBy.size() <= 128));
     }
 
     function isValidOrder(data) {
@@ -335,6 +504,7 @@ service cloud.firestore {
           'adminRejected', 'adminRejectedBy', 'adminRejectedAt', 'rejectionReason',
           'refundId', 'refundStatus', 'refundAmount', 'refundInitiatedAt', 'refundCompletedAt',
           'inventoryDeducted', 'inventoryDeductedAt', 'inventoryRestored', 'inventoryRestoredAt',
+          'isDeleted', 'deletedAt', 'deletedBy', 'restoredAt', 'restoredBy',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.orderId)
@@ -399,6 +569,7 @@ service cloud.firestore {
         && (!('inventoryDeducted' in data) || data.inventoryDeducted is bool)
         && (!('inventoryDeductedAt' in data) || data.inventoryDeductedAt is timestamp)
         && (!('inventoryRestored' in data) || data.inventoryRestored is bool)
+        && (!('isDeleted' in data) || data.isDeleted is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -648,7 +819,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['pinSalt', 'pinHash', 'updatedAt'])
           )
         );
-      allow delete: if isValidPhoneId(phoneId) && isSignedIn() && existing().lastUid == request.auth.uid;
+      allow delete: if isValidPhoneId(phoneId) && isSignedIn() && (isAdmin() || (resource != null && existing().lastUid == request.auth.uid));
     }
 
     // Customers & PII Subcollections
@@ -857,7 +1028,7 @@ service cloud.firestore {
 
     // Orders & Subcollections
     match /orders/{orderId} {
-      allow get: if isValidId(orderId) && isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(orderId) && isSignedIn() && (isAdmin() || (resource != null && existing().customerId == request.auth.uid));
       allow list: if isSignedIn() && (resource.data.customerId == request.auth.uid || isAdmin());
       allow create: if isValidId(orderId) && isSignedIn()
         && isRestaurantOpen()
@@ -869,11 +1040,13 @@ service cloud.firestore {
         && (!('adminAccepted' in incoming()) || incoming().adminAccepted == false)
         && (!('adminRejected' in incoming()) || incoming().adminRejected == false)
         && (!('inventoryDeducted' in incoming()) || incoming().inventoryDeducted == false)
+        && (!('isDeleted' in incoming()) || incoming().isDeleted == false)
         && !incoming().keys().hasAny([
           'adminAcceptedAt', 'adminAcceptedBy', 'adminRejectedAt', 'adminRejectedBy',
           'refundId', 'refundStatus', 'refundAmount', 'refundInitiatedAt', 'refundCompletedAt',
           'readySoonerNotice', 'rejectionReason', 'paymentVerifiedAt',
-          'inventoryDeductedAt', 'inventoryRestored', 'inventoryRestoredAt'
+          'inventoryDeductedAt', 'inventoryRestored', 'inventoryRestoredAt',
+          'deletedAt', 'deletedBy', 'restoredAt', 'restoredBy'
         ])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -887,6 +1060,7 @@ service cloud.firestore {
           (isAdmin() && isValidAdminOrderUpdate(incoming())) ||
           (
             existing().customerId == request.auth.uid
+            && (!('isDeleted' in existing()) || existing().isDeleted == false)
             && existing().paymentStatus in ['pending', 'failed']
             && existing().status in ['PAYMENT PENDING', 'PAYMENT FAILED', 'PAYMENT VERIFIED', 'Order Placed Successfully']
             && (!('adminAccepted' in existing()) || existing().adminAccepted == false)
@@ -924,13 +1098,27 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if false;
+      allow delete: if isValidId(orderId) && isAdmin()
+        && resource != null
+        && existing().isDeleted == true;
 
       match /items/{itemId} {
         allow get: if isValidId(orderId) && isValidId(itemId) && isSignedIn()
-          && (get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid || isAdmin());
+          && (
+            isAdmin() ||
+            (
+              exists(/databases/$(database)/documents/orders/$(orderId))
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
+            )
+          );
         allow list: if isValidId(orderId) && isSignedIn()
-          && (get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid || isAdmin());
+          && (
+            isAdmin() ||
+            (
+              exists(/databases/$(database)/documents/orders/$(orderId))
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
+            )
+          );
         allow create: if isValidId(orderId) && isValidId(itemId) && isSignedIn()
           && isValidOrderItem(incoming())
           && incoming().id == itemId
@@ -939,14 +1127,29 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/orders/$(orderId))
           && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
           && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.paymentStatus == 'pending';
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isValidId(orderId) && isValidId(itemId) && isAdmin()
+          && exists(/databases/$(database)/documents/orders/$(orderId))
+          && get(/databases/$(database)/documents/orders/$(orderId)).data.isDeleted == true;
       }
 
       match /status_history/{historyId} {
         allow get: if isValidId(orderId) && isValidId(historyId) && isSignedIn()
-          && (get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid || isAdmin());
+          && (
+            isAdmin() ||
+            (
+              exists(/databases/$(database)/documents/orders/$(orderId))
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
+            )
+          );
         allow list: if isValidId(orderId) && isSignedIn()
-          && (get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid || isAdmin());
+          && (
+            isAdmin() ||
+            (
+              exists(/databases/$(database)/documents/orders/$(orderId))
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
+            )
+          );
         allow create: if isValidId(orderId) && isValidId(historyId) && isSignedIn()
           && isValidOrderStatusHistory(incoming())
           && incoming().id == historyId
@@ -961,13 +1164,16 @@ service cloud.firestore {
               && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
             )
           );
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isValidId(orderId) && isValidId(historyId) && isAdmin()
+          && exists(/databases/$(database)/documents/orders/$(orderId))
+          && get(/databases/$(database)/documents/orders/$(orderId)).data.isDeleted == true;
       }
     }
 
     // Payments
     match /payments/{paymentId} {
-      allow get: if isValidId(paymentId) && isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(paymentId) && isSignedIn() && (isAdmin() || (resource != null && existing().customerId == request.auth.uid));
       allow list: if isSignedIn() && (resource.data.customerId == request.auth.uid || isAdmin());
       allow create: if isValidId(paymentId) && isSignedIn()
         && isValidPayment(incoming())
@@ -982,6 +1188,15 @@ service cloud.firestore {
             && (!('verifiedByServer' in incoming()) || incoming().verifiedByServer == false)
             && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
             && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid
+          ) ||
+          (
+            incoming().customerId == request.auth.uid
+            && incoming().status == 'successful'
+            && incoming().signatureVerified == true
+            && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+            && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.paymentStatus == 'successful'
+            && incoming().amount == getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.finalAmount
           ) ||
           (
             isAdmin()
@@ -1271,6 +1486,81 @@ service cloud.firestore {
       allow create: if isValidId(logId) && isCaOrAccounting()
         && incoming().logId == logId
         && incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // ZAIKORA KITCHENS — MULTI-BRAND ADVERTISING PLATFORM & ORDER ARCHIVES
+    // =========================================================================
+
+    match /advertisements/{adId} {
+      allow get: if isValidId(adId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(adId) && isAdmin()
+        && isValidAdvertisement(incoming())
+        && incoming().advertisementId == adId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(adId) && isAdmin()
+        && isValidAdvertisement(incoming())
+        && incoming().advertisementId == existing().advertisementId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(adId) && isAdmin();
+    }
+
+    match /public_advertisements/{adId} {
+      allow get: if isValidId(adId) && (isAdmin() || (resource != null && existing().status == 'active'));
+      allow list: if isAdmin() || resource.data.status == 'active';
+      allow create: if isValidId(adId) && isAdmin()
+        && isValidPublicAdvertisement(incoming())
+        && incoming().advertisementId == adId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(adId) && isAdmin()
+        && isValidPublicAdvertisement(incoming())
+        && incoming().advertisementId == existing().advertisementId
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(adId) && isAdmin();
+    }
+
+    match /ad_packages/{packageId} {
+      allow get: if isValidId(packageId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(packageId) && isAdmin()
+        && isValidAdPackage(incoming())
+        && incoming().packageId == packageId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(packageId) && isAdmin()
+        && isValidAdPackage(incoming())
+        && incoming().packageId == existing().packageId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(packageId) && isAdmin();
+    }
+
+    match /ad_settings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create: if isValidId(docId) && docId == 'config' && isAdmin()
+        && isValidAdSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) && docId == 'config' && isAdmin()
+        && isValidAdSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /customer_history_archives/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (isAdmin() || (resource != null && existing().customerId == request.auth.uid));
+      allow list: if isSignedIn() && (isAdmin() || resource.data.customerId == request.auth.uid);
+      allow create: if isValidId(orderId) && isAdmin()
+        && isValidCustomerHistoryArchive(incoming())
+        && incoming().orderId == orderId
+        && incoming().archivedBy == request.auth.uid
+        && incoming().archivedAt == request.time;
       allow update, delete: if false;
     }
   }
