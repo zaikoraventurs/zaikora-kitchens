@@ -335,6 +335,9 @@ export const DELIVERY_RULES = [
 export const PENDING_APPROVAL_CUSTOMER_MESSAGE =
   'Your order request has been received successfully. Our kitchen team will review your order and confirm it shortly. Please wait for confirmation.';
 
+export const PAYMENT_VERIFIED_UPDATE_PENDING_MESSAGE =
+  'Your Razorpay payment has been verified! Order status synchronization is finalizing — please do not pay again.';
+
 export const ORDER_ACCEPTED_NOTIFICATION_MESSAGE =
   'Your order has been accepted by ZAIKORA KITCHENS and preparation will begin shortly.';
 
@@ -368,6 +371,7 @@ export const ALL_VALID_ORDER_STATUSES: OrderStatus[] = [
   'PAYMENT PENDING',
   'PAYMENT FAILED',
   'PAYMENT VERIFIED',
+  'PAYMENT VERIFIED – ORDER UPDATE PENDING',
   'PENDING ADMIN APPROVAL',
   'CONFIRMED',
   'PREPARING',
@@ -408,13 +412,17 @@ export function isOrderPendingAdminApproval(order: Pick<OrderRecord, 'status' | 
   if (order.adminAccepted === true || order.adminRejected === true) {
     return false;
   }
-  if (isOrderCompletedOrClosed(order.status) || order.status === 'REFUND PROCESSING') {
+  if (
+    isOrderCompletedOrClosed(order.status) ||
+    order.status === 'REFUND PROCESSING' ||
+    order.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
+  ) {
     return false;
   }
   if (order.status === 'PENDING ADMIN APPROVAL' || order.status === 'PAYMENT VERIFIED') {
     return true;
   }
-  return order.paymentStatus === 'successful' || order.paymentStatus === 'verified';
+  return order.paymentStatus === 'successful';
 }
 
 export const DELIVERY_TRANSIT_MESSAGE =

@@ -264,6 +264,7 @@ export function CheckoutPage() {
   const [paymentWarning, setPaymentWarning] = useState<{
     orderId: string;
     message: string;
+    orderUpdatePending?: boolean;
   } | null>(null);
 
   const lastSyncedNameRef = useRef('');
@@ -1069,7 +1070,11 @@ export function CheckoutPage() {
         let lastRes: Response | null = null;
         let lastParsed: ReturnType<typeof parseApiResponse<{
           verified?: boolean;
+          orderUpdatePending?: boolean;
+          fallbackPersisted?: boolean;
           status?: string;
+          paymentStatus?: string;
+          razorpayPaymentId?: string;
           stockConflict?: boolean;
           refundInitiated?: boolean;
           refundId?: string | null;
@@ -1096,7 +1101,11 @@ export function CheckoutPage() {
             });
             const parsed = await parseApiResponse<{
               verified?: boolean;
+              orderUpdatePending?: boolean;
+              fallbackPersisted?: boolean;
               status?: string;
+              paymentStatus?: string;
+              razorpayPaymentId?: string;
               stockConflict?: boolean;
               refundInitiated?: boolean;
               refundId?: string | null;
@@ -1141,7 +1150,24 @@ export function CheckoutPage() {
           try {
             const { res: verifyRes, parsed: verifyParsed, networkError } = await verifyWithRetry(response);
 
-            if (networkError || !verifyRes || !verifyParsed?.isJson || !verifyParsed.data || verifyRes.status >= 500) {
+            const verifyData = verifyParsed?.isJson ? verifyParsed.data : null;
+
+            if (verifyData?.verified && verifyData?.orderUpdatePending) {
+              clearPendingPaymentRecovery();
+              clearStoredCheckoutIdempotencyKey();
+              clearCart();
+              setPaymentWarning({
+                orderId,
+                orderUpdatePending: true,
+                message:
+                  verifyData.message ||
+                  `Your Razorpay payment (${response.razorpay_payment_id}) is verified! Your order status sync is completing — please do NOT pay again. Open Track Order below to view live progress.`,
+              });
+              setSubmitting(false);
+              return;
+            }
+
+            if (networkError || !verifyRes || !verifyData || verifyRes.status >= 500) {
               // NEVER falsely mark captured payment as failed during transient 5xx/network hiccups!
               setPaymentWarning({
                 orderId,
@@ -1151,9 +1177,22 @@ export function CheckoutPage() {
               return;
             }
 
-            const verifyData = verifyParsed.data;
             if (!verifyRes.ok || !verifyData.verified) {
               const failReason = verifyData.error || 'Payment signature verification failed.';
+              const alreadyVerifiedError =
+                Boolean(verifyData.verified) || /payment verified with razorpay/i.test(failReason);
+              if (alreadyVerifiedError) {
+                clearPendingPaymentRecovery();
+                clearStoredCheckoutIdempotencyKey();
+                clearCart();
+                setPaymentWarning({
+                  orderId,
+                  orderUpdatePending: true,
+                  message: `Your Razorpay payment (${response.razorpay_payment_id}) is verified, and final order synchronization is pending. Do NOT pay again — open Track Order to complete sync.`,
+                });
+                setSubmitting(false);
+                return;
+              }
               if (verifyData.stockConflict || verifyRes.status === 409) {
                 clearPendingPaymentRecovery();
                 clearStoredCheckoutIdempotencyKey();
@@ -1236,19 +1275,23 @@ export function CheckoutPage() {
             <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-amber-700" />
             <div className="space-y-1 text-sm">
               <p className="font-semibold">
-                Order {paymentWarning.orderId} Recorded (PAYMENT PENDING)
+                {paymentWarning.orderUpdatePending
+                  ? `Order ${paymentWarning.orderId} — Payment Verified (Sync Pending)`
+                  : `Order ${paymentWarning.orderId} Recorded (PAYMENT PENDING)`}
               </p>
               <p>{paymentWarning.message}</p>
             </div>
           </div>
           <div className="flex flex-wrap gap-3">
-            <button
-              type="button"
-              onClick={() => setPaymentWarning(null)}
-              className="px-5 py-2.5 bg-[#E88D14] text-black text-sm font-semibold rounded-lg hover:bg-[#f39c25] transition-colors"
-            >
-              Return to Checkout &amp; Retry Payment
-            </button>
+            {!paymentWarning.orderUpdatePending && (
+              <button
+                type="button"
+                onClick={() => setPaymentWarning(null)}
+                className="px-5 py-2.5 bg-[#E88D14] text-black text-sm font-semibold rounded-lg hover:bg-[#f39c25] transition-colors"
+              >
+                Return to Checkout &amp; Retry Payment
+              </button>
+            )}
             <Link
               to={`/track/${paymentWarning.orderId}`}
               className="px-5 py-2.5 bg-[#0A0A0B] text-white text-sm font-semibold rounded-lg hover:bg-zinc-800 transition-colors"

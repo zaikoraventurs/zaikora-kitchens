@@ -119,15 +119,19 @@ export function OrdersPage() {
                         <Link
                           to={`/track/${order.orderId}`}
                           className={`min-h-[36px] px-3 rounded-lg inline-flex items-center gap-1 text-xs font-semibold ${
-                            order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED'
+                            order.status === 'PAYMENT PENDING' ||
+                            order.status === 'PAYMENT FAILED' ||
+                            order.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
                               ? 'bg-[#E88D14] text-black'
                               : 'bg-[#0A0A0B] text-white'
                           }`}
                         >
                           <span>
-                            {order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED'
-                              ? 'Verify / Retry Payment'
-                              : 'Track Live'}
+                            {order.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
+                              ? 'Complete Sync'
+                              : order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED'
+                                ? 'Verify / Retry Payment'
+                                : 'Track Live'}
                           </span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </Link>
@@ -304,15 +308,19 @@ export function OrdersPage() {
                       <Link
                         to={`/track/${order.orderId}`}
                         className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                          order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED'
+                          order.status === 'PAYMENT PENDING' ||
+                          order.status === 'PAYMENT FAILED' ||
+                          order.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
                             ? 'text-[#D97706] hover:text-zinc-900'
                             : 'text-zinc-900 hover:text-[#D97706]'
                         }`}
                       >
                         <span>
-                          {order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED'
-                            ? 'Verify / Retry Payment'
-                            : 'Track Live'}
+                          {order.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
+                            ? 'Complete Order Sync'
+                            : order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED'
+                              ? 'Verify / Retry Payment'
+                              : 'Track Live'}
                         </span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </Link>

@@ -3119,10 +3119,14 @@ export function AdminDashboardPage() {
                           </div>
                         </div>
                       </div>
-                    ) : order.status === 'PAYMENT PENDING' || order.status === 'PAYMENT FAILED' ? (
+                    ) : order.status === 'PAYMENT PENDING' ||
+                      order.status === 'PAYMENT FAILED' ||
+                      order.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING' ? (
                       <div className="pt-3 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-3">
                         <p className="text-xs text-zinc-600">
-                          Awaiting verified Razorpay capture before kitchen confirmation.
+                          {order.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
+                            ? 'Razorpay payment verified — complete Firestore order sync before kitchen approval.'
+                            : 'Awaiting verified Razorpay capture before kitchen confirmation.'}
                         </p>
                         <button
                           type="button"
@@ -3137,8 +3141,10 @@ export function AdminDashboardPage() {
                           />
                           <span>
                             {reconcilingOrderIds[order.orderId]
-                              ? 'Checking Razorpay...'
-                              : 'Reconcile with Razorpay'}
+                              ? 'Syncing with Razorpay...'
+                              : order.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
+                                ? 'Complete Order Sync'
+                                : 'Reconcile with Razorpay'}
                           </span>
                         </button>
                       </div>

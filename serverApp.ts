@@ -19,6 +19,7 @@ import {
   fetchRazorpayOrderPaymentsViaApi,
   fetchRazorpayRefundStatus,
   getExpectedOrderPayment,
+  getFirebaseServiceAccountAccessToken,
   getIdempotentOrder,
   getProcessedPayment,
   getRazorpayRuntimeConfig,
@@ -34,10 +35,12 @@ import {
   logSecurityEvent,
   markNotificationsRead,
   markProcessedWebhookEvent,
+  markVerifiedPaymentRecoveryResolved,
   precheckOrderItemsInventoryFromFirestore,
   recordAdminFailedAttempt,
   recordAdminSuccessfulLogin,
   recordProcessedPayment,
+  recordVerifiedPaymentRecovery,
   recordWebhookPaymentOutcome,
   revokeAdminSessionById,
   runFirestoreQuery,
@@ -54,6 +57,7 @@ import {
 import {
   ORDER_ACCEPTED_NOTIFICATION_MESSAGE,
   ORDER_REJECTED_NOTIFICATION_MESSAGE,
+  PAYMENT_VERIFIED_UPDATE_PENDING_MESSAGE,
   PENDING_APPROVAL_CUSTOMER_MESSAGE,
 } from './src/data/catalog.ts';
 import { normalizeInventoryFields } from './src/lib/inventory.ts';
@@ -2805,8 +2809,15 @@ export function createApiApp(): express.Express {
       return false;
     }
 
-    if (orderData.paymentStatus === 'successful' || orderData.paymentStatus === 'verified') {
+    const isAlreadyFullySynced =
+      orderData.paymentStatus === 'successful' &&
+      orderData.status !== 'PAYMENT PENDING' &&
+      orderData.status !== 'PAYMENT FAILED' &&
+      orderData.status !== 'PAYMENT VERIFIED – ORDER UPDATE PENDING';
+
+    if (isAlreadyFullySynced) {
       if (orderData.razorpayPaymentId === razorpayPaymentId) {
+        markVerifiedPaymentRecoveryResolved(orderId);
         res.json({
           verified: true,
           reconciled: via === 'reconcile',
@@ -2824,6 +2835,20 @@ export function createApiApp(): express.Express {
       res.status(409).json({
         verified: false,
         error: 'A different payment has already been verified for this order.',
+      });
+      return false;
+    }
+
+    if (
+      (orderData.paymentStatus === 'verified' ||
+        orderData.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING') &&
+      typeof orderData.razorpayPaymentId === 'string' &&
+      orderData.razorpayPaymentId.trim() &&
+      orderData.razorpayPaymentId.trim() !== razorpayPaymentId
+    ) {
+      res.status(409).json({
+        verified: false,
+        error: 'A different verified payment is already linked to this order.',
       });
       return false;
     }
@@ -2864,10 +2889,16 @@ export function createApiApp(): express.Express {
     const finalRazorpayOrderId =
       effectiveRzpOrderId || apiVerification.orderIdFromRazorpay || '';
 
+    // Caller authorization and Razorpay cryptographic/API verification are already complete.
+    // Prefer server-side service account OAuth2 token when configured; fall back cleanly to verified fbToken.
+    const serviceAccountToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    const writeToken = serviceAccountToken || fbToken;
+    const usingServerAdminToken = Boolean(serviceAccountToken);
+
     const openCheck = await checkRestaurantOpenFromFirestore({
       projectId: firebaseConfig.projectId,
       databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
-      bearerToken: fbToken,
+      bearerToken: writeToken,
     });
     const closedMidPayment = openCheck.ok === false && openCheck.closed === true;
 
@@ -2878,7 +2909,7 @@ export function createApiApp(): express.Express {
       collectionId: 'items',
       parentRelativePath: `orders/${orderId}`,
       limit: 100,
-      bearerToken: fbToken,
+      bearerToken: writeToken,
     });
     if (!itemsQuery.ok) {
       res.status(502).json({
@@ -2910,15 +2941,16 @@ export function createApiApp(): express.Express {
 
     const MAX_STOCK_COMMIT_ATTEMPTS = 4;
     let commitSucceeded = false;
+    let inventoryDeductedInCommit = false;
     let lastCommitError = '';
     let stockConflictMessage = '';
     let latestOrderData = orderData;
 
     for (let attempt = 0; attempt < MAX_STOCK_COMMIT_ATTEMPTS; attempt++) {
       const freshOrderDoc =
-        attempt === 0
+        attempt === 0 && !usingServerAdminToken
           ? orderDoc
-          : await fsGetDocument(fbToken, `orders/${encodeURIComponent(orderId)}`);
+          : await fsGetDocument(writeToken, `orders/${encodeURIComponent(orderId)}`);
       if (!freshOrderDoc.ok) {
         lastCommitError = freshOrderDoc.error || 'Unable to reload order document.';
         break;
@@ -2927,22 +2959,17 @@ export function createApiApp(): express.Express {
 
       if (
         latestOrderData.paymentStatus === 'successful' &&
+        latestOrderData.status !== 'PAYMENT PENDING' &&
+        latestOrderData.status !== 'PAYMENT FAILED' &&
+        latestOrderData.status !== 'PAYMENT VERIFIED – ORDER UPDATE PENDING' &&
         latestOrderData.razorpayPaymentId === razorpayPaymentId
       ) {
         commitSucceeded = true;
+        inventoryDeductedInCommit = latestOrderData.inventoryDeducted === true;
         break;
       }
 
-      const menuEntries = Array.from(aggregatedItems.values());
-      const menuDocs = await Promise.all(
-        menuEntries.map((entry) =>
-          fsGetDocument(
-            fbToken,
-            `${entry.productType === 'cake' ? 'cake_menu' : 'food_menu'}/${encodeURIComponent(entry.productId)}`
-          )
-        )
-      );
-
+      const alreadyDeductedInventory = latestOrderData.inventoryDeducted === true;
       const limitedDeductions: Array<{
         collection: 'food_menu' | 'cake_menu';
         productId: string;
@@ -2955,49 +2982,61 @@ export function createApiApp(): express.Express {
         updateTime?: string;
       }> = [];
 
-      stockConflictMessage = '';
-      for (let i = 0; i < menuEntries.length; i++) {
-        const entry = menuEntries[i];
-        const menuDoc = menuDocs[i];
-        if (!menuDoc.ok) {
-          if (menuDoc.status === 404) {
-            continue;
-          }
-          lastCommitError = menuDoc.error || `Unable to check stock for ${entry.name}.`;
-          break;
-        }
-        const norm = normalizeInventoryFields(menuDoc.data, {
-          isCake: entry.productType === 'cake',
-        });
-        const displayName =
-          typeof menuDoc.data.name === 'string' && menuDoc.data.name
-            ? menuDoc.data.name
-            : entry.name;
+      if (!alreadyDeductedInventory) {
+        const menuEntries = Array.from(aggregatedItems.values());
+        const menuDocs = await Promise.all(
+          menuEntries.map((entry) =>
+            fsGetDocument(
+              writeToken,
+              `${entry.productType === 'cake' ? 'cake_menu' : 'food_menu'}/${encodeURIComponent(entry.productId)}`
+            )
+          )
+        );
 
-        if (!norm.available) {
-          stockConflictMessage = `"${displayName}" just became unavailable while payment was completing.`;
-          break;
-        }
-        if (norm.stockMode === 'limited') {
-          if (norm.soldOut || norm.stockQuantity <= 0) {
-            stockConflictMessage = `"${displayName}" just sold out while your payment was being finalized.`;
+        stockConflictMessage = '';
+        for (let i = 0; i < menuEntries.length; i++) {
+          const entry = menuEntries[i];
+          const menuDoc = menuDocs[i];
+          if (!menuDoc.ok) {
+            if (menuDoc.status === 404) {
+              continue;
+            }
+            lastCommitError = menuDoc.error || `Unable to check stock for ${entry.name}.`;
             break;
           }
-          if (entry.qty > norm.stockQuantity) {
-            stockConflictMessage = `Only ${norm.stockQuantity} ${norm.stockUnit.toLowerCase()} remaining for "${displayName}" (ordered ${entry.qty}).`;
-            break;
-          }
-          limitedDeductions.push({
-            collection: entry.productType === 'cake' ? 'cake_menu' : 'food_menu',
-            productId: entry.productId,
-            productName: displayName,
-            productType: entry.productType,
-            previousStock: norm.stockQuantity,
-            qty: entry.qty,
-            newStock: Math.max(0, norm.stockQuantity - entry.qty),
-            stockUnit: norm.stockUnit,
-            updateTime: menuDoc.updateTime,
+          const norm = normalizeInventoryFields(menuDoc.data, {
+            isCake: entry.productType === 'cake',
           });
+          const displayName =
+            typeof menuDoc.data.name === 'string' && menuDoc.data.name
+              ? menuDoc.data.name
+              : entry.name;
+
+          if (!norm.available) {
+            stockConflictMessage = `"${displayName}" just became unavailable while payment was completing.`;
+            break;
+          }
+          if (norm.stockMode === 'limited') {
+            if (norm.soldOut || norm.stockQuantity <= 0) {
+              stockConflictMessage = `"${displayName}" just sold out while your payment was being finalized.`;
+              break;
+            }
+            if (entry.qty > norm.stockQuantity) {
+              stockConflictMessage = `Only ${norm.stockQuantity} ${norm.stockUnit.toLowerCase()} remaining for "${displayName}" (ordered ${entry.qty}).`;
+              break;
+            }
+            limitedDeductions.push({
+              collection: entry.productType === 'cake' ? 'cake_menu' : 'food_menu',
+              productId: entry.productId,
+              productName: displayName,
+              productType: entry.productType,
+              previousStock: norm.stockQuantity,
+              qty: entry.qty,
+              newStock: Math.max(0, norm.stockQuantity - entry.qty),
+              stockUnit: norm.stockUnit,
+              updateTime: menuDoc.updateTime,
+            });
+          }
         }
       }
 
@@ -3005,57 +3044,54 @@ export function createApiApp(): express.Express {
         break;
       }
 
-      const paymentDocId =
+      const resolvedPaymentDocId =
         typeof latestOrderData.paymentId === 'string' && SAFE_ID_REGEX.test(latestOrderData.paymentId)
           ? latestOrderData.paymentId
           : `pay_${orderId}`;
-      const existingPaymentDoc = await fsGetDocument(
-        fbToken,
-        `payments/${encodeURIComponent(paymentDocId)}`
-      );
-      const tsBase = Date.now() + attempt * 10;
-      const histVerifiedId = `hist_verified_${tsBase}`;
-      const histPendingId = `hist_pending_${tsBase + 1}`;
-      const notifId = `notif_received_${tsBase + 2}`;
 
-      const orderMask = [
-        'paymentStatus',
-        'status',
-        'paymentId',
-        'razorpayOrderId',
-        'razorpayPaymentId',
-        'inventoryDeducted',
-        'inventoryRestored',
-      ];
-      const orderUpdateFields: Record<string, unknown> = {
-        paymentStatus: { stringValue: 'successful' },
-        status: { stringValue: 'PENDING ADMIN APPROVAL' },
-        paymentId: { stringValue: paymentDocId },
-        razorpayOrderId: { stringValue: finalRazorpayOrderId },
-        razorpayPaymentId: { stringValue: razorpayPaymentId },
-        inventoryDeducted: { booleanValue: true },
-        inventoryRestored: { booleanValue: false },
-      };
+      const buildStage1OrderWrite = (withInventoryDeducted: boolean): Record<string, unknown> => {
+        const orderMask = [
+          'paymentStatus',
+          'status',
+          'paymentId',
+          'razorpayOrderId',
+          'razorpayPaymentId',
+          'inventoryDeducted',
+          'inventoryRestored',
+        ];
+        const orderUpdateFields: Record<string, unknown> = {
+          paymentStatus: { stringValue: 'successful' },
+          status: { stringValue: 'PENDING ADMIN APPROVAL' },
+          paymentId: { stringValue: resolvedPaymentDocId },
+          razorpayOrderId: { stringValue: finalRazorpayOrderId },
+          razorpayPaymentId: { stringValue: razorpayPaymentId },
+          inventoryDeducted: { booleanValue: withInventoryDeducted },
+          inventoryRestored: { booleanValue: false },
+        };
+        const orderTransforms: Array<Record<string, unknown>> = [
+          { fieldPath: 'paymentVerifiedAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+        ];
+        if (withInventoryDeducted && !alreadyDeductedInventory) {
+          orderTransforms.push({ fieldPath: 'inventoryDeductedAt', setToServerValue: 'REQUEST_TIME' });
+        }
 
-      if (closedMidPayment) {
-        const existingReason =
-          typeof latestOrderData.reviewFlagReason === 'string'
-            ? latestOrderData.reviewFlagReason.trim()
-            : '';
-        const closedNote =
-          'Payment captured after restaurant closed — Admin must Accept or Reject with 100% refund.';
-        const mergedReason = existingReason
-          ? `${existingReason}; ${closedNote}`.slice(0, 298)
-          : closedNote;
-        orderMask.push('reviewFlagged', 'reviewFlagReason');
-        orderUpdateFields.reviewFlagged = { booleanValue: true };
-        orderUpdateFields.reviewFlagReason = { stringValue: mergedReason };
-      }
+        if (closedMidPayment) {
+          const existingReason =
+            typeof latestOrderData.reviewFlagReason === 'string'
+              ? latestOrderData.reviewFlagReason.trim()
+              : '';
+          const closedNote =
+            'Payment captured after restaurant closed — Admin must Accept or Reject with 100% refund.';
+          const mergedReason = existingReason
+            ? `${existingReason}; ${closedNote}`.slice(0, 298)
+            : closedNote;
+          orderMask.push('reviewFlagged', 'reviewFlagReason');
+          orderUpdateFields.reviewFlagged = { booleanValue: true };
+          orderUpdateFields.reviewFlagReason = { stringValue: mergedReason };
+        }
 
-      const targetCustomerId = orderCustomerId || actorUid;
-
-      const writes: Array<Record<string, unknown>> = [
-        {
+        return {
           currentDocument: freshOrderDoc.updateTime
             ? { updateTime: freshOrderDoc.updateTime }
             : { exists: true },
@@ -3064,148 +3100,17 @@ export function createApiApp(): express.Express {
             name: `${docRoot}/orders/${orderId}`,
             fields: orderUpdateFields,
           },
-          updateTransforms: [
-            { fieldPath: 'paymentVerifiedAt', setToServerValue: 'REQUEST_TIME' },
-            { fieldPath: 'inventoryDeductedAt', setToServerValue: 'REQUEST_TIME' },
-            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-          ],
-        },
-      ];
+          updateTransforms: orderTransforms,
+        };
+      };
 
-      if (existingPaymentDoc.ok) {
-        const curPayStatus = String(existingPaymentDoc.data.status || '');
-        const hasValidExistingPaymentShape =
-          existingPaymentDoc.data.paymentId === paymentDocId &&
-          existingPaymentDoc.data.orderId === orderId &&
-          existingPaymentDoc.data.customerId === targetCustomerId &&
-          existingPaymentDoc.data.currency === 'INR' &&
-          typeof existingPaymentDoc.data.amount === 'number' &&
-          existingPaymentDoc.data.amount > 0 &&
-          Boolean(existingPaymentDoc.data.createdAt);
-        const shouldUpdatePaymentDoc =
-          hasValidExistingPaymentShape &&
-          (isAdminActor || curPayStatus === 'pending' || curPayStatus === 'failed');
-        if (shouldUpdatePaymentDoc) {
-          writes.push({
-            currentDocument: existingPaymentDoc.updateTime
-              ? { updateTime: existingPaymentDoc.updateTime }
-              : { exists: true },
-            updateMask: {
-              fieldPaths: [
-                'status',
-                'razorpayOrderId',
-                'razorpayPaymentId',
-                'signatureVerified',
-                'verifiedByServer',
-              ],
-            },
-            update: {
-              name: `${docRoot}/payments/${paymentDocId}`,
-              fields: {
-                status: { stringValue: 'successful' },
-                razorpayOrderId: { stringValue: finalRazorpayOrderId },
-                razorpayPaymentId: { stringValue: razorpayPaymentId },
-                signatureVerified: { booleanValue: true },
-                verifiedByServer: { booleanValue: true },
-              },
-            },
-            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-          });
-        }
-      } else if (existingPaymentDoc.status === 404) {
-        const safePaymentAmount = Math.max(
-          1,
-          Math.round(Number(latestOrderData.finalAmount || orderFinalRupees || 1))
-        );
-        writes.push({
-          currentDocument: { exists: false },
-          update: {
-            name: `${docRoot}/payments/${paymentDocId}`,
-            fields: {
-              paymentId: { stringValue: paymentDocId },
-              orderId: { stringValue: orderId },
-              customerId: { stringValue: targetCustomerId },
-              amount: { integerValue: String(safePaymentAmount) },
-              currency: { stringValue: 'INR' },
-              status: { stringValue: 'successful' },
-              razorpayOrderId: { stringValue: finalRazorpayOrderId },
-              razorpayPaymentId: { stringValue: razorpayPaymentId },
-              signatureVerified: { booleanValue: true },
-              verifiedByServer: { booleanValue: true },
-            },
-          },
-          updateTransforms: [
-            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
-            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-          ],
-        });
-      }
-
-      writes.push(
-        {
-          currentDocument: { exists: false },
-          update: {
-            name: `${docRoot}/orders/${orderId}/status_history/${histVerifiedId}`,
-            fields: {
-              id: { stringValue: histVerifiedId },
-              orderId: { stringValue: orderId },
-              customerId: { stringValue: targetCustomerId },
-              status: { stringValue: 'PAYMENT VERIFIED' },
-              note: {
-                stringValue: `${via === 'reconcile' ? 'Razorpay payment reconciled by server' : 'Razorpay payment verified by server'} (${razorpayPaymentId}).`.slice(
-                  0,
-                  240
-                ),
-              },
-              updatedBy: { stringValue: actorUid },
-            },
-          },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-        {
-          currentDocument: { exists: false },
-          update: {
-            name: `${docRoot}/orders/${orderId}/status_history/${histPendingId}`,
-            fields: {
-              id: { stringValue: histPendingId },
-              orderId: { stringValue: orderId },
-              customerId: { stringValue: targetCustomerId },
-              status: { stringValue: 'PENDING ADMIN APPROVAL' },
-              note: {
-                stringValue: (closedMidPayment
-                  ? 'Payment received just as kitchen closed. Sent to Admin for approval or 100% refund.'
-                  : PENDING_APPROVAL_CUSTOMER_MESSAGE
-                ).slice(0, 240),
-              },
-              updatedBy: { stringValue: actorUid },
-            },
-          },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        }
-      );
-
-      // Customer notification can be created by owner or admin
-      writes.push({
-        currentDocument: { exists: false },
-        update: {
-          name: `${docRoot}/customers/${targetCustomerId}/notifications/${notifId}`,
-          fields: {
-            id: { stringValue: notifId },
-            customerId: { stringValue: targetCustomerId },
-            orderId: { stringValue: orderId },
-            title: { stringValue: 'Order Request Received' },
-            message: { stringValue: PENDING_APPROVAL_CUSTOMER_MESSAGE },
-            smsSent: { booleanValue: false },
-            smsStatusDetail: { stringValue: 'Awaiting kitchen review and confirmation.' },
-            read: { booleanValue: false },
-          },
-        },
-        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-      });
-
+      // Stage 1: Critical Order + Atomic Inventory Writes ONLY.
+      // Secondary writes (payments, status_history, notifications) run in Stage 2 so they can NEVER
+      // roll back the verified order transition on legacy/rule edge cases.
+      const stage1Writes: Array<Record<string, unknown>> = [buildStage1OrderWrite(true)];
       for (const d of limitedDeductions) {
         const histId = `${orderId}_${d.productId}`.slice(0, 128);
-        writes.push(
+        stage1Writes.push(
           {
             currentDocument: d.updateTime ? { updateTime: d.updateTime } : { exists: true },
             updateMask: {
@@ -3257,9 +3162,23 @@ export function createApiApp(): express.Express {
         );
       }
 
-      const commitRes = await fsCommitWrites(fbToken, writes);
+      let commitRes = await fsCommitWrites(writeToken, stage1Writes);
+      if (!commitRes.ok && commitRes.status === 403 && limitedDeductions.length > 0) {
+        // Retry critical order update alone without inventory batch so order is still recorded
+        // (admin-accept still enforces stock check & deduction defensively).
+        const orderOnlyWrites = [buildStage1OrderWrite(alreadyDeductedInventory)];
+        const orderOnlyRes = await fsCommitWrites(writeToken, orderOnlyWrites);
+        if (orderOnlyRes.ok) {
+          commitSucceeded = true;
+          inventoryDeductedInCommit = alreadyDeductedInventory;
+          break;
+        }
+        commitRes = orderOnlyRes;
+      }
+
       if (commitRes.ok) {
         commitSucceeded = true;
+        inventoryDeductedInCommit = true;
         break;
       }
 
@@ -3269,17 +3188,19 @@ export function createApiApp(): express.Express {
         continue;
       }
       if (commitRes.status === 403) {
-        const actorAdminDoc = await fsGetDocument(fbToken, `admins/${encodeURIComponent(actorUid)}`).catch(
-          () => ({ ok: false, status: 500, data: {} as Record<string, unknown> })
-        );
-        const writeTargets = writes
+        const targetCustomerId = orderCustomerId || actorUid;
+        const actorAdminDoc = await fsGetDocument(
+          writeToken,
+          `admins/${encodeURIComponent(actorUid)}`
+        ).catch(() => ({ ok: false, status: 500, data: {} as Record<string, unknown> }));
+        const writeTargets = stage1Writes
           .map((w) => {
             const name = (w as { update?: { name?: string } }).update?.name || '';
             return name.split('/documents/')[1] || name;
           })
           .join(', ');
-        const diag = `actor=${actorUid}, isAdminActor=${isAdminActor}, fsAdminActive=${actorAdminDoc.ok && actorAdminDoc.data.active === true}, fsAdminRole=${String(actorAdminDoc.data.role || 'none')}, orderCustomer=${targetCustomerId}, orderState=${String(latestOrderData.status || '')}/${String(latestOrderData.paymentStatus || '')}, paymentDocStatus=${existingPaymentDoc.status}, targets=[${writeTargets}]`;
-        console.error('[PaymentFinalize 403]', diag, commitRes.error);
+        const diag = `actor=${actorUid}, via=${via}, saConfigured=${usingServerAdminToken}, isAdminActor=${isAdminActor}, fsAdminActive=${actorAdminDoc.ok && actorAdminDoc.data.active === true}, fsAdminRole=${String(actorAdminDoc.data.role || 'none')}, orderCustomer=${targetCustomerId}, orderState=${String(latestOrderData.status || '')}/${String(latestOrderData.paymentStatus || '')}, targets=[${writeTargets}]`;
+        console.error('[PaymentFinalize Stage1 403]', diag, commitRes.error);
         logSecurityEvent({
           req,
           category: 'payment',
@@ -3351,23 +3272,283 @@ export function createApiApp(): express.Express {
       return false;
     }
 
+    const paymentDocId =
+      typeof latestOrderData.paymentId === 'string' && SAFE_ID_REGEX.test(latestOrderData.paymentId)
+        ? latestOrderData.paymentId
+        : `pay_${orderId}`;
+    const targetCustomerId = orderCustomerId || actorUid;
+
     if (!commitSucceeded) {
+      // Safeguard captured funds: persist verified recovery record + attempt safe fallback marker
+      recordVerifiedPaymentRecovery({
+        orderId,
+        customerUid: targetCustomerId,
+        paymentId: paymentDocId,
+        razorpayOrderId: finalRazorpayOrderId,
+        razorpayPaymentId,
+        amountRupees: Math.max(1, Math.round(orderFinalRupees)),
+        actorUid,
+        lastError: lastCommitError || 'Firestore commit error',
+      });
+      recordProcessedPayment({
+        paymentId: razorpayPaymentId,
+        orderId,
+        razorpayOrderId: finalRazorpayOrderId,
+        amountRupees: orderFinalRupees,
+      });
+
+      let fallbackPersisted = false;
+      const fallbackRes = await fsCommitWrites(writeToken, [
+        {
+          currentDocument: { exists: true },
+          updateMask: {
+            fieldPaths: [
+              'paymentStatus',
+              'status',
+              'paymentId',
+              'razorpayOrderId',
+              'razorpayPaymentId',
+            ],
+          },
+          update: {
+            name: `${docRoot}/orders/${orderId}`,
+            fields: {
+              paymentStatus: { stringValue: 'verified' },
+              status: { stringValue: 'PAYMENT VERIFIED – ORDER UPDATE PENDING' },
+              paymentId: { stringValue: paymentDocId },
+              razorpayOrderId: { stringValue: finalRazorpayOrderId },
+              razorpayPaymentId: { stringValue: razorpayPaymentId },
+            },
+          },
+          updateTransforms: [
+            { fieldPath: 'paymentVerifiedAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        },
+      ]).catch(() => ({ ok: false, status: 500, error: 'fallback failed' }));
+
+      if (fallbackRes.ok) {
+        fallbackPersisted = true;
+        updateIdempotentStatus(orderId, {
+          status: 'PAYMENT VERIFIED – ORDER UPDATE PENDING',
+          razorpayOrderId: finalRazorpayOrderId,
+        });
+      }
+
+      if (via === 'verify') {
+        res.status(202).json({
+          verified: true,
+          orderUpdatePending: true,
+          fallbackPersisted,
+          orderId,
+          status: fallbackPersisted
+            ? 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
+            : String(latestOrderData.status || 'PAYMENT PENDING'),
+          paymentStatus: fallbackPersisted ? 'verified' : String(latestOrderData.paymentStatus || 'pending'),
+          razorpayOrderId: finalRazorpayOrderId,
+          razorpayPaymentId,
+          message: PAYMENT_VERIFIED_UPDATE_PENDING_MESSAGE,
+          error: `Payment verified with Razorpay, awaiting order sync: ${lastCommitError || 'Firestore commit error'}`,
+        });
+        return false;
+      }
+
       res.status(502).json({
-        verified: false,
+        ok: false,
+        verified: true,
+        orderUpdatePending: true,
+        fallbackPersisted,
+        orderId,
+        status: fallbackPersisted
+          ? 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
+          : String(latestOrderData.status || 'PAYMENT PENDING'),
         error: `Payment verified with Razorpay, but order status update failed: ${lastCommitError || 'Firestore commit error'}`,
       });
       return false;
     }
 
-    // Increment coupon usage count only AFTER verified payment succeeds
+    // Stage 2: Fault-isolated independent secondary syncs (payments, status_history, notifications, coupon, accounting).
+    // Any single failure here is logged without blocking or rolling back the verified order.
+    const tsBase = Date.now();
+    const histVerifiedId = `hist_verified_${tsBase}`;
+    const histPendingId = `hist_pending_${tsBase + 1}`;
+    const notifId = `notif_received_${tsBase + 2}`;
+
+    const syncPaymentDocTask = async () => {
+      const existingPaymentDoc = await fsGetDocument(
+        writeToken,
+        `payments/${encodeURIComponent(paymentDocId)}`
+      );
+      if (existingPaymentDoc.ok) {
+        const curPayStatus = String(existingPaymentDoc.data.status || '');
+        const hasValidExistingPaymentShape =
+          existingPaymentDoc.data.paymentId === paymentDocId &&
+          existingPaymentDoc.data.orderId === orderId &&
+          existingPaymentDoc.data.customerId === targetCustomerId &&
+          existingPaymentDoc.data.currency === 'INR' &&
+          typeof existingPaymentDoc.data.amount === 'number' &&
+          Number.isInteger(existingPaymentDoc.data.amount) &&
+          existingPaymentDoc.data.amount > 0 &&
+          typeof existingPaymentDoc.data.signatureVerified === 'boolean' &&
+          Boolean(existingPaymentDoc.data.createdAt);
+        const canUpdatePaymentDoc =
+          usingServerAdminToken ||
+          isAdminActor ||
+          (hasValidExistingPaymentShape &&
+            (curPayStatus === 'pending' || curPayStatus === 'failed' || curPayStatus === 'verified'));
+        if (canUpdatePaymentDoc) {
+          const payUpdateRes = await fsCommitWrites(writeToken, [
+            {
+              currentDocument: existingPaymentDoc.updateTime
+                ? { updateTime: existingPaymentDoc.updateTime }
+                : { exists: true },
+              updateMask: {
+                fieldPaths: [
+                  'status',
+                  'razorpayOrderId',
+                  'razorpayPaymentId',
+                  'signatureVerified',
+                  'verifiedByServer',
+                ],
+              },
+              update: {
+                name: `${docRoot}/payments/${paymentDocId}`,
+                fields: {
+                  status: { stringValue: 'successful' },
+                  razorpayOrderId: { stringValue: finalRazorpayOrderId },
+                  razorpayPaymentId: { stringValue: razorpayPaymentId },
+                  signatureVerified: { booleanValue: true },
+                  verifiedByServer: { booleanValue: true },
+                },
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ]);
+          if (!payUpdateRes.ok) {
+            console.warn('[PaymentFinalize Stage2 payments update]', orderId, payUpdateRes.status, payUpdateRes.error);
+          }
+        }
+      } else if (existingPaymentDoc.status === 404) {
+        const safePaymentAmount = Math.max(
+          1,
+          Math.round(Number(latestOrderData.finalAmount || orderFinalRupees || 1))
+        );
+        const payCreateRes = await fsCommitWrites(writeToken, [
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/payments/${paymentDocId}`,
+              fields: {
+                paymentId: { stringValue: paymentDocId },
+                orderId: { stringValue: orderId },
+                customerId: { stringValue: targetCustomerId },
+                amount: { integerValue: String(safePaymentAmount) },
+                currency: { stringValue: 'INR' },
+                status: { stringValue: 'successful' },
+                razorpayOrderId: { stringValue: finalRazorpayOrderId },
+                razorpayPaymentId: { stringValue: razorpayPaymentId },
+                signatureVerified: { booleanValue: true },
+                verifiedByServer: { booleanValue: true },
+              },
+            },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+        ]);
+        if (!payCreateRes.ok) {
+          console.warn('[PaymentFinalize Stage2 payments create]', orderId, payCreateRes.status, payCreateRes.error);
+        }
+      }
+    };
+
+    const syncStatusHistoryTask = async () => {
+      const histRes = await fsCommitWrites(writeToken, [
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/orders/${orderId}/status_history/${histVerifiedId}`,
+            fields: {
+              id: { stringValue: histVerifiedId },
+              orderId: { stringValue: orderId },
+              customerId: { stringValue: targetCustomerId },
+              status: { stringValue: 'PAYMENT VERIFIED' },
+              note: {
+                stringValue: `${via === 'reconcile' ? 'Razorpay payment reconciled by server' : 'Razorpay payment verified by server'} (${razorpayPaymentId}).`.slice(
+                  0,
+                  240
+                ),
+              },
+              updatedBy: { stringValue: actorUid },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/orders/${orderId}/status_history/${histPendingId}`,
+            fields: {
+              id: { stringValue: histPendingId },
+              orderId: { stringValue: orderId },
+              customerId: { stringValue: targetCustomerId },
+              status: { stringValue: 'PENDING ADMIN APPROVAL' },
+              note: {
+                stringValue: (closedMidPayment
+                  ? 'Payment received just as kitchen closed. Sent to Admin for approval or 100% refund.'
+                  : PENDING_APPROVAL_CUSTOMER_MESSAGE
+                ).slice(0, 240),
+              },
+              updatedBy: { stringValue: actorUid },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+      ]);
+      if (!histRes.ok) {
+        console.warn('[PaymentFinalize Stage2 status_history]', orderId, histRes.status, histRes.error);
+      }
+    };
+
+    const syncNotificationTask = async () => {
+      const notifRes = await fsCommitWrites(writeToken, [
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/customers/${targetCustomerId}/notifications/${notifId}`,
+            fields: {
+              id: { stringValue: notifId },
+              customerId: { stringValue: targetCustomerId },
+              orderId: { stringValue: orderId },
+              title: { stringValue: 'Order Request Received' },
+              message: { stringValue: PENDING_APPROVAL_CUSTOMER_MESSAGE },
+              smsSent: { booleanValue: false },
+              smsStatusDetail: { stringValue: 'Awaiting kitchen review and confirmation.' },
+              read: { booleanValue: false },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+      ]);
+      if (!notifRes.ok) {
+        console.warn('[PaymentFinalize Stage2 notifications]', orderId, notifRes.status, notifRes.error);
+      }
+    };
+
     const appliedCouponCode =
       typeof latestOrderData.couponCode === 'string'
         ? latestOrderData.couponCode.trim().toUpperCase()
         : '';
-    if (appliedCouponCode) {
-      await incrementCouponUsageAfterPayment(fbToken, appliedCouponCode).catch(() => undefined);
-    }
 
+    await Promise.allSettled([
+      syncPaymentDocTask(),
+      syncStatusHistoryTask(),
+      syncNotificationTask(),
+      appliedCouponCode ? incrementCouponUsageAfterPayment(writeToken, appliedCouponCode) : Promise.resolve(),
+    ]);
+
+    markVerifiedPaymentRecoveryResolved(orderId);
     const verifiedAt = new Date().toISOString();
     recordProcessedPayment({
       paymentId: razorpayPaymentId,
@@ -3400,7 +3581,7 @@ export function createApiApp(): express.Express {
 
     await syncVerifiedOrderToSalesRegister({
       deps: accountingDeps,
-      bearerToken: fbToken,
+      bearerToken: writeToken,
       orderId,
       actorUid,
     }).catch(() => undefined);
@@ -3409,6 +3590,7 @@ export function createApiApp(): express.Express {
       verified: true,
       reconciled: via === 'reconcile',
       closedMidPayment,
+      inventoryDeducted: inventoryDeductedInCommit,
       orderId,
       status: 'PENDING ADMIN APPROVAL',
       paymentStatus: 'successful',
@@ -4287,7 +4469,14 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    if (orderData.paymentStatus === 'successful' || orderData.paymentStatus === 'verified') {
+    const isOrderFullySynced =
+      orderData.paymentStatus === 'successful' &&
+      orderData.status !== 'PAYMENT PENDING' &&
+      orderData.status !== 'PAYMENT FAILED' &&
+      orderData.status !== 'PAYMENT VERIFIED – ORDER UPDATE PENDING';
+
+    if (isOrderFullySynced) {
+      markVerifiedPaymentRecoveryResolved(orderId);
       res.json({
         ok: true,
         reconciled: true,
@@ -4298,6 +4487,30 @@ export function createApiApp(): express.Express {
         paymentStatus: 'successful',
         razorpayOrderId: String(orderData.razorpayOrderId || ''),
         razorpayPaymentId: String(orderData.razorpayPaymentId || ''),
+      });
+      return;
+    }
+
+    // If the order already holds a verified razorpayPaymentId (e.g. from fallback sync), finalize directly after Razorpay API check
+    if (
+      typeof orderData.razorpayPaymentId === 'string' &&
+      orderData.razorpayPaymentId.trim() &&
+      (orderData.paymentStatus === 'verified' ||
+        orderData.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING')
+    ) {
+      await finalizeVerifiedPaymentForOrder({
+        req,
+        res,
+        fbToken,
+        actorUid,
+        isAdminActor,
+        orderId,
+        razorpayOrderId:
+          (typeof orderData.razorpayOrderId === 'string' && orderData.razorpayOrderId.trim()) ||
+          (typeof rawRzpOrderId === 'string' ? rawRzpOrderId.trim() : ''),
+        razorpayPaymentId: orderData.razorpayPaymentId.trim(),
+        skipSignatureCheck: true,
+        via: 'reconcile',
       });
       return;
     }
@@ -4979,13 +5192,16 @@ export function createApiApp(): express.Express {
       }
     }
 
+    const serviceTokenAccept = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    const acceptWriteToken = serviceTokenAccept || auth.fbToken;
+
     let acceptCommitOk = false;
     let acceptCommitErr = '';
     for (let attempt = 0; attempt < 3; attempt++) {
       const freshOrderDoc =
-        attempt === 0
+        attempt === 0 && !serviceTokenAccept
           ? orderDoc
-          : await fsGetDocument(auth.fbToken, `orders/${encodeURIComponent(orderId)}`);
+          : await fsGetDocument(acceptWriteToken, `orders/${encodeURIComponent(orderId)}`);
       if (!freshOrderDoc.ok) {
         acceptCommitErr = freshOrderDoc.error || 'Unable to load order.';
         break;
@@ -5002,7 +5218,6 @@ export function createApiApp(): express.Express {
       }
 
       const histId = `hist_confirmed_${Date.now() + attempt}`;
-      const notifId = `notif_confirmed_${Date.now() + attempt}`;
       const orderMask = ['status', 'adminAccepted', 'adminAcceptedBy', 'estimatedPrepMinutes'];
       const orderFields: Record<string, unknown> = {
         status: { stringValue: 'CONFIRMED' },
@@ -5021,7 +5236,7 @@ export function createApiApp(): express.Express {
         const menuDocs = await Promise.all(
           entries.map((entry) =>
             fsGetDocument(
-              auth.fbToken,
+              acceptWriteToken,
               `${entry.productType === 'cake' ? 'cake_menu' : 'food_menu'}/${encodeURIComponent(entry.productId)}`
             )
           )
@@ -5102,7 +5317,7 @@ export function createApiApp(): express.Express {
         orderTransforms.push({ fieldPath: 'inventoryDeductedAt', setToServerValue: 'REQUEST_TIME' });
       }
 
-      const writes: Array<Record<string, unknown>> = [
+      const criticalWrites: Array<Record<string, unknown>> = [
         {
           currentDocument: freshOrderDoc.updateTime
             ? { updateTime: freshOrderDoc.updateTime }
@@ -5114,47 +5329,53 @@ export function createApiApp(): express.Express {
           },
           updateTransforms: orderTransforms,
         },
-        {
-          currentDocument: { exists: false },
-          update: {
-            name: `${docRoot}/orders/${orderId}/status_history/${histId}`,
-            fields: {
-              id: { stringValue: histId },
-              orderId: { stringValue: orderId },
-              customerId: { stringValue: customerId },
-              status: { stringValue: 'CONFIRMED' },
-              note: { stringValue: acceptNote },
-              updatedBy: { stringValue: auth.adminSession.uid },
-            },
-          },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        },
         ...extraInventoryWrites,
       ];
 
-      if (customerId) {
-        writes.push({
-          currentDocument: { exists: false },
-          update: {
-            name: `${docRoot}/customers/${customerId}/notifications/${notifId}`,
-            fields: {
-              id: { stringValue: notifId },
-              customerId: { stringValue: customerId },
-              orderId: { stringValue: orderId },
-              title: { stringValue: 'Order Confirmed by ZAIKORA KITCHENS' },
-              message: { stringValue: ORDER_ACCEPTED_NOTIFICATION_MESSAGE },
-              smsSent: { booleanValue: false },
-              smsStatusDetail: { stringValue: notificationDetail },
-              read: { booleanValue: false },
-            },
-          },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        });
-      }
-
-      const commitRes = await fsCommitWrites(auth.fbToken, writes);
+      const commitRes = await fsCommitWrites(acceptWriteToken, criticalWrites);
       if (commitRes.ok) {
         acceptCommitOk = true;
+        // Stage 2 best-effort history + customer notification (isolated from critical order update)
+        const stage2Writes: Array<Record<string, unknown>> = [
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/orders/${orderId}/status_history/${histId}`,
+              fields: {
+                id: { stringValue: histId },
+                orderId: { stringValue: orderId },
+                customerId: { stringValue: customerId },
+                status: { stringValue: 'CONFIRMED' },
+                note: { stringValue: acceptNote },
+                updatedBy: { stringValue: auth.adminSession.uid },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ];
+        if (customerId) {
+          const notifId = `notif_confirmed_${Date.now() + attempt}`;
+          stage2Writes.push({
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/customers/${customerId}/notifications/${notifId}`,
+              fields: {
+                id: { stringValue: notifId },
+                customerId: { stringValue: customerId },
+                orderId: { stringValue: orderId },
+                title: { stringValue: 'Order Confirmed by ZAIKORA KITCHENS' },
+                message: { stringValue: ORDER_ACCEPTED_NOTIFICATION_MESSAGE },
+                smsSent: { booleanValue: false },
+                smsStatusDetail: { stringValue: notificationDetail },
+                read: { booleanValue: false },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+        await Promise.allSettled(
+          stage2Writes.map((w) => fsCommitWrites(acceptWriteToken, [w]))
+        );
         break;
       }
       if ((commitRes.status === 409 || commitRes.status === 412) && attempt < 2) {
@@ -5353,13 +5574,16 @@ export function createApiApp(): express.Express {
       }
     }
 
+    const serviceTokenReject = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    const rejectWriteToken = serviceTokenReject || auth.fbToken;
+
     let rejectCommitOk = false;
     let rejectCommitErr = '';
     for (let attempt = 0; attempt < 3; attempt++) {
       const freshOrderDoc =
-        attempt === 0
+        attempt === 0 && !serviceTokenReject
           ? orderDoc
-          : await fsGetDocument(auth.fbToken, `orders/${encodeURIComponent(orderId)}`);
+          : await fsGetDocument(rejectWriteToken, `orders/${encodeURIComponent(orderId)}`);
       if (!freshOrderDoc.ok) {
         rejectCommitErr = freshOrderDoc.error || 'Unable to reload order.';
         break;
@@ -5404,7 +5628,7 @@ export function createApiApp(): express.Express {
           const menuDocs = await Promise.all(
             entries.map((entry) =>
               fsGetDocument(
-                auth.fbToken,
+                rejectWriteToken,
                 `${entry.productType === 'cake' ? 'cake_menu' : 'food_menu'}/${encodeURIComponent(entry.productId)}`
               )
             )
@@ -5484,9 +5708,7 @@ export function createApiApp(): express.Express {
         }
       }
 
-      const tsBase = Date.now() + attempt * 10;
-      const histRejectedId = `hist_rejected_${tsBase}`;
-      const writes: Array<Record<string, unknown>> = [
+      const criticalWrites: Array<Record<string, unknown>> = [
         {
           currentDocument: freshOrderDoc.updateTime
             ? { updateTime: freshOrderDoc.updateTime }
@@ -5498,95 +5720,103 @@ export function createApiApp(): express.Express {
           },
           updateTransforms: orderTransforms,
         },
-        {
-          currentDocument: { exists: false },
-          update: {
-            name: `${docRoot}/orders/${orderId}/status_history/${histRejectedId}`,
-            fields: {
-              id: { stringValue: histRejectedId },
-              orderId: { stringValue: orderId },
-              customerId: { stringValue: customerId },
-              status: { stringValue: 'REJECTED' },
-              note: { stringValue: `Order not accepted: ${cleanReason}`.slice(0, 240) },
-              updatedBy: { stringValue: auth.adminSession.uid },
-            },
-          },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        },
         ...restoreWrites,
       ];
 
-      if (isPaid && refundId && refundStatus) {
-        const histRefundId = `hist_refund_${tsBase + 1}`;
-        writes.push({
-          currentDocument: { exists: false },
-          update: {
-            name: `${docRoot}/orders/${orderId}/status_history/${histRefundId}`,
-            fields: {
-              id: { stringValue: histRefundId },
-              orderId: { stringValue: orderId },
-              customerId: { stringValue: customerId },
-              status: { stringValue: finalOrderStatus },
-              note: {
-                stringValue: `Full refund (₹${refundAmount}) status: ${refundStatus}. Ref: ${refundId}`.slice(0, 240),
-              },
-              updatedBy: { stringValue: auth.adminSession.uid },
-            },
-          },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        });
-
-        if (typeof order.paymentId === 'string' && SAFE_ID_REGEX.test(order.paymentId)) {
-          writes.push({
-            currentDocument: { exists: true },
-            updateMask: { fieldPaths: ['status', 'refundId', 'refundStatus', 'refundAmount'] },
-            update: {
-              name: `${docRoot}/payments/${order.paymentId}`,
-              fields: {
-                status: { stringValue: finalPaymentStatus },
-                refundId: { stringValue: refundId },
-                refundStatus: { stringValue: refundStatus },
-                refundAmount: { integerValue: String(refundAmount) },
-              },
-            },
-            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-          });
-        }
-      }
-
-      if (customerId) {
-        const notifId = `notif_rejected_${tsBase + 2}`;
-        const notifMessage = isPaid
-          ? `${ORDER_REJECTED_NOTIFICATION_MESSAGE} Reason: ${cleanReason} Refund Ref: ${refundId} (Status: ${refundStatus}).`.slice(
-              0,
-              495
-            )
-          : `Your ZAIKORA KITCHENS order request (${orderId}) could not be accepted. Reason: ${cleanReason}`.slice(
-              0,
-              495
-            );
-        writes.push({
-          currentDocument: { exists: false },
-          update: {
-            name: `${docRoot}/customers/${customerId}/notifications/${notifId}`,
-            fields: {
-              id: { stringValue: notifId },
-              customerId: { stringValue: customerId },
-              orderId: { stringValue: orderId },
-              title: { stringValue: isPaid ? 'Order Not Accepted — Refund Initiated' : 'Order Not Accepted' },
-              message: { stringValue: notifMessage },
-              smsSent: { booleanValue: false },
-              smsStatusDetail: { stringValue: notificationDetail },
-              read: { booleanValue: false },
-            },
-          },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        });
-      }
-
-      const commitRes = await fsCommitWrites(auth.fbToken, writes);
+      const commitRes = await fsCommitWrites(rejectWriteToken, criticalWrites);
       if (commitRes.ok) {
         rejectCommitOk = true;
+        const tsBase = Date.now() + attempt * 10;
+        const histRejectedId = `hist_rejected_${tsBase}`;
+        const stage2Writes: Array<Record<string, unknown>> = [
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/orders/${orderId}/status_history/${histRejectedId}`,
+              fields: {
+                id: { stringValue: histRejectedId },
+                orderId: { stringValue: orderId },
+                customerId: { stringValue: customerId },
+                status: { stringValue: 'REJECTED' },
+                note: { stringValue: `Order not accepted: ${cleanReason}`.slice(0, 240) },
+                updatedBy: { stringValue: auth.adminSession.uid },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ];
+
+        if (isPaid && refundId && refundStatus) {
+          const histRefundId = `hist_refund_${tsBase + 1}`;
+          stage2Writes.push({
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/orders/${orderId}/status_history/${histRefundId}`,
+              fields: {
+                id: { stringValue: histRefundId },
+                orderId: { stringValue: orderId },
+                customerId: { stringValue: customerId },
+                status: { stringValue: finalOrderStatus },
+                note: {
+                  stringValue: `Full refund (₹${refundAmount}) status: ${refundStatus}. Ref: ${refundId}`.slice(0, 240),
+                },
+                updatedBy: { stringValue: auth.adminSession.uid },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+
+          if (typeof order.paymentId === 'string' && SAFE_ID_REGEX.test(order.paymentId)) {
+            stage2Writes.push({
+              currentDocument: { exists: true },
+              updateMask: { fieldPaths: ['status', 'refundId', 'refundStatus', 'refundAmount'] },
+              update: {
+                name: `${docRoot}/payments/${order.paymentId}`,
+                fields: {
+                  status: { stringValue: finalPaymentStatus },
+                  refundId: { stringValue: refundId },
+                  refundStatus: { stringValue: refundStatus },
+                  refundAmount: { integerValue: String(refundAmount) },
+                },
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            });
+          }
+        }
+
+        if (customerId) {
+          const notifId = `notif_rejected_${tsBase + 2}`;
+          const notifMessage = isPaid
+            ? `${ORDER_REJECTED_NOTIFICATION_MESSAGE} Reason: ${cleanReason} Refund Ref: ${refundId} (Status: ${refundStatus}).`.slice(
+                0,
+                495
+              )
+            : `Your ZAIKORA KITCHENS order request (${orderId}) could not be accepted. Reason: ${cleanReason}`.slice(
+                0,
+                495
+              );
+          stage2Writes.push({
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/customers/${customerId}/notifications/${notifId}`,
+              fields: {
+                id: { stringValue: notifId },
+                customerId: { stringValue: customerId },
+                orderId: { stringValue: orderId },
+                title: { stringValue: isPaid ? 'Order Not Accepted — Refund Initiated' : 'Order Not Accepted' },
+                message: { stringValue: notifMessage },
+                smsSent: { booleanValue: false },
+                smsStatusDetail: { stringValue: notificationDetail },
+                read: { booleanValue: false },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+
+        await Promise.allSettled(
+          stage2Writes.map((w) => fsCommitWrites(rejectWriteToken, [w]))
+        );
         break;
       }
       if ((commitRes.status === 409 || commitRes.status === 412) && attempt < 2) {
@@ -5619,7 +5849,7 @@ export function createApiApp(): express.Express {
     if (isPaid && refundId) {
       await syncRefundCreditNoteToSalesRegister({
         deps: accountingDeps,
-        bearerToken: auth.fbToken,
+        bearerToken: rejectWriteToken,
         orderId,
         refundAmount,
         refundId,

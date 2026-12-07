@@ -100,6 +100,21 @@ export interface RefundTrackingRecord {
   completedAt?: string;
 }
 
+export interface VerifiedPaymentRecoveryRecord {
+  orderId: string;
+  customerUid: string;
+  paymentId: string;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  amountRupees: number;
+  actorUid: string;
+  status: 'pending_sync' | 'resolved';
+  lastError: string;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
+}
+
 interface SecurityStoreState {
   events: SecurityEventRecord[];
   loginAttempts: AdminLoginAttemptRecord[];
@@ -141,6 +156,7 @@ interface SecurityStoreState {
     }
   >;
   challenges: Record<string, { nonce: string; prefix: string; expiresAtMs: number; used: boolean }>;
+  paymentRecoveries: Record<string, VerifiedPaymentRecoveryRecord>;
 }
 
 const DEFAULT_STORE: SecurityStoreState = {
@@ -160,6 +176,7 @@ const DEFAULT_STORE: SecurityStoreState = {
   refundRecords: {},
   webhookPayments: {},
   challenges: {},
+  paymentRecoveries: {},
 };
 
 function assertConfinedStorePath(): void {
@@ -223,6 +240,10 @@ function loadStoreFromDisk(): SecurityStoreState {
         parsed.challenges && typeof parsed.challenges === 'object'
           ? parsed.challenges
           : {},
+      paymentRecoveries:
+        parsed.paymentRecoveries && typeof parsed.paymentRecoveries === 'object'
+          ? parsed.paymentRecoveries
+          : {},
     };
   } catch {
     return structuredClone(DEFAULT_STORE);
@@ -267,6 +288,12 @@ function persistStore(): void {
         if (store.challenges[k].used || store.challenges[k].expiresAtMs <= nowMs) {
           delete store.challenges[k];
         }
+      }
+    }
+    const recoveryKeys = Object.keys(store.paymentRecoveries);
+    if (recoveryKeys.length > 500) {
+      for (const k of recoveryKeys.slice(0, recoveryKeys.length - 500)) {
+        delete store.paymentRecoveries[k];
       }
     }
 
@@ -3216,3 +3243,173 @@ export function buildIncidentEvidenceExport(
     body: JSON.stringify(report, null, 2),
   };
 }
+
+// --- Verified Payment Recovery Tracking & Optional Firebase Admin OAuth2 Token ---
+
+export function recordVerifiedPaymentRecovery(input: {
+  orderId: string;
+  customerUid: string;
+  paymentId: string;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  amountRupees: number;
+  actorUid: string;
+  lastError: string;
+}): VerifiedPaymentRecoveryRecord {
+  const nowIso = new Date().toISOString();
+  const prev = store.paymentRecoveries[input.orderId];
+  const record: VerifiedPaymentRecoveryRecord = {
+    orderId: input.orderId,
+    customerUid: input.customerUid,
+    paymentId: input.paymentId,
+    razorpayOrderId: input.razorpayOrderId,
+    razorpayPaymentId: input.razorpayPaymentId,
+    amountRupees: input.amountRupees,
+    actorUid: input.actorUid,
+    status: 'pending_sync',
+    lastError: input.lastError.slice(0, 480),
+    createdAt: prev?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+  store.paymentRecoveries[input.orderId] = record;
+  persistStore();
+  return record;
+}
+
+export function getVerifiedPaymentRecovery(orderId: string): VerifiedPaymentRecoveryRecord | null {
+  return store.paymentRecoveries[orderId] || null;
+}
+
+export function markVerifiedPaymentRecoveryResolved(orderId: string): void {
+  const existing = store.paymentRecoveries[orderId];
+  if (!existing) return;
+  const nowIso = new Date().toISOString();
+  store.paymentRecoveries[orderId] = {
+    ...existing,
+    status: 'resolved',
+    updatedAt: nowIso,
+    resolvedAt: nowIso,
+  };
+  persistStore();
+}
+
+let cachedServiceAccountToken: {
+  token: string;
+  expiresAtMs: number;
+  clientEmail: string;
+} | null = null;
+
+function parseServiceAccountCredentials(): {
+  clientEmail: string;
+  privateKey: string;
+  tokenUri: string;
+} | null {
+  const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() || '';
+  if (rawJson) {
+    try {
+      const decoded = rawJson.startsWith('{')
+        ? rawJson
+        : Buffer.from(rawJson, 'base64').toString('utf8');
+      const parsed = JSON.parse(decoded) as {
+        client_email?: string;
+        private_key?: string;
+        token_uri?: string;
+      };
+      if (parsed.client_email && parsed.private_key) {
+        return {
+          clientEmail: parsed.client_email.trim(),
+          privateKey: parsed.private_key.replace(/\\n/g, '\n'),
+          tokenUri: parsed.token_uri?.trim() || 'https://oauth2.googleapis.com/token',
+        };
+      }
+    } catch {
+      // Ignore malformed JSON env var
+    }
+  }
+
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim() || '';
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.trim() || '';
+  if (clientEmail && privateKey) {
+    return {
+      clientEmail,
+      privateKey: privateKey.replace(/\\n/g, '\n'),
+      tokenUri: 'https://oauth2.googleapis.com/token',
+    };
+  }
+  return null;
+}
+
+export function hasFirebaseServiceAccountConfig(): boolean {
+  return parseServiceAccountCredentials() !== null;
+}
+
+export async function getFirebaseServiceAccountAccessToken(): Promise<string | null> {
+  const creds = parseServiceAccountCredentials();
+  if (!creds) {
+    return null;
+  }
+
+  const nowMs = Date.now();
+  if (
+    cachedServiceAccountToken &&
+    cachedServiceAccountToken.clientEmail === creds.clientEmail &&
+    cachedServiceAccountToken.expiresAtMs - 300_000 > nowMs
+  ) {
+    return cachedServiceAccountToken.token;
+  }
+
+  try {
+    const iat = Math.floor(nowMs / 1000);
+    const exp = iat + 3600;
+    const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const claimB64 = Buffer.from(
+      JSON.stringify({
+        iss: creds.clientEmail,
+        scope:
+          'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/userinfo.email',
+        aud: creds.tokenUri,
+        exp,
+        iat,
+      })
+    ).toString('base64url');
+
+    const unsigned = `${headerB64}.${claimB64}`;
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(unsigned);
+    signer.end();
+    const signatureB64 = signer.sign(creds.privateKey).toString('base64url');
+    const assertion = `${unsigned}.${signatureB64}`;
+
+    const tokenRes = await fetch(creds.tokenUri, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }).toString(),
+    });
+    if (!tokenRes.ok) {
+      return null;
+    }
+    const tokenJson = (await tokenRes.json()) as {
+      access_token?: string;
+      expires_in?: number;
+    };
+    if (!tokenJson.access_token) {
+      return null;
+    }
+    const expiresInSec =
+      typeof tokenJson.expires_in === 'number' && tokenJson.expires_in > 120
+        ? tokenJson.expires_in
+        : 3600;
+    cachedServiceAccountToken = {
+      token: tokenJson.access_token,
+      expiresAtMs: nowMs + expiresInSec * 1000,
+      clientEmail: creds.clientEmail,
+    };
+    return tokenJson.access_token;
+  } catch {
+    return null;
+  }
+}
+

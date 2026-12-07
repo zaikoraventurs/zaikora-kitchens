@@ -539,6 +539,7 @@ service cloud.firestore {
           'PAYMENT PENDING',
           'PAYMENT FAILED',
           'PAYMENT VERIFIED',
+          'PAYMENT VERIFIED – ORDER UPDATE PENDING',
           'PENDING ADMIN APPROVAL',
           'CONFIRMED',
           'PREPARING',
@@ -1051,18 +1052,68 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(orderId) && isSignedIn()
-        && isValidOrder(incoming())
         && incoming().orderId == existing().orderId
         && incoming().customerId == existing().customerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && isValidAdminOrderUpdate(incoming())) ||
           (
-            existing().customerId == request.auth.uid
+            isAdmin()
+            && isValidAdminOrderUpdate(incoming())
+            && (
+              isValidOrder(incoming())
+              || (
+                incoming().paymentStatus in ['pending', 'verified', 'successful', 'failed', 'refund_processing', 'refunded']
+                && incoming().status in [
+                  'PAYMENT PENDING',
+                  'PAYMENT FAILED',
+                  'PAYMENT VERIFIED',
+                  'PAYMENT VERIFIED – ORDER UPDATE PENDING',
+                  'PENDING ADMIN APPROVAL',
+                  'CONFIRMED',
+                  'PREPARING',
+                  'READY',
+                  'OUT FOR DELIVERY',
+                  'READY FOR COLLECTION',
+                  'DELIVERED',
+                  'COLLECTED',
+                  'REJECTED',
+                  'REFUND PROCESSING',
+                  'REFUNDED',
+                  'Order Placed Successfully',
+                  'Payment Successful / Confirmed',
+                  'Preparing Your Order',
+                  'Order Ready',
+                  'Out for Delivery',
+                  'Ready for Collection',
+                  'Delivered / Collected',
+                  'Cancelled'
+                ]
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'paymentStatus', 'status', 'paymentId', 'razorpayOrderId', 'razorpayPaymentId',
+                  'paymentVerifiedAt', 'inventoryDeducted', 'inventoryDeductedAt',
+                  'inventoryRestored', 'inventoryRestoredAt', 'reviewFlagged', 'reviewFlagReason',
+                  'adminAccepted', 'adminAcceptedBy', 'adminAcceptedAt',
+                  'adminRejected', 'adminRejectedBy', 'adminRejectedAt', 'rejectionReason',
+                  'refundId', 'refundStatus', 'refundAmount', 'refundInitiatedAt', 'refundCompletedAt',
+                  'estimatedPrepMinutes', 'prepCalculationMethod', 'readySoonerNotice',
+                  'isDeleted', 'deletedAt', 'deletedBy', 'restoredAt', 'restoredBy', 'updatedAt'
+                ])
+              )
+            )
+          ) ||
+          (
+            isValidOrder(incoming())
+            && existing().customerId == request.auth.uid
             && (!('isDeleted' in existing()) || existing().isDeleted == false)
-            && existing().paymentStatus in ['pending', 'failed']
-            && existing().status in ['PAYMENT PENDING', 'PAYMENT FAILED', 'PAYMENT VERIFIED', 'Order Placed Successfully']
+            && existing().paymentStatus in ['pending', 'failed', 'verified']
+            && existing().status in [
+              'PAYMENT PENDING',
+              'PAYMENT FAILED',
+              'PAYMENT VERIFIED',
+              'PAYMENT VERIFIED – ORDER UPDATE PENDING',
+              'Order Placed Successfully'
+            ]
             && (!('adminAccepted' in existing()) || existing().adminAccepted == false)
             && (!('adminRejected' in existing()) || existing().adminRejected == false)
             && (
@@ -1071,6 +1122,16 @@ service cloud.firestore {
                 && incoming().status == 'PAYMENT PENDING'
                 && incoming().diff(existing()).affectedKeys().hasOnly([
                   'razorpayOrderId', 'paymentStatus', 'status', 'updatedAt'
+                ])
+              ) ||
+              (
+                incoming().paymentStatus == 'verified'
+                && incoming().status == 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
+                && incoming().paymentVerifiedAt == request.time
+                && (!('adminAccepted' in incoming()) || incoming().adminAccepted == false)
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'paymentStatus', 'status', 'paymentId', 'razorpayOrderId',
+                  'razorpayPaymentId', 'paymentVerifiedAt', 'updatedAt'
                 ])
               ) ||
               (
@@ -1089,7 +1150,8 @@ service cloud.firestore {
                 ])
               ) ||
               (
-                incoming().paymentStatus == 'failed'
+                existing().paymentStatus in ['pending', 'failed']
+                && incoming().paymentStatus == 'failed'
                 && incoming().status == 'PAYMENT FAILED'
                 && incoming().diff(existing()).affectedKeys().hasOnly([
                   'paymentStatus', 'status', 'razorpayOrderId', 'razorpayPaymentId', 'updatedAt'
@@ -1159,7 +1221,13 @@ service cloud.firestore {
             isAdmin() ||
             (
               incoming().customerId == request.auth.uid
-              && incoming().status in ['PAYMENT PENDING', 'PAYMENT FAILED', 'PAYMENT VERIFIED', 'PENDING ADMIN APPROVAL']
+              && incoming().status in [
+                'PAYMENT PENDING',
+                'PAYMENT FAILED',
+                'PAYMENT VERIFIED',
+                'PAYMENT VERIFIED – ORDER UPDATE PENDING',
+                'PENDING ADMIN APPROVAL'
+              ]
               && existsAfter(/databases/$(database)/documents/orders/$(orderId))
               && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
             )
@@ -1200,26 +1268,43 @@ service cloud.firestore {
           ) ||
           (
             isAdmin()
-            && incoming().status in ['pending', 'successful', 'failed']
+            && incoming().status in ['pending', 'verified', 'successful', 'failed']
             && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
             && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == incoming().customerId
           )
         );
       allow update: if isValidId(paymentId) && isSignedIn()
-        && isValidPayment(incoming())
         && incoming().paymentId == existing().paymentId
         && incoming().orderId == existing().orderId
         && incoming().customerId == existing().customerId
-        && incoming().amount == existing().amount
         && incoming().currency == existing().currency
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
           (
-            existing().customerId == request.auth.uid
-            && existing().status in ['pending', 'failed']
-            && incoming().status in ['pending', 'successful', 'failed']
+            isAdmin()
+            && (
+              isValidPayment(incoming())
+              || (
+                incoming().status in ['pending', 'verified', 'successful', 'failed', 'refund_processing', 'refunded']
+                && incoming().signatureVerified is bool
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'razorpayOrderId', 'razorpayPaymentId', 'signatureVerified',
+                  'verifiedByServer', 'refundId', 'refundStatus', 'refundAmount',
+                  'failureReason', 'updatedAt'
+                ])
+              )
+            )
+          ) ||
+          (
+            isValidPayment(incoming())
+            && incoming().amount == existing().amount
+            && existing().customerId == request.auth.uid
+            && existing().status in ['pending', 'failed', 'verified']
+            && (
+              incoming().status in ['pending', 'verified', 'successful']
+              || (existing().status in ['pending', 'failed'] && incoming().status == 'failed')
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'razorpayOrderId', 'razorpayPaymentId', 'signatureVerified',
               'verifiedByServer', 'failureReason', 'updatedAt'

@@ -165,6 +165,7 @@
             "PAYMENT PENDING",
             "PAYMENT FAILED",
             "PAYMENT VERIFIED",
+            "PAYMENT VERIFIED – ORDER UPDATE PENDING",
             "PENDING ADMIN APPROVAL",
             "CONFIRMED",
             "PREPARING",

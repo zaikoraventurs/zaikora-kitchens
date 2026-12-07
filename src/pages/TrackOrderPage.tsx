@@ -176,6 +176,7 @@ export function TrackOrderPage() {
           reconciled?: boolean;
           alreadyVerified?: boolean;
           verified?: boolean;
+          orderUpdatePending?: boolean;
           status?: string;
           message?: string;
           error?: string;
@@ -198,7 +199,15 @@ export function TrackOrderPage() {
           }
           return;
         }
-        if (parsed.data.reconciled && parsed.data.verified) {
+        if (parsed.data.verified && parsed.data.orderUpdatePending) {
+          clearCart();
+          setReconcileNotice({
+            type: 'info',
+            text:
+              parsed.data.message ||
+              'Payment verified with Razorpay! Final order sync is pending — please do not pay again.',
+          });
+        } else if (parsed.data.reconciled && parsed.data.verified) {
           if (!parsed.data.alreadyVerified) {
             clearCart();
           }
@@ -234,7 +243,11 @@ export function TrackOrderPage() {
 
   useEffect(() => {
     if (!user || !isCustomerAuthenticated || !trackedOrder) return;
-    if (trackedOrder.status !== 'PAYMENT PENDING' && trackedOrder.status !== 'PAYMENT FAILED') {
+    if (
+      trackedOrder.status !== 'PAYMENT PENDING' &&
+      trackedOrder.status !== 'PAYMENT FAILED' &&
+      trackedOrder.status !== 'PAYMENT VERIFIED – ORDER UPDATE PENDING'
+    ) {
       return;
     }
     if (autoReconciledOrderIdsRef.current.has(trackedOrder.orderId)) {
@@ -281,6 +294,8 @@ export function TrackOrderPage() {
   const currentStepIdx = trackedOrder ? relevantSteps.indexOf(trackedOrder.status) : -1;
   const isPaymentPending = trackedOrder?.status === 'PAYMENT PENDING';
   const isPaymentFailed = trackedOrder?.status === 'PAYMENT FAILED';
+  const isPaymentVerifiedUpdatePending =
+    trackedOrder?.status === 'PAYMENT VERIFIED – ORDER UPDATE PENDING';
   const isAwaitingAdminApproval =
     trackedOrder?.status === 'PAYMENT VERIFIED' || trackedOrder?.status === 'PENDING ADMIN APPROVAL';
   const isRejectedOrRefund =
@@ -444,6 +459,40 @@ export function TrackOrderPage() {
                     <p
                       className={`text-[11px] ${
                         reconcileNotice.type === 'error' ? 'text-red-200' : 'text-amber-100'
+                      }`}
+                    >
+                      {reconcileNotice.text}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {isPaymentVerifiedUpdatePending && (
+                <div className="p-3 bg-emerald-950/60 border border-emerald-500/40 text-emerald-100 rounded-xl text-xs space-y-2">
+                  <p className="font-semibold flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Payment Verified — Completing Order Sync</span>
+                  </p>
+                  <p className="text-emerald-100/90">
+                    Your Razorpay payment{' '}
+                    {trackedOrder.razorpayPaymentId ? `(${trackedOrder.razorpayPaymentId}) ` : ''}
+                    is confirmed. Please do not pay again — tap below to finalize kitchen submission.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={reconcilingPayment}
+                      onClick={() => trackedOrder && reconcileOrderPayment(trackedOrder, true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#E88D14] text-black font-bold rounded-lg text-[11px] disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${reconcilingPayment ? 'animate-spin' : ''}`} />
+                      <span>{reconcilingPayment ? 'Syncing...' : 'Complete Order Sync'}</span>
+                    </button>
+                  </div>
+                  {reconcileNotice && (
+                    <p
+                      className={`text-[11px] ${
+                        reconcileNotice.type === 'error' ? 'text-red-200' : 'text-emerald-100'
                       }`}
                     >
                       {reconcileNotice.text}
@@ -883,6 +932,40 @@ export function TrackOrderPage() {
                     <p
                       className={`text-xs ${
                         reconcileNotice.type === 'error' ? 'text-red-200' : 'text-amber-100'
+                      }`}
+                    >
+                      {reconcileNotice.text}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {isPaymentVerifiedUpdatePending && (
+                <div className="p-4 bg-emerald-950/60 border border-emerald-500/40 text-emerald-100 rounded-xl text-sm space-y-2.5">
+                  <p className="font-semibold flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Payment Verified — Completing Order Sync</span>
+                  </p>
+                  <p className="text-xs text-emerald-100/90">
+                    Your Razorpay payment{' '}
+                    {trackedOrder.razorpayPaymentId ? `(${trackedOrder.razorpayPaymentId}) ` : ''}
+                    succeeded. Please do not pay again — click below to complete kitchen order sync.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={reconcilingPayment}
+                      onClick={() => trackedOrder && reconcileOrderPayment(trackedOrder, true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#E88D14] text-black font-bold rounded-lg text-xs disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${reconcilingPayment ? 'animate-spin' : ''}`} />
+                      <span>{reconcilingPayment ? 'Syncing...' : 'Complete Order Sync'}</span>
+                    </button>
+                  </div>
+                  {reconcileNotice && (
+                    <p
+                      className={`text-xs ${
+                        reconcileNotice.type === 'error' ? 'text-red-200' : 'text-emerald-100'
                       }`}
                     >
                       {reconcileNotice.text}
