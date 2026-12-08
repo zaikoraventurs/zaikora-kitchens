@@ -22,6 +22,7 @@ import {
   PENDING_APPROVAL_CUSTOMER_MESSAGE,
 } from '../data/catalog';
 import { buildUnexpectedApiResponseError, parseApiResponse } from '../lib/api';
+import { formatDeliveryModeLabel } from '../lib/deliveryLocations';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatPrepTimeLabel } from '../lib/prepTime';
 import { formatDateTime, formatDeliveryDateDisplay, formatRupees } from '../lib/pricing';
@@ -659,12 +660,29 @@ export function TrackOrderPage() {
                 </p>
                 <p>
                   <span className="font-semibold text-zinc-900">Mode:</span>{' '}
-                  {trackedOrder.fulfillmentType === 'delivery' ? 'Delivery' : 'Collection'}
+                  {trackedOrder.fulfillmentType === 'delivery'
+                    ? formatDeliveryModeLabel(trackedOrder.deliveryMode)
+                    : 'Self-Collection'}
                 </p>
+                {trackedOrder.deliveryLocationName && trackedOrder.fulfillmentType === 'delivery' && (
+                  <p>
+                    <span className="font-semibold text-zinc-900">Area:</span>{' '}
+                    {trackedOrder.deliveryLocationName}
+                    {trackedOrder.estimatedDeliveryTimeText
+                      ? ` · ${trackedOrder.estimatedDeliveryTimeText}`
+                      : ''}
+                  </p>
+                )}
                 <p>
                   <span className="font-semibold text-zinc-900">Address:</span>{' '}
                   {trackedOrder.deliveryAddressSummary}
                 </p>
+                {trackedOrder.deliveryInstructions && trackedOrder.fulfillmentType === 'delivery' && (
+                  <p>
+                    <span className="font-semibold text-zinc-900">Instructions:</span>{' '}
+                    {trackedOrder.deliveryInstructions}
+                  </p>
+                )}
                 {trackedOrder.hasPreOrderItems && trackedOrder.preOrderDatesSummary && (
                   <p className="text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
                     <span className="font-bold">Scheduled Pre-Order Delivery:</span>{' '}
@@ -1131,12 +1149,29 @@ export function TrackOrderPage() {
                 </p>
                 <p>
                   <span className="font-semibold text-zinc-900">Fulfillment:</span>{' '}
-                  {trackedOrder.fulfillmentType === 'delivery' ? 'Delivery' : 'Collection'}
+                  {trackedOrder.fulfillmentType === 'delivery'
+                    ? formatDeliveryModeLabel(trackedOrder.deliveryMode)
+                    : 'Self-Collection'}
                 </p>
+                {trackedOrder.deliveryLocationName && trackedOrder.fulfillmentType === 'delivery' && (
+                  <p>
+                    <span className="font-semibold text-zinc-900">Delivery Area:</span>{' '}
+                    {trackedOrder.deliveryLocationName}
+                    {trackedOrder.estimatedDeliveryTimeText
+                      ? ` · ${trackedOrder.estimatedDeliveryTimeText}`
+                      : ''}
+                  </p>
+                )}
                 <p>
                   <span className="font-semibold text-zinc-900">Location:</span>{' '}
                   {trackedOrder.deliveryAddressSummary}
                 </p>
+                {trackedOrder.deliveryInstructions && trackedOrder.fulfillmentType === 'delivery' && (
+                  <p>
+                    <span className="font-semibold text-zinc-900">Delivery Instructions:</span>{' '}
+                    {trackedOrder.deliveryInstructions}
+                  </p>
+                )}
                 {trackedOrder.hasPreOrderItems && trackedOrder.preOrderDatesSummary && (
                   <p className="text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 font-medium">
                     <span className="font-bold">Scheduled Pre-Order Delivery:</span>{' '}

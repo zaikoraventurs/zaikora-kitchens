@@ -40,6 +40,7 @@ import type {
   DeliveryLocationRecord,
   DeliveryMode,
   DeliverySettingsRecord,
+  OrderDeliveryCommunity,
   PrepCalculationMethod,
   SecurityConfigurationStatus,
   SecurityEventCategory,
@@ -1928,9 +1929,17 @@ export async function runFirestoreQuery(params: {
   parentRelativePath?: string;
   limit?: number;
   bearerToken?: string;
+  fieldFilter?: { fieldPath: string; value: string };
 }): Promise<{ ok: boolean; status: number; docs: Array<Record<string, unknown>> }> {
-  const { projectId, databaseId, collectionId, parentRelativePath, limit = 300, bearerToken } =
-    params;
+  const {
+    projectId,
+    databaseId,
+    collectionId,
+    parentRelativePath,
+    limit = 300,
+    bearerToken,
+    fieldFilter,
+  } = params;
   const baseDocRoot = `projects/${projectId}/databases/${databaseId}/documents`;
   const targetParent = parentRelativePath
     ? `${baseDocRoot}/${parentRelativePath.replace(/^\/+|\/+$/g, '')}`
@@ -1948,6 +1957,17 @@ export async function runFirestoreQuery(params: {
     body: JSON.stringify({
       structuredQuery: {
         from: [{ collectionId }],
+        ...(fieldFilter
+          ? {
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: fieldFilter.fieldPath },
+                  op: 'EQUAL',
+                  value: { stringValue: fieldFilter.value },
+                },
+              },
+            }
+          : {}),
         limit,
       },
     }),
@@ -2165,7 +2185,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   }>;
   fulfillmentType: 'delivery' | 'collection';
   deliveryLocationId?: string;
-  deliveryCommunity?: CommunityType;
+  deliveryCommunity?: OrderDeliveryCommunity;
   deliveryMode?: DeliveryMode;
   skipDeliveryLocationCheck?: boolean;
   couponCode?: string;
@@ -2717,7 +2737,10 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
     deliveryEvaluation = evaluateDeliverySelection({
       fulfillmentType,
       requestedLocationId: deliveryLocationId,
-      legacyCommunity: deliveryCommunity,
+      legacyCommunity:
+        deliveryCommunity === 'brigade_eldorado' || deliveryCommunity === 'outside_eldorado'
+          ? deliveryCommunity
+          : undefined,
       requestedMode: deliveryMode,
       effectiveSubtotal,
       locations: deliveryCoverage.locations,
@@ -2965,7 +2988,7 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
     typeof order.deliveryLocationId === 'string' && order.deliveryLocationId.trim()
       ? order.deliveryLocationId.trim()
       : undefined;
-  const deliveryCommunity: CommunityType | undefined =
+  const deliveryCommunity: OrderDeliveryCommunity | undefined =
     order.deliveryCommunity === 'brigade_eldorado' ||
     order.deliveryCommunity === 'outside_eldorado' ||
     order.deliveryCommunity === 'collection_gate'

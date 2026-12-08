@@ -134,7 +134,7 @@ export function MobileHomeView() {
   return (
     <div className="md:hidden px-3.5 pt-3 pb-6 space-y-5">
       <StockNoticeBanner compact />
-      {/* B. Compact Brigade Eldorado Delivery & Collection Strip */}
+      {/* B. Compact Expanded Delivery & Collection Strip */}
       <section
         aria-label="Delivery and collection rules"
         className="bg-white border border-zinc-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3"
@@ -143,10 +143,10 @@ export function MobileHomeView() {
           <MapPin className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
           <div className="min-w-0">
             <p className="text-xs font-bold text-zinc-900 truncate">
-              Brigade Eldorado Delivery &amp; Gate Collection
+              Brigade Eldorado, Prestige Finsbury Park &amp; Nearby
             </p>
             <p className="text-[11px] text-zinc-600 truncate">
-              Inside Brigade Eldorado · Outside: Main Gate only
+              Godrej Ananda &amp; Bagalur areas · Doorstep / Main Gate / Collection
             </p>
           </div>
         </div>

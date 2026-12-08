@@ -397,8 +397,8 @@ export function DeliveryManagementTab({
       onNotice(`Removed "${loc.name}" from delivery locations.`);
       setDeleteConfirmId(null);
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `delivery_locations/${loc.id}`);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete location.');
+      handleFirestoreError(err, OperationType.DELETE, `delivery_locations/${loc.id}`);
     } finally {
       setBusyId(null);
     }

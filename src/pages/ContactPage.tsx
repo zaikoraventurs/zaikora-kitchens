@@ -22,7 +22,7 @@ export function ContactPage() {
           <p className="text-xs font-medium tracking-widest text-[#E88D14]">{BRAND_TAGLINE}</p>
           <h1 className="text-3xl font-bold tracking-tight">Contact {BRAND_NAME}</h1>
           <p className="text-sm text-zinc-300 max-w-xl">
-            Reach out for order enquiries, Brigade Eldorado delivery or Main Gate collection support, and custom party cake consultations.
+            Reach out for order enquiries, delivery across Brigade Eldorado, Prestige Finsbury Park, Godrej Ananda &amp; nearby Bagalur areas, self-collection support, and custom party cake consultations.
           </p>
         </div>
         <BrandLogo className="h-20 w-auto shrink-0" />

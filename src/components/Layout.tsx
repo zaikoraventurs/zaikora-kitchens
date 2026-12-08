@@ -223,9 +223,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <div>
             <h3 className="text-sm font-semibold text-white mb-4">Delivery & Collection</h3>
             <ul className="space-y-2 text-sm text-zinc-400 leading-relaxed">
-              <li>Deliveries within Brigade Eldorado.</li>
-              <li>Outside Brigade Eldorado: apartment main gate delivery only.</li>
-              <li>Self-collection at Brigade Eldorado Main Gate.</li>
+              <li>Brigade Eldorado, Prestige Finsbury Park &amp; Godrej Ananda (all towers).</li>
+              <li>Nearby residential apartments, gated communities &amp; Bagalur areas.</li>
+              <li>Doorstep or main gate delivery (per location rules) &amp; self-collection.</li>
               <li className="text-zinc-300 font-medium pt-1">Freshly cooked to order — prep times vary by dish &amp; cake.</li>
             </ul>
           </div>

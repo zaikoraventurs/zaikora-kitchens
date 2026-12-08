@@ -135,8 +135,8 @@ interface AppContextValue {
   clearCart: () => void;
   logout: () => Promise<void>;
   refreshServerConfig: () => Promise<void>;
-  getApiAuthHeaders: () => Promise<Record<string, string>>;
-  getAdminApiAuthHeaders: () => Promise<Record<string, string>>;
+  getApiAuthHeaders: (forceRefresh?: boolean) => Promise<Record<string, string>>;
+  getAdminApiAuthHeaders: (forceRefresh?: boolean) => Promise<Record<string, string>>;
   ensureCustomerProfile: (
     u: User,
     explicitName?: string,
@@ -688,14 +688,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const isCustomerAuthenticated = Boolean(user && verifiedPhone);
 
-  const getApiAuthHeaders = async (): Promise<Record<string, string>> => {
+  const getApiAuthHeaders = async (forceRefresh = false): Promise<Record<string, string>> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
     };
     const activeUser = auth.currentUser || user;
     if (activeUser) {
-      const idToken = await activeUser.getIdToken();
+      const idToken = await activeUser.getIdToken(Boolean(forceRefresh));
       headers['X-Firebase-Auth'] = idToken;
       if (!dltPhoneSession?.sessionToken) {
         headers.Authorization = `Bearer ${idToken}`;
@@ -707,7 +707,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return headers;
   };
 
-  const getAdminApiAuthHeaders = async (): Promise<Record<string, string>> => {
+  const getAdminApiAuthHeaders = async (forceRefresh = false): Promise<Record<string, string>> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
@@ -717,7 +717,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     const activeUser = auth.currentUser || user;
     if (activeUser) {
-      const idToken = await activeUser.getIdToken();
+      const idToken = await activeUser.getIdToken(Boolean(forceRefresh));
       headers['X-Firebase-Auth'] = idToken;
     }
     return headers;

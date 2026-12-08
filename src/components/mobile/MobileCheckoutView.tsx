@@ -24,8 +24,9 @@ import { StockNoticeBanner } from '../StockNoticeBanner';
 import { useApp } from '../../context/AppContext';
 import { COLLECTION_NOTICE, DELIVERY_RULES } from '../../data/catalog';
 import {
+  formatDeliveryModeLabel,
   OTHER_NEARBY_LOCATION_ID,
-  type DeliveryEvaluationResult,
+  type DeliverySelectionEvaluation,
 } from '../../lib/deliveryLocations';
 import { auth, db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
@@ -65,7 +66,7 @@ interface MobileCheckoutViewProps {
   onSelectDeliveryLocation: (locationId: string) => void;
   deliveryMode: DeliveryMode;
   setDeliveryMode: (mode: DeliveryMode) => void;
-  deliveryEvaluation: DeliveryEvaluationResult;
+  deliveryEvaluation: DeliverySelectionEvaluation;
   apartmentName: string;
   setApartmentName: (val: string) => void;
   blockOrTower: string;
@@ -190,10 +191,10 @@ export function MobileCheckoutView({
     (c) => c.enabled && c.appliesOn === 'delivery_only'
   );
   const deliverySubtitle =
-    deliveryEvaluation.freeDelivery || deliveryEvaluation.deliveryFee === 0
+    deliveryEvaluation.isFreeDelivery || deliveryEvaluation.deliveryCharge === 0
       ? 'FREE delivery (₹0)'
-      : Number.isFinite(deliveryEvaluation.deliveryFee) && deliveryEvaluation.deliveryFee > 0
-        ? formatRupees(deliveryEvaluation.deliveryFee)
+      : Number.isFinite(deliveryEvaluation.deliveryCharge) && deliveryEvaluation.deliveryCharge > 0
+        ? formatRupees(deliveryEvaluation.deliveryCharge)
         : deliveryOnlyActiveCharges.length === 0
           ? 'No extra delivery fee'
           : deliveryOnlyActiveCharges.every((c) => Number(c.amount) === 0)
@@ -458,75 +459,6 @@ export function MobileCheckoutView({
       setLoginError(err instanceof Error ? err.message : 'Unable to reach login server.');
     } finally {
       setSigningIn(false);
-    }
-  };
-
-  const startEditAddress = (addr: CustomerAddress) => {
-    setEditingAddr(addr);
-    setEditLabel(addr.label || 'Home');
-    setEditCommunity(addr.community);
-    setEditApartment(addr.apartmentName || '');
-    setEditTower(addr.blockOrTower || '');
-    setEditFlat(addr.flatNumber || '');
-    setEditLandmark(addr.landmark || '');
-  };
-
-  const handleSaveEditedAddress = async () => {
-    if (!user || !editingAddr || !editApartment.trim()) return;
-    setSavingEdit(true);
-    try {
-      await updateDoc(doc(db, 'customers', user.uid, 'addresses', editingAddr.id), {
-        label: editLabel.trim().slice(0, 40) || 'Home',
-        recipientName: (customerName || 'Customer').slice(0, 100),
-        phone: (customerPhone || verifiedPhone || '').slice(0, 20),
-        community: editCommunity,
-        apartmentName: editApartment.trim().slice(0, 120),
-        blockOrTower: editTower.trim().slice(0, 60),
-        flatNumber: editFlat.trim().slice(0, 40),
-        landmark: editLandmark.trim().slice(0, 120),
-        isDefault: Boolean(editingAddr.isDefault),
-        updatedAt: serverTimestamp(),
-      });
-      setSelectedAddressId(editingAddr.id);
-      setEditingAddr(null);
-    } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.UPDATE,
-        `customers/${user.uid}/addresses/${editingAddr.id}`
-      );
-    } finally {
-      setSavingEdit(false);
-    }
-  };
-
-  const handleSaveNewAddressNow = async () => {
-    if (!user || !apartmentName.trim()) return;
-    setAddingInlineAddr(true);
-    const id = `addr_${Date.now()}`;
-    try {
-      await setDoc(doc(db, 'customers', user.uid, 'addresses', id), {
-        id,
-        customerId: user.uid,
-        label:
-          newLabel.trim().slice(0, 40) ||
-          (community === 'brigade_eldorado' ? 'Brigade Eldorado' : 'Main Gate Delivery'),
-        recipientName: (customerName || 'Customer').slice(0, 100),
-        phone: (customerPhone || verifiedPhone || '').slice(0, 20),
-        community,
-        apartmentName: apartmentName.trim().slice(0, 120),
-        blockOrTower: blockOrTower.trim().slice(0, 60),
-        flatNumber: flatNumber.trim().slice(0, 40),
-        landmark: landmark.trim().slice(0, 120),
-        isDefault: addresses.length === 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      setSelectedAddressId(id);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `customers/${user.uid}/addresses/${id}`);
-    } finally {
-      setAddingInlineAddr(false);
     }
   };
 

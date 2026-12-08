@@ -3,6 +3,7 @@ import { ArrowRight, Package } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { useApp } from '../context/AppContext';
 import { BRAND_NAME, isOrderCompletedOrClosed } from '../data/catalog';
+import { formatDeliveryModeLabel } from '../lib/deliveryLocations';
 import { formatPrepTimeLabel } from '../lib/prepTime';
 import { formatDateTime, formatRupees } from '../lib/pricing';
 
@@ -97,6 +98,11 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      <p className="text-[11px] text-zinc-500 truncate">
+                        {order.fulfillmentType === 'collection'
+                          ? 'Self-Collection'
+                          : `${order.deliveryLocationName || 'Delivery'} · ${formatDeliveryModeLabel(order.deliveryMode)}`}
+                      </p>
                       {typeof order.estimatedPrepMinutes === 'number' &&
                         order.estimatedPrepMinutes > 0 &&
                         order.status !== 'PAYMENT PENDING' &&
@@ -316,6 +322,11 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      <p className="text-[11px] text-zinc-500 truncate">
+                        {order.fulfillmentType === 'collection'
+                          ? 'Self-Collection'
+                          : `${order.deliveryLocationName || 'Delivery'} · ${formatDeliveryModeLabel(order.deliveryMode)}`}
+                      </p>
                       {typeof order.estimatedPrepMinutes === 'number' &&
                         order.estimatedPrepMinutes > 0 &&
                         order.status !== 'PAYMENT PENDING' &&

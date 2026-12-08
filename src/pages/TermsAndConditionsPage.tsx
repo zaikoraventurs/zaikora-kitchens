@@ -259,56 +259,69 @@ export function TermsAndConditionsPage() {
           <section className="space-y-3 pt-6 border-t border-zinc-100">
             <h2 className="text-base sm:text-lg font-bold text-zinc-900">8. Delivery Policy</h2>
             <p>
-              ZAIKORA KITCHENS provides delivery within Brigade Eldorado and may accept deliveries
-              to locations outside Brigade Eldorado, subject to delivery availability.
+              ZAIKORA KITCHENS provides delivery across{' '}
+              <strong className="text-zinc-900">
+                Brigade Eldorado (all towers), Prestige Finsbury Park (all towers), Godrej Ananda
+                (all towers)
+              </strong>
+              , and nearby residential apartments, gated communities, and surrounding serviceable
+              areas near Bagalur, Bengaluru, subject to live location availability at checkout.
             </p>
 
             <div className="space-y-2 pl-3 border-l-2 border-[#E88D14]">
               <h3 className="text-sm font-bold text-zinc-900">
-                8.1 Delivery Inside Brigade Eldorado
+                8.1 Doorstep Delivery &amp; Society Access
               </h3>
-              <p>For orders within Brigade Eldorado:</p>
+              <p>For serviceable communities where doorstep delivery is enabled:</p>
               <ul className="list-disc pl-5 space-y-1">
-                <li>Doorstep delivery is available.</li>
                 <li>
-                  The delivery person will bring the order to the customer&apos;s home door, subject
-                  to reasonable access to the property.
+                  Doorstep delivery is available to your selected tower and flat/unit, subject to
+                  apartment security entry permissions and reasonable property access.
+                </li>
+                <li>
+                  Where gated-community rules or courier access restrictions prevent entry inside a
+                  tower/building, handoff will take place at the designated tower lobby or main
+                  entrance gate.
                 </li>
               </ul>
             </div>
 
             <div className="space-y-2 pl-3 border-l-2 border-zinc-300">
               <h3 className="text-sm font-bold text-zinc-900">
-                8.2 Delivery Outside Brigade Eldorado
+                8.2 Main Gate Delivery &amp; Nearby Communities
               </h3>
-              <p>For orders outside Brigade Eldorado:</p>
+              <p>
+                For nearby residential complexes or locations configured for Main Gate Delivery:
+              </p>
               <ul className="list-disc pl-5 space-y-1">
-                <li>Delivery is subject to location and availability.</li>
                 <li>
-                  The order will be handed over at the customer&apos;s apartment or residential
-                  property&apos;s main entrance gate.
+                  Delivery is subject to active location serviceability, minimum order thresholds
+                  (if applicable), and rider availability.
                 </li>
                 <li>
-                  Doorstep delivery inside the building or apartment is not available.
+                  Where Main Gate Delivery applies, the order will be handed over at the
+                  customer&apos;s apartment, gated community, or residential complex main entrance
+                  gate.
                 </li>
-                <li>Customers must collect the order from the designated main gate.</li>
+                <li>
+                  Customers must provide accurate tower/flat/landmark details and remain reachable
+                  by phone during delivery.
+                </li>
               </ul>
             </div>
-
-            <p>
-              Customers must provide accurate delivery details and remain reachable during delivery.
-            </p>
           </section>
 
           <section className="space-y-2.5 pt-6 border-t border-zinc-100">
             <h2 className="text-base sm:text-lg font-bold text-zinc-900">
               9. Self-Collection Policy
             </h2>
-            <p>Customers may select self-collection when placing an order.</p>
+            <p>
+              Customers may select self-collection at checkout whenever self-collection is active.
+            </p>
             <p>The following rules apply:</p>
             <ul className="list-disc pl-5 space-y-1">
-              <li>Self-collection has no delivery charge.</li>
-              <li>The ₹20 handling charge still applies.</li>
+              <li>Self-collection has ₹0 delivery charge.</li>
+              <li>Standard order handling charges (if enabled) still apply.</li>
               <li>
                 Once the order is ready, ZAIKORA KITCHENS will contact the customer by phone call
                 and/or WhatsApp.
@@ -330,7 +343,10 @@ export function TermsAndConditionsPage() {
             <h2 className="text-base sm:text-lg font-bold text-zinc-900">
               10. Delivery and Handling Charges
             </h2>
-            <p>The following charges apply:</p>
+            <p>
+              Delivery charges vary by serviceable residential community/area and are always shown
+              transparently at checkout prior to payment:
+            </p>
             <div className="overflow-x-auto border border-zinc-200 rounded-xl">
               <table className="w-full text-xs sm:text-sm text-left">
                 <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-600">
@@ -341,12 +357,20 @@ export function TermsAndConditionsPage() {
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
                   <tr>
-                    <td className="py-2.5 px-4">Delivery inside Brigade Eldorado</td>
-                    <td className="py-2.5 px-4 text-right font-mono font-semibold">₹10</td>
+                    <td className="py-2.5 px-4">
+                      Brigade Eldorado, Prestige Finsbury Park &amp; Godrej Ananda
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono font-semibold">
+                      Per checkout location rate (from ₹10 or FREE when enabled)
+                    </td>
                   </tr>
                   <tr>
-                    <td className="py-2.5 px-4">Delivery outside Brigade Eldorado</td>
-                    <td className="py-2.5 px-4 text-right font-mono font-semibold">₹10</td>
+                    <td className="py-2.5 px-4">
+                      Nearby residential apartments, gated communities &amp; Bagalur areas
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono font-semibold">
+                      Per checkout location rate
+                    </td>
                   </tr>
                   <tr>
                     <td className="py-2.5 px-4">Self-collection delivery charge</td>
@@ -360,9 +384,9 @@ export function TermsAndConditionsPage() {
               </table>
             </div>
             <p>
-              The ₹20 handling charge applies to every order, including self-collection orders.
+              Applicable handling and location-specific delivery charges are calculated and
+              displayed clearly during checkout before Razorpay payment.
             </p>
-            <p>Applicable charges will be displayed during checkout before payment.</p>
           </section>
 
           <section className="space-y-2.5 pt-6 border-t border-zinc-100">

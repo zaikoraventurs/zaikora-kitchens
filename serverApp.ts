@@ -78,7 +78,11 @@ import {
   seedOrMergeAdAnalyticsSummary,
   trackAdEvent,
 } from './serverAdsAnalytics.ts';
-import type { AdminRole, CommunityType, DeliveryMode } from './src/types/index.ts';
+import type {
+  AdminRole,
+  DeliveryMode,
+  OrderDeliveryCommunity,
+} from './src/types/index.ts';
 
 dotenv.config();
 
@@ -136,7 +140,16 @@ const PIN_MAX_ATTEMPTS = 5;
 const PIN_LOCKOUT_MS = 60 * 1000;
 
 // Ephemeral fallback ensures secure HMAC signing without hardcoding secrets
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const HAS_EXPLICIT_SESSION_SECRET = Boolean(process.env.SESSION_SECRET?.trim());
+const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+if (
+  !HAS_EXPLICIT_SESSION_SECRET &&
+  (process.env.NODE_ENV === 'production' || Boolean(process.env.NETLIFY))
+) {
+  console.warn(
+    '[Zaikora] SESSION_SECRET environment variable is not configured; pin/admin HMAC cookies will fall back to Firebase verification across serverless cold starts.'
+  );
+}
 
 interface FirebaseClientConfig {
   apiKey?: string;
@@ -521,6 +534,16 @@ async function verifyRequestAuth(req: express.Request): Promise<AuthenticatedUse
           name: pinSession.name,
           source: 'pin',
           firebaseUid: fbUserFromHeader?.uid,
+          firebaseIdToken: fbTokenFromHeader,
+        };
+      }
+      if (fbUserFromHeader) {
+        console.warn(
+          '[AuthFallback] Pin session token failed HMAC check; continuing with verified X-Firebase-Auth session.'
+        );
+        return {
+          ...fbUserFromHeader,
+          firebaseUid: fbUserFromHeader.uid,
           firebaseIdToken: fbTokenFromHeader,
         };
       }
@@ -2514,7 +2537,7 @@ export function createApiApp(): express.Express {
       typeof deliveryLocationId === 'string' && deliveryLocationId.trim()
         ? deliveryLocationId.trim().slice(0, 128)
         : undefined;
-    const cleanLegacyCommunity: CommunityType | undefined =
+    const cleanLegacyCommunity: OrderDeliveryCommunity | undefined =
       deliveryCommunity === 'brigade_eldorado' ||
       deliveryCommunity === 'outside_eldorado' ||
       deliveryCommunity === 'collection_gate'
@@ -2534,7 +2557,10 @@ export function createApiApp(): express.Express {
       const evalResult = evaluateDeliverySelection({
         fulfillmentType: cleanFulfillment,
         requestedLocationId: cleanDeliveryLocationId,
-        legacyCommunity: cleanLegacyCommunity,
+        legacyCommunity:
+          cleanLegacyCommunity === 'brigade_eldorado' || cleanLegacyCommunity === 'outside_eldorado'
+            ? cleanLegacyCommunity
+            : undefined,
         requestedMode: cleanDeliveryMode,
         effectiveSubtotal: Number.MAX_SAFE_INTEGER,
         locations: coverage.locations,
@@ -2572,29 +2598,91 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const fingerprint = computeCheckoutFingerprint({
+      customerUid: user.firebaseUid,
+      fulfillmentType: cleanFulfillment,
+      addressSummary: cleanAddress,
+      items: parsedItems,
+    });
+
     // Return existing idempotent order cleanly before applying repeat/burst penalties
     const existing = getIdempotentOrder(user.firebaseUid, idempotencyKey);
-    if (existing) {
-      const fingerprint = computeCheckoutFingerprint({
-        customerUid: user.firebaseUid,
-        fulfillmentType: cleanFulfillment,
-        addressSummary: cleanAddress,
-        items: parsedItems,
+    if (existing && existing.fingerprint === fingerprint) {
+      res.json({
+        ok: true,
+        idempotentReplay: true,
+        idempotencyKey,
+        orderId: existing.orderId,
+        paymentId: existing.paymentId,
+        razorpayOrderId: existing.razorpayOrderId || null,
+        status: existing.status,
+        reviewFlagged: false,
+        reviewFlagReason: '',
+        suspiciousScore: 0,
       });
-      if (existing.fingerprint === fingerprint) {
-        res.json({
-          ok: true,
-          idempotentReplay: true,
-          idempotencyKey,
-          orderId: existing.orderId,
-          paymentId: existing.paymentId,
-          razorpayOrderId: existing.razorpayOrderId || null,
-          status: existing.status,
-          reviewFlagged: false,
-          reviewFlagReason: '',
-          suspiciousScore: 0,
-        });
-        return;
+      return;
+    }
+
+    // Serverless cold-start fallback: check customer's existing Firestore orders by idempotencyKey
+    if (firebaseConfig.projectId) {
+      const prepareSaToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
+      const prepareToken = prepareSaToken || user.firebaseIdToken;
+      if (prepareToken) {
+        const customerOrdersQuery = await runFirestoreQuery({
+          projectId: firebaseConfig.projectId,
+          databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+          collectionId: 'orders',
+          limit: 25,
+          bearerToken: prepareToken,
+          fieldFilter: { fieldPath: 'customerId', value: user.firebaseUid },
+        }).catch(() => ({ ok: false, status: 500, docs: [] as Array<Record<string, unknown>> }));
+
+        if (customerOrdersQuery.ok) {
+          const matchedOrder = customerOrdersQuery.docs.find(
+            (docItem) =>
+              docItem.idempotencyKey === idempotencyKey &&
+              typeof docItem.orderId === 'string' &&
+              SAFE_ID_REGEX.test(docItem.orderId) &&
+              docItem.status !== 'PAYMENT FAILED' &&
+              docItem.status !== 'REJECTED' &&
+              docItem.status !== 'Cancelled' &&
+              docItem.status !== 'REFUNDED' &&
+              docItem.paymentStatus !== 'failed'
+          );
+          if (matchedOrder && typeof matchedOrder.orderId === 'string') {
+            const matchedPaymentId =
+              typeof matchedOrder.paymentId === 'string' && SAFE_ID_REGEX.test(matchedOrder.paymentId)
+                ? matchedOrder.paymentId
+                : `pay_${matchedOrder.orderId}`;
+            const matchedRzpOrderId =
+              typeof matchedOrder.razorpayOrderId === 'string' && matchedOrder.razorpayOrderId.trim()
+                ? matchedOrder.razorpayOrderId.trim()
+                : undefined;
+            upsertIdempotentOrder({
+              customerUid: user.firebaseUid,
+              key: idempotencyKey,
+              orderId: matchedOrder.orderId,
+              paymentId: matchedPaymentId,
+              fingerprint,
+              razorpayOrderId: matchedRzpOrderId,
+              amountRupees: Number(matchedOrder.finalAmount || 0),
+              status: String(matchedOrder.status || 'PAYMENT PENDING'),
+            });
+            res.json({
+              ok: true,
+              idempotentReplay: true,
+              idempotencyKey,
+              orderId: matchedOrder.orderId,
+              paymentId: matchedPaymentId,
+              razorpayOrderId: matchedRzpOrderId || null,
+              status: String(matchedOrder.status || 'PAYMENT PENDING'),
+              reviewFlagged: Boolean(matchedOrder.reviewFlagged),
+              reviewFlagReason: String(matchedOrder.reviewFlagReason || ''),
+              suspiciousScore: Number(matchedOrder.suspiciousScore || 0),
+            });
+            return;
+          }
+        }
       }
     }
 
@@ -2631,12 +2719,6 @@ export function createApiApp(): express.Express {
 
     const orderId = `ZK${Date.now().toString().slice(-6)}${crypto.randomInt(10, 99)}`;
     const paymentId = `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-    const fingerprint = computeCheckoutFingerprint({
-      customerUid: user.firebaseUid,
-      fulfillmentType: cleanFulfillment,
-      addressSummary: cleanAddress,
-      items: parsedItems,
-    });
 
     const review = evaluateOrderReviewFlags({
       req,
@@ -2778,6 +2860,9 @@ export function createApiApp(): express.Express {
       }
     }
 
+    const earlyServiceToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    const activeReadToken = earlyServiceToken || fbToken;
+
     const existingRecord = getProcessedPayment(razorpayPaymentId);
     if (existingRecord && existingRecord.orderId !== orderId) {
       logSecurityEvent({
@@ -2798,6 +2883,43 @@ export function createApiApp(): express.Express {
           'Duplicate payment detected: this Razorpay payment ID was already used for another order.',
       });
       return false;
+    }
+
+    // Serverless cross-instance payment replay guard via Firestore when service account is configured
+    if (!existingRecord && earlyServiceToken && firebaseConfig.projectId) {
+      const replayQuery = await runFirestoreQuery({
+        projectId: firebaseConfig.projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+        collectionId: 'orders',
+        limit: 2,
+        bearerToken: earlyServiceToken,
+        fieldFilter: { fieldPath: 'razorpayPaymentId', value: razorpayPaymentId },
+      }).catch(() => ({ ok: false, status: 500, docs: [] as Array<Record<string, unknown>> }));
+      if (replayQuery.ok) {
+        const conflictDoc = replayQuery.docs.find(
+          (docItem) => typeof docItem.orderId === 'string' && docItem.orderId !== orderId
+        );
+        if (conflictDoc) {
+          logSecurityEvent({
+            req,
+            category: 'payment',
+            eventType: 'PAYMENT_REPLAY_BLOCKED',
+            severity: 'critical',
+            endpoint: req.originalUrl,
+            accountIdentifier: actorUid,
+            actionTaken: `Blocked duplicate reuse of Razorpay payment ${razorpayPaymentId} on order ${orderId} (already linked to ${String(conflictDoc.orderId)})`,
+            result: 'Rejected (HTTP 409)',
+            suspicious: true,
+            notifyAdmin: true,
+          });
+          res.status(409).json({
+            verified: false,
+            error:
+              'Duplicate payment detected: this Razorpay payment ID was already used for another order.',
+          });
+          return false;
+        }
+      }
     }
 
     if (!skipSignatureCheck) {
@@ -2834,7 +2956,7 @@ export function createApiApp(): express.Express {
       }
     }
 
-    const orderDoc = await fsGetDocument(fbToken, `orders/${encodeURIComponent(orderId)}`);
+    const orderDoc = await fsGetDocument(activeReadToken, `orders/${encodeURIComponent(orderId)}`);
     if (!orderDoc.ok) {
       res.status(orderDoc.status === 404 ? 404 : 502).json({
         verified: false,
@@ -3774,28 +3896,69 @@ export function createApiApp(): express.Express {
     const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
 
     const hasCartItems = Array.isArray(body.items) && body.items.length > 0;
+    const serviceAccountToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    const fsToken = serviceAccountToken || user.firebaseIdToken;
 
-    // Determine whether orderId already exists in Firestore (retry / pre-created draft) or we should create atomically
+    let effectiveOrderId = requestedOrderId;
+    const cleanIdempotencyKey =
+      typeof body.idempotencyKey === 'string' && SAFE_ID_REGEX.test(body.idempotencyKey.trim())
+        ? body.idempotencyKey.trim().slice(0, 128)
+        : '';
+
+    // Determine whether orderId (or same idempotencyKey on serverless retry) already exists in Firestore
     let existingOrderDoc: Awaited<ReturnType<typeof fsGetDocument>> | null = null;
-    if (requestedOrderId) {
-      const expectedExisting = getExpectedOrderPayment(requestedOrderId);
+    if (effectiveOrderId) {
+      const expectedExisting = getExpectedOrderPayment(effectiveOrderId);
       if (expectedExisting && expectedExisting.customerUid !== user.firebaseUid) {
         res.status(403).json({ error: 'You are not authorized to pay for this order.' });
         return;
       }
       existingOrderDoc = await fsGetDocument(
-        user.firebaseIdToken,
-        `orders/${encodeURIComponent(requestedOrderId)}`
+        fsToken,
+        `orders/${encodeURIComponent(effectiveOrderId)}`
       );
+      if (existingOrderDoc.ok && existingOrderDoc.data.customerId !== user.firebaseUid) {
+        res.status(403).json({ error: 'You are not authorized to pay for this order.' });
+        return;
+      }
       if (!existingOrderDoc.ok && existingOrderDoc.status === 403 && !hasCartItems) {
         res.status(403).json({ error: 'You are not authorized to pay for this order.' });
         return;
+      }
+    } else if (cleanIdempotencyKey && projectId) {
+      const existingByIdemp = await runFirestoreQuery({
+        projectId,
+        databaseId,
+        collectionId: 'orders',
+        limit: 25,
+        bearerToken: fsToken,
+        fieldFilter: { fieldPath: 'customerId', value: user.firebaseUid },
+      }).catch(() => ({ ok: false, status: 500, docs: [] as Array<Record<string, unknown>> }));
+      if (existingByIdemp.ok) {
+        const matched = existingByIdemp.docs.find(
+          (docItem) =>
+            docItem.idempotencyKey === cleanIdempotencyKey &&
+            typeof docItem.orderId === 'string' &&
+            SAFE_ID_REGEX.test(docItem.orderId) &&
+            docItem.status !== 'PAYMENT FAILED' &&
+            docItem.status !== 'REJECTED' &&
+            docItem.status !== 'Cancelled' &&
+            docItem.status !== 'REFUNDED' &&
+            docItem.paymentStatus !== 'failed'
+        );
+        if (matched && typeof matched.orderId === 'string') {
+          effectiveOrderId = matched.orderId;
+          existingOrderDoc = await fsGetDocument(
+            fsToken,
+            `orders/${encodeURIComponent(effectiveOrderId)}`
+          );
+        }
       }
     }
 
     const createNewOrderAtomically = (!existingOrderDoc || !existingOrderDoc.ok) && hasCartItems;
 
-    if (!createNewOrderAtomically && !requestedOrderId) {
+    if (!createNewOrderAtomically && !effectiveOrderId) {
       res.status(400).json({ error: 'Either an existing orderId or cart items are required.' });
       return;
     }
@@ -3808,7 +3971,7 @@ export function createApiApp(): express.Express {
           ? body.deliveryAddressSummary.trim()
           : '';
       const fulfillmentType = body.fulfillmentType === 'collection' ? 'collection' : 'delivery';
-      const deliveryCommunity =
+      const deliveryCommunity: OrderDeliveryCommunity =
         body.deliveryCommunity === 'brigade_eldorado' ||
         body.deliveryCommunity === 'outside_eldorado' ||
         body.deliveryCommunity === 'collection_gate'
@@ -3849,7 +4012,7 @@ export function createApiApp(): express.Express {
         }));
 
       const finalOrderId =
-        requestedOrderId ||
+        effectiveOrderId ||
         `ZK${Date.now().toString().slice(-6)}${crypto.randomInt(10, 99)}`;
       const finalPaymentId =
         typeof body.paymentId === 'string' && SAFE_ID_REGEX.test(body.paymentId)
@@ -3872,7 +4035,7 @@ export function createApiApp(): express.Express {
 
       const pricingRes = await computeTrustedOrderPricingFromFirestore({
         req,
-        bearerToken: user.firebaseIdToken,
+        bearerToken: fsToken,
         customerUid: user.firebaseUid,
         items: rawItems,
         fulfillmentType,
@@ -3903,6 +4066,336 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const { docRoot } = getFirestorePaths();
+      const nowStamp = Date.now();
+      const resolvedZoneType: OrderDeliveryCommunity =
+        fulfillmentType === 'collection'
+          ? 'collection_gate'
+          : pricing.deliveryEvaluation?.zoneType || deliveryCommunity;
+
+      // Step 1: Persist the Firestore order draft STRICTLY BEFORE creating any Razorpay order.
+      // This guarantees zero orphaned Razorpay orders if Firestore rejects or fails.
+      const orderFields: Record<string, unknown> = {
+        orderId: { stringValue: finalOrderId },
+        customerId: { stringValue: user.firebaseUid },
+        customerName: { stringValue: cleanName.slice(0, 100) },
+        customerPhone: { stringValue: cleanPhone.slice(0, 20) },
+        fulfillmentType: { stringValue: fulfillmentType },
+        deliveryCommunity: { stringValue: resolvedZoneType },
+        deliveryAddressSummary: { stringValue: cleanAddress.slice(0, 350) },
+        deliveryRuleAcknowledged: { booleanValue: true },
+        displayedSubtotal: { integerValue: String(pricing.displayedSubtotal) },
+        autoDiscountTotal: { integerValue: String(pricing.autoDiscountTotal) },
+        couponDiscount: { integerValue: String(pricing.couponDiscount) },
+        deliveryCharge: { integerValue: String(pricing.deliveryCharge) },
+        handlingCharge: { integerValue: String(pricing.handlingCharge) },
+        additionalChargesTotal: { integerValue: String(pricing.additionalChargesTotal) },
+        appliedCharges: {
+          arrayValue: {
+            values: pricing.appliedCharges.slice(0, 20).map((c) => ({
+              mapValue: {
+                fields: {
+                  id: { stringValue: String(c.id).slice(0, 64) },
+                  name: { stringValue: String(c.name).slice(0, 60) },
+                  type: { stringValue: c.type === 'percentage' ? 'percentage' : 'fixed' },
+                  appliesOn: {
+                    stringValue: c.appliesOn === 'delivery_only' ? 'delivery_only' : 'all',
+                  },
+                  rate: Number.isInteger(c.rate)
+                    ? { integerValue: String(c.rate) }
+                    : { doubleValue: Number(c.rate) },
+                  calculatedAmount: {
+                    integerValue: String(Math.max(0, Math.round(Number(c.calculatedAmount)))),
+                  },
+                  isFree: { booleanValue: Boolean(c.isFree) },
+                },
+              },
+            })),
+          },
+        },
+        finalAmount: { integerValue: String(pricing.finalAmount) },
+        totalItemCount: { integerValue: String(pricing.totalItemCount) },
+        itemsPreview: { stringValue: pricing.itemsPreview },
+        paymentStatus: { stringValue: 'pending' },
+        paymentId: { stringValue: finalPaymentId },
+        status: { stringValue: 'PAYMENT PENDING' },
+        estimatedPrepMinutes: { integerValue: String(pricing.safePrepMinutes) },
+        prepCalculationMethod: { stringValue: pricing.prepCalculationMethod },
+        adminAccepted: { booleanValue: false },
+        adminRejected: { booleanValue: false },
+        inventoryDeducted: { booleanValue: false },
+      };
+
+      if (pricing.deliveryEvaluation) {
+        orderFields.deliveryLocationId = {
+          stringValue: pricing.deliveryEvaluation.locationId.slice(0, 128),
+        };
+        orderFields.deliveryLocationName = {
+          stringValue: pricing.deliveryEvaluation.locationName.slice(0, 120),
+        };
+        orderFields.deliveryMode = {
+          stringValue: pricing.deliveryEvaluation.deliveryMode,
+        };
+        if (pricing.deliveryEvaluation.estimatedDeliveryTime) {
+          orderFields.estimatedDeliveryTimeText = {
+            stringValue: pricing.deliveryEvaluation.estimatedDeliveryTime.slice(0, 60),
+          };
+        }
+      }
+      const optFields: Array<[keyof typeof body, string, number]> = [
+        ['apartmentName', 'apartmentName', 120],
+        ['blockOrTower', 'blockOrTower', 60],
+        ['floorNumber', 'floorNumber', 30],
+        ['flatNumber', 'flatNumber', 40],
+        ['landmark', 'landmark', 120],
+        ['completeAddress', 'completeAddress', 240],
+        ['deliveryInstructions', 'deliveryInstructions', 240],
+      ];
+      for (const [bodyKey, fsKey, maxLen] of optFields) {
+        const rawVal = body[bodyKey];
+        if (typeof rawVal === 'string' && rawVal.trim()) {
+          orderFields[fsKey] = { stringValue: rawVal.trim().slice(0, maxLen) };
+        }
+      }
+
+      if (pricing.hasPreOrderItems) {
+        orderFields.hasPreOrderItems = { booleanValue: true };
+        if (pricing.preOrderDatesSummary) {
+          orderFields.preOrderDatesSummary = {
+            stringValue: pricing.preOrderDatesSummary.slice(0, 160),
+          };
+        }
+      }
+      if (cleanIdempotencyKey) {
+        orderFields.idempotencyKey = { stringValue: cleanIdempotencyKey };
+      }
+      const cleanEmail =
+        typeof body.customerEmail === 'string' && body.customerEmail.trim()
+          ? body.customerEmail.trim().slice(0, 160)
+          : '';
+      if (cleanEmail) {
+        orderFields.customerEmail = { stringValue: cleanEmail };
+      }
+      if (pricing.couponCode && pricing.couponDiscount > 0) {
+        orderFields.couponCode = { stringValue: pricing.couponCode };
+      }
+      if (body.reviewFlagged === true) {
+        orderFields.reviewFlagged = { booleanValue: true };
+        if (typeof body.reviewFlagReason === 'string' && body.reviewFlagReason.trim()) {
+          orderFields.reviewFlagReason = {
+            stringValue: body.reviewFlagReason.trim().slice(0, 300),
+          };
+        }
+        if (typeof body.suspiciousScore === 'number') {
+          orderFields.suspiciousScore = {
+            integerValue: String(Math.min(100, Math.max(0, Math.round(body.suspiciousScore)))),
+          };
+        }
+      }
+
+      const writes: Array<Record<string, unknown>> = [
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/orders/${finalOrderId}`,
+            fields: orderFields,
+          },
+          updateTransforms: [
+            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        },
+      ];
+
+      pricing.normalizedItems.forEach((item, index) => {
+        const itemDocId = `item_${index + 1}_${nowStamp}`;
+        const itemFields: Record<string, unknown> = {
+          id: { stringValue: itemDocId },
+          orderId: { stringValue: finalOrderId },
+          customerId: { stringValue: user.firebaseUid! },
+          productId: { stringValue: item.productId },
+          productType: { stringValue: item.productType },
+          name: { stringValue: item.name },
+          quantityLabel: { stringValue: item.quantityLabel },
+          quantity: { integerValue: String(item.quantity) },
+          originalPrice: { integerValue: String(item.originalPrice) },
+          displayedPrice: { integerValue: String(item.displayedPrice) },
+          autoDiscountPerUnit: { integerValue: String(item.autoDiscountPerUnit) },
+          prepTimeMinutes: { integerValue: String(item.prepTimeMinutes) },
+          lineTotal: { integerValue: String(item.lineTotal) },
+        };
+        if (item.selectedFlavour) {
+          itemFields.selectedFlavour = { stringValue: item.selectedFlavour };
+        }
+        if (item.selectedWeightLabel) {
+          itemFields.selectedWeightLabel = {
+            stringValue: item.selectedWeightLabel.slice(0, 60),
+          };
+        }
+        if (
+          typeof item.selectedWeightGrams === 'number' &&
+          Number.isFinite(item.selectedWeightGrams)
+        ) {
+          itemFields.selectedWeightGrams = {
+            integerValue: String(Math.round(item.selectedWeightGrams)),
+          };
+        }
+        if (item.scheduledDeliveryDate) {
+          itemFields.scheduledDeliveryDate = {
+            stringValue: item.scheduledDeliveryDate.slice(0, 10),
+          };
+        }
+        writes.push({
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/orders/${finalOrderId}/items/${itemDocId}`,
+            fields: itemFields,
+          },
+        });
+      });
+
+      const histId = `hist_pending_pay_${nowStamp}`;
+      writes.push(
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/orders/${finalOrderId}/status_history/${histId}`,
+            fields: {
+              id: { stringValue: histId },
+              orderId: { stringValue: finalOrderId },
+              customerId: { stringValue: user.firebaseUid },
+              status: { stringValue: 'PAYMENT PENDING' },
+              note: {
+                stringValue: 'Order draft recorded. Awaiting full Razorpay payment completion.',
+              },
+              updatedBy: { stringValue: user.firebaseUid },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${docRoot}/payments/${finalPaymentId}`,
+            fields: {
+              paymentId: { stringValue: finalPaymentId },
+              orderId: { stringValue: finalOrderId },
+              customerId: { stringValue: user.firebaseUid },
+              amount: { integerValue: String(pricing.finalAmount) },
+              currency: { stringValue: 'INR' },
+              status: { stringValue: 'pending' },
+              signatureVerified: { booleanValue: false },
+              verifiedByServer: { booleanValue: false },
+            },
+          },
+          updateTransforms: [
+            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        }
+      );
+
+      let commitRes = await fsCommitWrites(fsToken, writes);
+      if (!commitRes.ok && !serviceAccountToken && commitRes.status === 403) {
+        const writeTargets = writes
+          .map((w) => {
+            const name = (w as { update?: { name?: string } }).update?.name || '';
+            return name.split('/documents/')[1] || name;
+          })
+          .join(', ');
+        console.error('[CreateOrder DraftCommit 403]', {
+          orderId: finalOrderId,
+          customerUid: user.firebaseUid,
+          authSource: user.source,
+          writeTargets,
+          firestoreError: commitRes.error,
+        });
+      }
+
+      if (!commitRes.ok) {
+        // Recover cleanly if a parallel request committed the exact same draft moments earlier
+        const isAlreadyExists =
+          commitRes.status === 409 || Boolean(commitRes.error && /ALREADY_EXISTS/i.test(commitRes.error));
+        if (isAlreadyExists) {
+          const racedDoc = await fsGetDocument(fsToken, `orders/${encodeURIComponent(finalOrderId)}`);
+          if (racedDoc.ok && racedDoc.data.customerId === user.firebaseUid) {
+            if (
+              racedDoc.data.paymentStatus === 'successful' ||
+              racedDoc.data.paymentStatus === 'verified'
+            ) {
+              res.status(409).json({
+                configured: true,
+                error: 'Payment has already been completed for this order.',
+              });
+              return;
+            }
+            const existingRzpId =
+              typeof racedDoc.data.razorpayOrderId === 'string'
+                ? racedDoc.data.razorpayOrderId.trim()
+                : '';
+            if (existingRzpId) {
+              res.json({
+                ok: true,
+                configured: true,
+                id: existingRzpId,
+                order_id: existingRzpId,
+                razorpayOrderId: existingRzpId,
+                zaikoraOrderId: finalOrderId,
+                paymentId:
+                  typeof racedDoc.data.paymentId === 'string' ? racedDoc.data.paymentId : finalPaymentId,
+                receipt: finalOrderId,
+                amount: amountPaise,
+                amountInRupees: pricing.finalAmount,
+                currency: 'INR',
+                keyId,
+                reusedExisting: true,
+              });
+              return;
+            }
+          }
+        }
+
+        const sanitizedDetail = (commitRes.error || '').replace(/[\r\n]+/g, ' ').slice(0, 180);
+        logSecurityEvent({
+          req,
+          category: 'payment',
+          eventType: 'ORDER_DRAFT_COMMIT_FAILED',
+          severity: commitRes.status === 403 ? 'critical' : 'warning',
+          endpoint: req.originalUrl,
+          accountIdentifier: user.firebaseUid,
+          actionTaken: `Firestore ${commitRes.status} saving order draft ${finalOrderId} (before Razorpay)`,
+          result: `Rejected (HTTP ${commitRes.status})`,
+          suspicious: false,
+          notifyAdmin: commitRes.status === 403,
+          details: sanitizedDetail,
+        });
+        console.error('[CreateOrder DraftCommitFailed]', {
+          orderId: finalOrderId,
+          status: commitRes.status,
+          customerUid: user.firebaseUid,
+          saConfigured: Boolean(serviceAccountToken),
+          detail: sanitizedDetail,
+        });
+        res.status(commitRes.status === 403 ? 403 : 502).json({
+          configured: true,
+          draftSaved: false,
+          firestoreStatus: commitRes.status,
+          error:
+            commitRes.status === 403
+              ? 'Could not record order draft due to account/permission checks. Please refresh and sign in again.'
+              : `Unable to save order draft: ${commitRes.error || 'Firestore commit error'}`,
+        });
+        return;
+      }
+
+      setExpectedOrderPayment({
+        orderId: finalOrderId,
+        customerUid: user.firebaseUid,
+        amountRupees: pricing.finalAmount,
+      });
+      updateIdempotentStatus(finalOrderId, { status: 'PAYMENT PENDING' });
+
+      // Step 2: Only after the draft is safely persisted in Firestore, create the Razorpay order.
       try {
         const Razorpay = await getRazorpayCtor();
         const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
@@ -3913,255 +4406,55 @@ export function createApiApp(): express.Express {
           notes: {
             zaikoraOrderId: finalOrderId,
             customerUid: user.firebaseUid,
-            ...(typeof body.idempotencyKey === 'string' && body.idempotencyKey
-              ? { idempotencyKey: body.idempotencyKey.slice(0, 128) }
-              : {}),
+            ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
           },
         })) as { id?: string; amount?: number; currency?: string };
 
         if (!rzpData?.id) {
-          res.status(500).json({ configured: true, error: 'Failed to create Razorpay order.' });
+          res.status(500).json({
+            configured: true,
+            draftSaved: true,
+            zaikoraOrderId: finalOrderId,
+            error: 'Failed to create Razorpay order.',
+          });
           return;
         }
 
-        const { docRoot } = getFirestorePaths();
-        const nowStamp = Date.now();
-        const resolvedZoneType: CommunityType =
-          fulfillmentType === 'collection'
-            ? 'collection_gate'
-            : pricing.deliveryEvaluation?.zoneType || deliveryCommunity;
-
-        const orderFields: Record<string, unknown> = {
-          orderId: { stringValue: finalOrderId },
-          customerId: { stringValue: user.firebaseUid },
-          customerName: { stringValue: cleanName.slice(0, 100) },
-          customerPhone: { stringValue: cleanPhone.slice(0, 20) },
-          fulfillmentType: { stringValue: fulfillmentType },
-          deliveryCommunity: { stringValue: resolvedZoneType },
-          deliveryAddressSummary: { stringValue: cleanAddress.slice(0, 350) },
-          deliveryRuleAcknowledged: { booleanValue: true },
-          displayedSubtotal: { integerValue: String(pricing.displayedSubtotal) },
-          autoDiscountTotal: { integerValue: String(pricing.autoDiscountTotal) },
-          couponDiscount: { integerValue: String(pricing.couponDiscount) },
-          deliveryCharge: { integerValue: String(pricing.deliveryCharge) },
-          handlingCharge: { integerValue: String(pricing.handlingCharge) },
-          additionalChargesTotal: { integerValue: String(pricing.additionalChargesTotal) },
-          appliedCharges: {
-            arrayValue: {
-              values: pricing.appliedCharges.slice(0, 20).map((c) => ({
-                mapValue: {
-                  fields: {
-                    id: { stringValue: String(c.id).slice(0, 64) },
-                    name: { stringValue: String(c.name).slice(0, 60) },
-                    type: { stringValue: c.type === 'percentage' ? 'percentage' : 'fixed' },
-                    appliesOn: {
-                      stringValue: c.appliesOn === 'delivery_only' ? 'delivery_only' : 'all',
-                    },
-                    rate: Number.isInteger(c.rate)
-                      ? { integerValue: String(c.rate) }
-                      : { doubleValue: Number(c.rate) },
-                    calculatedAmount: {
-                      integerValue: String(Math.max(0, Math.round(Number(c.calculatedAmount)))),
-                    },
-                    isFree: { booleanValue: Boolean(c.isFree) },
-                  },
-                },
-              })),
-            },
-          },
-          finalAmount: { integerValue: String(pricing.finalAmount) },
-          totalItemCount: { integerValue: String(pricing.totalItemCount) },
-          itemsPreview: { stringValue: pricing.itemsPreview },
-          paymentStatus: { stringValue: 'pending' },
-          paymentId: { stringValue: finalPaymentId },
-          razorpayOrderId: { stringValue: rzpData.id },
-          status: { stringValue: 'PAYMENT PENDING' },
-          estimatedPrepMinutes: { integerValue: String(pricing.safePrepMinutes) },
-          prepCalculationMethod: { stringValue: pricing.prepCalculationMethod },
-          adminAccepted: { booleanValue: false },
-          adminRejected: { booleanValue: false },
-          inventoryDeducted: { booleanValue: false },
-        };
-
-        if (pricing.deliveryEvaluation) {
-          orderFields.deliveryLocationId = {
-            stringValue: pricing.deliveryEvaluation.locationId.slice(0, 128),
-          };
-          orderFields.deliveryLocationName = {
-            stringValue: pricing.deliveryEvaluation.locationName.slice(0, 120),
-          };
-          orderFields.deliveryMode = {
-            stringValue: pricing.deliveryEvaluation.deliveryMode,
-          };
-          if (pricing.deliveryEvaluation.estimatedDeliveryTime) {
-            orderFields.estimatedDeliveryTimeText = {
-              stringValue: pricing.deliveryEvaluation.estimatedDeliveryTime.slice(0, 60),
-            };
-          }
-        }
-        const optFields: Array<[keyof typeof body, string, number]> = [
-          ['apartmentName', 'apartmentName', 120],
-          ['blockOrTower', 'blockOrTower', 60],
-          ['floorNumber', 'floorNumber', 30],
-          ['flatNumber', 'flatNumber', 40],
-          ['landmark', 'landmark', 120],
-          ['completeAddress', 'completeAddress', 240],
-          ['deliveryInstructions', 'deliveryInstructions', 240],
-        ];
-        for (const [bodyKey, fsKey, maxLen] of optFields) {
-          const rawVal = body[bodyKey];
-          if (typeof rawVal === 'string' && rawVal.trim()) {
-            orderFields[fsKey] = { stringValue: rawVal.trim().slice(0, maxLen) };
-          }
-        }
-
-        if (pricing.hasPreOrderItems) {
-          orderFields.hasPreOrderItems = { booleanValue: true };
-          if (pricing.preOrderDatesSummary) {
-            orderFields.preOrderDatesSummary = {
-              stringValue: pricing.preOrderDatesSummary.slice(0, 160),
-            };
-          }
-        }
-        if (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) {
-          orderFields.idempotencyKey = { stringValue: body.idempotencyKey.trim().slice(0, 128) };
-        }
-        const cleanEmail =
-          typeof body.customerEmail === 'string' && body.customerEmail.trim()
-            ? body.customerEmail.trim().slice(0, 160)
-            : '';
-        if (cleanEmail) {
-          orderFields.customerEmail = { stringValue: cleanEmail };
-        }
-        if (pricing.couponCode && pricing.couponDiscount > 0) {
-          orderFields.couponCode = { stringValue: pricing.couponCode };
-        }
-        if (body.reviewFlagged === true) {
-          orderFields.reviewFlagged = { booleanValue: true };
-          if (typeof body.reviewFlagReason === 'string' && body.reviewFlagReason.trim()) {
-            orderFields.reviewFlagReason = {
-              stringValue: body.reviewFlagReason.trim().slice(0, 300),
-            };
-          }
-          if (typeof body.suspiciousScore === 'number') {
-            orderFields.suspiciousScore = {
-              integerValue: String(
-                Math.min(100, Math.max(0, Math.round(body.suspiciousScore)))
-              ),
-            };
-          }
-        }
-
-        const writes: Array<Record<string, unknown>> = [
+        // Persist linked razorpayOrderId back onto orders & payments draft
+        const linkRes = await fsCommitWrites(fsToken, [
           {
-            currentDocument: { exists: false },
+            currentDocument: { exists: true },
+            updateMask: { fieldPaths: ['razorpayOrderId', 'paymentStatus', 'status'] },
             update: {
               name: `${docRoot}/orders/${finalOrderId}`,
-              fields: orderFields,
-            },
-            updateTransforms: [
-              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
-              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-            ],
-          },
-        ];
-
-        pricing.normalizedItems.forEach((item, index) => {
-          const itemDocId = `item_${index + 1}_${nowStamp}`;
-          const itemFields: Record<string, unknown> = {
-            id: { stringValue: itemDocId },
-            orderId: { stringValue: finalOrderId },
-            customerId: { stringValue: user.firebaseUid! },
-            productId: { stringValue: item.productId },
-            productType: { stringValue: item.productType },
-            name: { stringValue: item.name },
-            quantityLabel: { stringValue: item.quantityLabel },
-            quantity: { integerValue: String(item.quantity) },
-            originalPrice: { integerValue: String(item.originalPrice) },
-            displayedPrice: { integerValue: String(item.displayedPrice) },
-            autoDiscountPerUnit: { integerValue: String(item.autoDiscountPerUnit) },
-            prepTimeMinutes: { integerValue: String(item.prepTimeMinutes) },
-            lineTotal: { integerValue: String(item.lineTotal) },
-          };
-          if (item.selectedFlavour) {
-            itemFields.selectedFlavour = { stringValue: item.selectedFlavour };
-          }
-          if (item.selectedWeightLabel) {
-            itemFields.selectedWeightLabel = {
-              stringValue: item.selectedWeightLabel.slice(0, 60),
-            };
-          }
-          if (typeof item.selectedWeightGrams === 'number' && Number.isFinite(item.selectedWeightGrams)) {
-            itemFields.selectedWeightGrams = {
-              integerValue: String(Math.round(item.selectedWeightGrams)),
-            };
-          }
-          if (item.scheduledDeliveryDate) {
-            itemFields.scheduledDeliveryDate = {
-              stringValue: item.scheduledDeliveryDate.slice(0, 10),
-            };
-          }
-          writes.push({
-            currentDocument: { exists: false },
-            update: {
-              name: `${docRoot}/orders/${finalOrderId}/items/${itemDocId}`,
-              fields: itemFields,
-            },
-          });
-        });
-
-        const histId = `hist_pending_pay_${nowStamp}`;
-        writes.push(
-          {
-            currentDocument: { exists: false },
-            update: {
-              name: `${docRoot}/orders/${finalOrderId}/status_history/${histId}`,
               fields: {
-                id: { stringValue: histId },
-                orderId: { stringValue: finalOrderId },
-                customerId: { stringValue: user.firebaseUid },
+                razorpayOrderId: { stringValue: rzpData.id },
+                paymentStatus: { stringValue: 'pending' },
                 status: { stringValue: 'PAYMENT PENDING' },
-                note: {
-                  stringValue: 'Order draft recorded. Awaiting full Razorpay payment completion.',
-                },
-                updatedBy: { stringValue: user.firebaseUid },
               },
             },
-            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
           },
           {
-            currentDocument: { exists: false },
+            currentDocument: { exists: true },
+            updateMask: { fieldPaths: ['razorpayOrderId', 'status'] },
             update: {
               name: `${docRoot}/payments/${finalPaymentId}`,
               fields: {
-                paymentId: { stringValue: finalPaymentId },
-                orderId: { stringValue: finalOrderId },
-                customerId: { stringValue: user.firebaseUid },
-                amount: { integerValue: String(pricing.finalAmount) },
-                currency: { stringValue: 'INR' },
-                status: { stringValue: 'pending' },
                 razorpayOrderId: { stringValue: rzpData.id },
-                signatureVerified: { booleanValue: false },
-                verifiedByServer: { booleanValue: false },
+                status: { stringValue: 'pending' },
               },
             },
-            updateTransforms: [
-              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
-              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-            ],
-          }
-        );
-
-        const commitRes = await fsCommitWrites(user.firebaseIdToken, writes);
-        if (!commitRes.ok) {
-          res.status(commitRes.status === 403 ? 403 : 502).json({
-            configured: true,
-            error:
-              commitRes.status === 403
-                ? 'Could not record order draft due to account/permission checks. Please refresh and sign in again.'
-                : `Unable to save order draft: ${commitRes.error || 'Firestore commit error'}`,
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ]);
+        if (!linkRes.ok) {
+          console.warn('[CreateOrder LinkRazorpayId]', {
+            orderId: finalOrderId,
+            razorpayOrderId: rzpData.id,
+            status: linkRes.status,
+            error: linkRes.error,
           });
-          return;
         }
 
         setExpectedOrderPayment({
@@ -4182,7 +4475,7 @@ export function createApiApp(): express.Express {
           severity: 'info',
           endpoint: req.originalUrl,
           accountIdentifier: user.firebaseUid,
-          actionTaken: `Created order ${finalOrderId} (₹${pricing.finalAmount}) and Razorpay order ${rzpData.id}`,
+          actionTaken: `Saved draft order ${finalOrderId} (₹${pricing.finalAmount}) and created Razorpay order ${rzpData.id}`,
           result: 'Success',
           suspicious: false,
         });
@@ -4190,6 +4483,7 @@ export function createApiApp(): express.Express {
         res.json({
           ok: true,
           configured: true,
+          draftSaved: true,
           id: rzpData.id,
           order_id: rzpData.id,
           razorpayOrderId: rzpData.id,
@@ -4219,12 +4513,14 @@ export function createApiApp(): express.Express {
           severity: statusCode === 401 ? 'critical' : 'warning',
           endpoint: req.originalUrl,
           accountIdentifier: user.firebaseUid,
-          actionTaken: `Razorpay order creation failed for ${finalOrderId}`,
+          actionTaken: `Razorpay order creation failed for draft ${finalOrderId}`,
           result: `${statusCode}: ${errMessage}`.slice(0, 200),
           suspicious: false,
         });
         res.status(statusCode).json({
           configured: statusCode !== 401,
+          draftSaved: true,
+          zaikoraOrderId: finalOrderId,
           error: errMessage,
         });
         return;
@@ -4234,9 +4530,9 @@ export function createApiApp(): express.Express {
     // Existing Firestore draft or retry path
     const verifiedPricing = await verifyAndComputeOrderAmountFromFirestore({
       req,
-      bearerToken: user.firebaseIdToken,
+      bearerToken: fsToken,
       customerUid: user.firebaseUid,
-      orderId: requestedOrderId,
+      orderId: effectiveOrderId,
       clientAmountInRupees: body.amountInRupees,
       projectId,
       databaseId,
@@ -4260,7 +4556,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const existingExpected = getExpectedOrderPayment(requestedOrderId);
+    const existingExpected = getExpectedOrderPayment(effectiveOrderId);
     const isFailedRetry =
       existingOrderData.paymentStatus === 'failed' ||
       existingOrderData.status === 'PAYMENT FAILED';
@@ -4277,7 +4573,7 @@ export function createApiApp(): express.Express {
 
     if (reusableRzpId) {
       setExpectedOrderPayment({
-        orderId: requestedOrderId,
+        orderId: effectiveOrderId,
         customerUid: user.firebaseUid,
         amountRupees: amount,
         razorpayOrderId: reusableRzpId,
@@ -4285,13 +4581,14 @@ export function createApiApp(): express.Express {
       res.json({
         ok: true,
         configured: true,
+        draftSaved: true,
         id: reusableRzpId,
         order_id: reusableRzpId,
         razorpayOrderId: reusableRzpId,
-        zaikoraOrderId: requestedOrderId,
+        zaikoraOrderId: effectiveOrderId,
         paymentId:
           typeof existingOrderData.paymentId === 'string' ? existingOrderData.paymentId : undefined,
-        receipt: requestedOrderId,
+        receipt: effectiveOrderId,
         amount: amountPaise,
         amountInRupees: amount,
         currency: 'INR',
@@ -4311,13 +4608,11 @@ export function createApiApp(): express.Express {
       const rzpData = (await razorpay.orders.create({
         amount: amountPaise,
         currency: 'INR',
-        receipt: requestedOrderId,
+        receipt: effectiveOrderId,
         notes: {
-          zaikoraOrderId: requestedOrderId,
+          zaikoraOrderId: effectiveOrderId,
           customerUid: user.firebaseUid,
-          ...(typeof body.idempotencyKey === 'string' && body.idempotencyKey
-            ? { idempotencyKey: body.idempotencyKey.slice(0, 128) }
-            : {}),
+          ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
         },
       })) as {
         id?: string;
@@ -4333,12 +4628,14 @@ export function createApiApp(): express.Express {
           severity: 'warning',
           endpoint: req.originalUrl,
           accountIdentifier: user.firebaseUid,
-          actionTaken: `Razorpay rejected order creation for ${requestedOrderId}`,
+          actionTaken: `Razorpay rejected order creation for ${effectiveOrderId}`,
           result: 'Missing order ID',
           suspicious: false,
         });
         res.status(500).json({
           configured: true,
+          draftSaved: true,
+          zaikoraOrderId: effectiveOrderId,
           error: 'Failed to create Razorpay order.',
         });
         return;
@@ -4351,7 +4648,7 @@ export function createApiApp(): express.Express {
           currentDocument: { exists: true },
           updateMask: { fieldPaths: ['razorpayOrderId', 'paymentStatus', 'status'] },
           update: {
-            name: `${docRoot}/orders/${requestedOrderId}`,
+            name: `${docRoot}/orders/${effectiveOrderId}`,
             fields: {
               razorpayOrderId: { stringValue: rzpData.id },
               paymentStatus: { stringValue: 'pending' },
@@ -4378,15 +4675,23 @@ export function createApiApp(): express.Express {
           updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
         });
       }
-      await fsCommitWrites(user.firebaseIdToken, persistWrites).catch(() => undefined);
+      const persistRes = await fsCommitWrites(fsToken, persistWrites);
+      if (!persistRes.ok) {
+        console.warn('[CreateOrder RetryLinkRazorpayId]', {
+          orderId: effectiveOrderId,
+          razorpayOrderId: rzpData.id,
+          status: persistRes.status,
+          error: persistRes.error,
+        });
+      }
 
       setExpectedOrderPayment({
-        orderId: requestedOrderId,
+        orderId: effectiveOrderId,
         customerUid: user.firebaseUid,
         amountRupees: amount,
         razorpayOrderId: rzpData.id,
       });
-      updateIdempotentStatus(requestedOrderId, {
+      updateIdempotentStatus(effectiveOrderId, {
         status: 'PAYMENT PENDING',
         razorpayOrderId: rzpData.id,
       });
@@ -4398,7 +4703,7 @@ export function createApiApp(): express.Express {
         severity: 'info',
         endpoint: req.originalUrl,
         accountIdentifier: user.firebaseUid,
-        actionTaken: `Verified order ${requestedOrderId} pricing (₹${amount}) and created Razorpay order ${rzpData.id}`,
+        actionTaken: `Verified order ${effectiveOrderId} pricing (₹${amount}) and created Razorpay order ${rzpData.id}`,
         result: 'Success',
         suspicious: false,
       });
@@ -4406,13 +4711,14 @@ export function createApiApp(): express.Express {
       res.json({
         ok: true,
         configured: true,
+        draftSaved: true,
         id: rzpData.id,
         order_id: rzpData.id,
         razorpayOrderId: rzpData.id,
-        zaikoraOrderId: requestedOrderId,
+        zaikoraOrderId: effectiveOrderId,
         paymentId:
           typeof existingOrderData.paymentId === 'string' ? existingOrderData.paymentId : undefined,
-        receipt: requestedOrderId,
+        receipt: effectiveOrderId,
         amount: rzpData.amount ?? amountPaise,
         amountInRupees: amount,
         currency: rzpData.currency || 'INR',
@@ -4436,13 +4742,15 @@ export function createApiApp(): express.Express {
         severity: statusCode === 401 ? 'critical' : 'warning',
         endpoint: req.originalUrl,
         accountIdentifier: user.firebaseUid,
-        actionTaken: `Razorpay order creation failed for ${requestedOrderId}`,
+        actionTaken: `Razorpay order creation failed for ${effectiveOrderId}`,
         result: `${statusCode}: ${errMessage}`.slice(0, 200),
         suspicious: false,
       });
 
       res.status(statusCode).json({
         configured: statusCode !== 401,
+        draftSaved: true,
+        zaikoraOrderId: effectiveOrderId,
         error: errMessage,
       });
     }
@@ -4569,11 +4877,19 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const orderDoc = await fsGetDocument(fbToken, `orders/${encodeURIComponent(orderId)}`);
+    const reconcileSaToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    const reconcileToken = reconcileSaToken || fbToken;
+
+    const orderDoc = await fsGetDocument(reconcileToken, `orders/${encodeURIComponent(orderId)}`);
     if (!orderDoc.ok) {
-      res.status(orderDoc.status === 404 ? 404 : 502).json({
+      res.status(orderDoc.status === 404 ? 404 : orderDoc.status === 403 ? 403 : 502).json({
         ok: false,
-        error: orderDoc.status === 404 ? 'Order not found.' : 'Unable to load order.',
+        error:
+          orderDoc.status === 404
+            ? 'Order not found.'
+            : orderDoc.status === 403
+              ? 'Access denied for this order.'
+              : 'Unable to load order.',
       });
       return;
     }
@@ -4823,9 +5139,20 @@ export function createApiApp(): express.Express {
         ? reason.trim().slice(0, 230)
         : 'Payment was cancelled or failed before completion.';
 
-    const orderDoc = await fsGetDocument(user.firebaseIdToken, `orders/${encodeURIComponent(orderId)}`);
+    const markFailedSaToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    const markFailedToken = markFailedSaToken || user.firebaseIdToken;
+
+    const orderDoc = await fsGetDocument(markFailedToken, `orders/${encodeURIComponent(orderId)}`);
     if (!orderDoc.ok) {
-      res.status(orderDoc.status).json({ ok: false, error: 'Order not found.' });
+      res.status(orderDoc.status === 404 ? 404 : orderDoc.status === 403 ? 403 : 502).json({
+        ok: false,
+        error:
+          orderDoc.status === 404
+            ? 'Order not found.'
+            : orderDoc.status === 403
+              ? 'Access denied.'
+              : 'Unable to load order.',
+      });
       return;
     }
     const orderData = orderDoc.data;
@@ -4908,9 +5235,17 @@ export function createApiApp(): express.Express {
       });
     }
 
-    const commitRes = await fsCommitWrites(user.firebaseIdToken, writes);
+    const commitRes = await fsCommitWrites(markFailedToken, writes);
     if (!commitRes.ok) {
-      res.status(502).json({ ok: false, error: commitRes.error || 'Unable to record failed payment.' });
+      console.error('[MarkPaymentFailed CommitError]', {
+        orderId,
+        status: commitRes.status,
+        error: commitRes.error,
+      });
+      res.status(commitRes.status === 403 ? 403 : 502).json({
+        ok: false,
+        error: commitRes.error || 'Unable to record failed payment.',
+      });
       return;
     }
 

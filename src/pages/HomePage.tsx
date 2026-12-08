@@ -113,7 +113,7 @@ export function HomePage() {
                 <span aria-hidden="true">·</span>
                 <span>Individual dish prep times shown</span>
                 <span aria-hidden="true">·</span>
-                <span>Brigade Eldorado delivery &amp; gate collection</span>
+                <span>Expanded Bagalur delivery &amp; self-collection</span>
               </div>
             </div>
           </div>
@@ -152,9 +152,9 @@ export function HomePage() {
           <div className="flex items-start gap-4">
             <Truck className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
             <div>
-              <h2 className="text-sm font-semibold text-zinc-900">Brigade Eldorado & Main Gate</h2>
+              <h2 className="text-sm font-semibold text-zinc-900">Expanded Bagalur Delivery &amp; Collection</h2>
               <p className="text-sm text-zinc-600 mt-1">
-                Delivery within Brigade Eldorado, apartment main gate delivery outside, or Main Gate self-collection.
+                Delivering across Brigade Eldorado, Prestige Finsbury Park, Godrej Ananda, and nearby residential areas, plus self-collection.
               </p>
             </div>
           </div>
@@ -355,7 +355,7 @@ export function HomePage() {
                 {promoMedia.label || 'Freshly Crafted Specialties'}
               </h2>
               <p className="text-sm text-zinc-600 leading-relaxed">
-                Explore authentic small-batch dishes prepared upon your confirmed order at Brigade Eldorado.
+                Explore authentic small-batch dishes prepared fresh upon your confirmed order for Bagalur delivery or self-collection.
               </p>
               <Link
                 to="/menu"

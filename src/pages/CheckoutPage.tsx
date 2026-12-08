@@ -68,6 +68,7 @@ import type {
   DeliveryMode,
   DeliverySettingsRecord,
   FulfillmentType,
+  OrderDeliveryCommunity,
   RestaurantSettings,
 } from '../types';
 
@@ -399,8 +400,8 @@ export function CheckoutPage() {
     let cancelled = false;
     (async () => {
       try {
-        const headers = await getApiAuthHeaders();
-        const res = await fetch('/api/payments/reconcile', {
+        let headers = await getApiAuthHeaders();
+        let res = await fetch('/api/payments/reconcile', {
           method: 'POST',
           credentials: 'include',
           headers,
@@ -409,6 +410,18 @@ export function CheckoutPage() {
             razorpayOrderId: pending.razorpayOrderId,
           }),
         });
+        if (res.status === 401) {
+          headers = await getApiAuthHeaders(true);
+          res = await fetch('/api/payments/reconcile', {
+            method: 'POST',
+            credentials: 'include',
+            headers,
+            body: JSON.stringify({
+              orderId: pending.orderId,
+              razorpayOrderId: pending.razorpayOrderId,
+            }),
+          });
+        }
         const parsed = await parseApiResponse<{
           ok?: boolean;
           reconciled?: boolean;
@@ -633,7 +646,7 @@ export function CheckoutPage() {
     }
 
     let resolvedLocationId = deliveryEvaluation.locationId;
-    let resolvedCommunity: CommunityType =
+    let resolvedCommunity: OrderDeliveryCommunity =
       fulfillmentType === 'collection' ? 'collection_gate' : deliveryEvaluation.zoneType;
     let resolvedMode: DeliveryMode =
       fulfillmentType === 'collection' ? 'collection' : deliveryEvaluation.deliveryMode;
@@ -841,7 +854,10 @@ export function CheckoutPage() {
       const freshDeliveryEval = evaluateDeliverySelection({
         fulfillmentType,
         requestedLocationId: resolvedLocationId,
-        legacyCommunity: resolvedCommunity,
+        legacyCommunity:
+          resolvedCommunity === 'brigade_eldorado' || resolvedCommunity === 'outside_eldorado'
+            ? resolvedCommunity
+            : undefined,
         requestedMode: resolvedMode,
         effectiveSubtotal: breakdown.effectiveSubtotal,
         locations: latestDeliveryLocations,
@@ -870,7 +886,7 @@ export function CheckoutPage() {
         fulfillmentType === 'collection' ? 0 : freshDeliveryEval.deliveryCharge
       );
 
-      const authHeaders = await getApiAuthHeaders();
+      let activeAuthHeaders = await getApiAuthHeaders();
       const checkoutSignature = JSON.stringify({
         uid: activeUser.uid,
         fulfillmentType,
@@ -906,12 +922,13 @@ export function CheckoutPage() {
       // 1. Server-side idempotency, rate-limit / PoW challenge & suspicious-order review check
       const callPrepare = async (
         key: string,
-        challengeArgs?: { challengeId: string; challengeSolution: string }
+        challengeArgs?: { challengeId: string; challengeSolution: string },
+        headersOverride?: Record<string, string>
       ) => {
         const res = await fetch('/api/orders/prepare', {
           method: 'POST',
           credentials: 'include',
-          headers: authHeaders,
+          headers: headersOverride || activeAuthHeaders,
           body: JSON.stringify({
             idempotencyKey: key,
             ...preparePayloadBase,
@@ -935,6 +952,10 @@ export function CheckoutPage() {
       };
 
       let prep = await callPrepare(idempotencyKey);
+      if (prep.res.status === 401) {
+        activeAuthHeaders = await getApiAuthHeaders(true);
+        prep = await callPrepare(idempotencyKey, undefined, activeAuthHeaders);
+      }
       if (prep.res.status === 428 && prep.parsed.data?.requiresChallenge && prep.parsed.data?.challenge) {
         const solution = await solveCheckoutChallenge(prep.parsed.data.challenge);
         prep = await callPrepare(idempotencyKey, {
@@ -1119,26 +1140,36 @@ export function CheckoutPage() {
             }),
           };
 
-      const rzpOrderRes = await fetch('/api/create-order', {
-        method: 'POST',
-        credentials: 'include',
-        headers: authHeaders,
-        body: JSON.stringify(createOrderPayload),
-      });
+      const callCreateOrder = async (headersToUse: Record<string, string>) => {
+        const res = await fetch('/api/create-order', {
+          method: 'POST',
+          credentials: 'include',
+          headers: headersToUse,
+          body: JSON.stringify(createOrderPayload),
+        });
+        const parsed = await parseApiResponse<{
+          ok?: boolean;
+          configured?: boolean;
+          order_id?: string;
+          razorpayOrderId?: string;
+          zaikoraOrderId?: string;
+          amount?: number;
+          currency?: string;
+          keyId?: string;
+          draftSaved?: boolean;
+          firestoreStatus?: number;
+          stockConflict?: boolean;
+          restaurantClosed?: boolean;
+          error?: string;
+        }>(res);
+        return { res, parsed };
+      };
 
-      const rzpParsed = await parseApiResponse<{
-        ok?: boolean;
-        configured?: boolean;
-        order_id?: string;
-        razorpayOrderId?: string;
-        zaikoraOrderId?: string;
-        amount?: number;
-        currency?: string;
-        keyId?: string;
-        stockConflict?: boolean;
-        restaurantClosed?: boolean;
-        error?: string;
-      }>(rzpOrderRes);
+      let { res: rzpOrderRes, parsed: rzpParsed } = await callCreateOrder(activeAuthHeaders);
+      if (rzpOrderRes.status === 401) {
+        activeAuthHeaders = await getApiAuthHeaders(true);
+        ({ res: rzpOrderRes, parsed: rzpParsed } = await callCreateOrder(activeAuthHeaders));
+      }
       const rzpOrderData = rzpParsed.data;
 
       if (!rzpParsed.isJson || !rzpOrderData) {
@@ -1155,8 +1186,12 @@ export function CheckoutPage() {
         return;
       }
 
+      if (rzpOrderData.zaikoraOrderId) {
+        orderId = rzpOrderData.zaikoraOrderId;
+      }
+
       if (!rzpOrderRes.ok || !rzpOrderData.razorpayOrderId || !rzpOrderData.keyId) {
-        if (!skipFirestoreCreate) {
+        if (!skipFirestoreCreate && !rzpOrderData.draftSaved) {
           clearStoredCheckoutIdempotencyKey();
         }
         if (rzpOrderRes.status === 409 || rzpOrderData.stockConflict) {
@@ -1175,7 +1210,7 @@ export function CheckoutPage() {
           setSubmitting(false);
           return;
         }
-        if (skipFirestoreCreate) {
+        if (skipFirestoreCreate || rzpOrderData.draftSaved) {
           setPaymentWarning({
             orderId,
             message:
@@ -1192,9 +1227,6 @@ export function CheckoutPage() {
         return;
       }
 
-      if (rzpOrderData.zaikoraOrderId) {
-        orderId = rzpOrderData.zaikoraOrderId;
-      }
 
       // Best-effort non-blocking address bookmark & customer phone orderCount sync
       if (!skipFirestoreCreate) {
@@ -1272,10 +1304,10 @@ export function CheckoutPage() {
         razorpayPaymentIdVal?: string
       ) => {
         try {
-          await fetch('/api/payments/mark-failed', {
+          let markRes = await fetch('/api/payments/mark-failed', {
             method: 'POST',
             credentials: 'include',
-            headers: authHeaders,
+            headers: activeAuthHeaders,
             body: JSON.stringify({
               orderId,
               reason: reason.slice(0, 230),
@@ -1283,6 +1315,20 @@ export function CheckoutPage() {
               razorpayPaymentId: razorpayPaymentIdVal,
             }),
           });
+          if (markRes.status === 401) {
+            activeAuthHeaders = await getApiAuthHeaders(true);
+            markRes = await fetch('/api/payments/mark-failed', {
+              method: 'POST',
+              credentials: 'include',
+              headers: activeAuthHeaders,
+              body: JSON.stringify({
+                orderId,
+                reason: reason.slice(0, 230),
+                razorpayOrderId: razorpayOrderIdVal,
+                razorpayPaymentId: razorpayPaymentIdVal,
+              }),
+            });
+          }
         } catch {
           // Best-effort status sync
         }
@@ -1313,6 +1359,7 @@ export function CheckoutPage() {
           ? U | null
           : never = null;
         let lastNetError: unknown = null;
+        let refreshedOn401 = false;
 
         for (let attempt = 0; attempt < backoffs.length; attempt++) {
           if (backoffs[attempt] > 0) {
@@ -1322,7 +1369,7 @@ export function CheckoutPage() {
             const res = await fetch('/api/verify-payment', {
               method: 'POST',
               credentials: 'include',
-              headers: authHeaders,
+              headers: activeAuthHeaders,
               body: JSON.stringify({
                 ...responsePayload,
                 orderId,
@@ -1344,6 +1391,12 @@ export function CheckoutPage() {
             lastRes = res;
             lastParsed = parsed;
             lastNetError = null;
+
+            if (res.status === 401 && !refreshedOn401) {
+              refreshedOn401 = true;
+              activeAuthHeaders = await getApiAuthHeaders(true);
+              continue;
+            }
 
             const isTransient = res.status >= 500 || !parsed.isJson;
             if (!isTransient) {

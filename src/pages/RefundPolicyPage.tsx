@@ -221,13 +221,14 @@ export function RefundPolicyPage() {
               7. Self-Collection Orders &amp; Unclaimed Pickups
             </h2>
             <p>
-              For self-collection orders at Brigade Eldorado Main Gate:
+              For self-collection orders at the designated collection point communicated by our
+              kitchen:
             </p>
             <ul className="list-disc pl-5 space-y-1">
               <li>Self-collection carries ₹0 delivery fee and the standard ₹20 handling charge.</li>
               <li>
                 Once the order status becomes <strong className="text-zinc-900">READY FOR COLLECTION</strong>,
-                our kitchen contacts you via call/WhatsApp for pickup.
+                our kitchen contacts you via call/WhatsApp with pickup details.
               </li>
               <li>
                 Pre-prep (10% deduction / 90% refund) and post-prep (45% deduction / 55% refund) rules
@@ -242,8 +243,8 @@ export function RefundPolicyPage() {
               8. Customer Unavailability During Delivery (10-Minute Wait Policy)
             </h2>
             <p>
-              When the delivery person reaches the customer&apos;s designated Brigade Eldorado
-              doorstep or outside-apartment main gate:
+              When the delivery person reaches the customer&apos;s designated doorstep or residential
+              main entrance gate across any serviceable community:
             </p>
             <ol className="list-decimal pl-5 space-y-1">
               <li>The delivery person will attempt to contact the customer by phone.</li>
@@ -269,13 +270,14 @@ export function RefundPolicyPage() {
 
           <section className="space-y-2.5 pt-6 border-t border-zinc-100">
             <h2 className="text-base sm:text-lg font-bold text-zinc-900">
-              9. Delivery Outside Brigade Eldorado (Main Gate Rule)
+              9. Main Gate Handoff &amp; Society Access Policy
             </h2>
             <p>
-              For addresses outside Brigade Eldorado, delivery is strictly up to the customer&apos;s
-              apartment or residential complex main entrance gate. Delivery staff do not enter inside
-              external apartment blocks. Refunds cannot be claimed for refusal to collect an order at
-              the main entrance gate when this policy was disclosed at checkout.
+              Depending on the selected residential location and gated-community access rules,
+              delivery may be configured for Doorstep Delivery or Main Gate Delivery. Where Main Gate
+              Delivery is selected or required by society security restrictions, delivery is up to
+              the apartment or residential complex main entrance gate. Refunds cannot be claimed for
+              refusal to collect an order at the designated main gate when disclosed at checkout.
             </p>
           </section>
 
@@ -439,7 +441,7 @@ export function RefundPolicyPage() {
             <ul className="list-disc pl-5 space-y-1">
               <li>Personal taste preference where food was prepared correctly and delivered fresh.</li>
               <li>Incorrect delivery address or unreachable phone number entered by the customer.</li>
-              <li>Refusal to collect an outside-Brigade-Eldorado order at the apartment main gate.</li>
+              <li>Refusal to collect a Main Gate Delivery order at the designated apartment/community entrance gate.</li>
               <li>Complaints raised more than 24 hours after consumption without timely reporting/evidence.</li>
             </ul>
           </section>
