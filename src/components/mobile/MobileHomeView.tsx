@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Cake, Clock, MapPin, Minus, Plus, Search, X } from 'lucide-react';
+import { AdvertisingPartnersSection } from '../AdvertisingPartnersSection';
 import { FoodImage, SiteMediaDisplay } from '../BrandLogo';
 import { FssaiLicenceSection } from '../FssaiLicenceSection';
 import { QualityPhilosophySection } from '../QualityPhilosophySection';
@@ -653,6 +654,9 @@ export function MobileHomeView() {
           </div>
         </Link>
       </section>
+
+      {/* OUR ADVERTISING PARTNERS (Single Dedicated Partner Banner Section) */}
+      <AdvertisingPartnersSection compact />
 
       {/* FSSAI Food Licence (Logo & Number Only) */}
       <section aria-label="Food Licence">

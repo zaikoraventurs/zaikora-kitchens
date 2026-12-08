@@ -240,17 +240,28 @@ service cloud.firestore {
 
     function isValidAddress(data) {
       return data.keys().hasAll(['id', 'customerId', 'label', 'recipientName', 'phone', 'community', 'apartmentName', 'isDefault', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'customerId', 'label', 'recipientName', 'phone', 'community', 'apartmentName', 'blockOrTower', 'flatNumber', 'landmark', 'isDefault', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'customerId', 'label', 'recipientName', 'phone', 'community',
+          'deliveryLocationId', 'deliveryLocationName', 'apartmentName', 'blockOrTower',
+          'floorNumber', 'flatNumber', 'landmark', 'completeAddress',
+          'deliveryInstructions', 'preferredDeliveryMode', 'isDefault', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.id)
         && isValidId(data.customerId)
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 40
         && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 100
         && data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 20
         && data.community in ['brigade_eldorado', 'outside_eldorado']
+        && (!('deliveryLocationId' in data) || (data.deliveryLocationId is string && data.deliveryLocationId.size() <= 128))
+        && (!('deliveryLocationName' in data) || (data.deliveryLocationName is string && data.deliveryLocationName.size() <= 120))
         && data.apartmentName is string && data.apartmentName.size() >= 1 && data.apartmentName.size() <= 120
         && (!('blockOrTower' in data) || (data.blockOrTower is string && data.blockOrTower.size() <= 60))
+        && (!('floorNumber' in data) || (data.floorNumber is string && data.floorNumber.size() <= 30))
         && (!('flatNumber' in data) || (data.flatNumber is string && data.flatNumber.size() <= 40))
         && (!('landmark' in data) || (data.landmark is string && data.landmark.size() <= 120))
+        && (!('completeAddress' in data) || (data.completeAddress is string && data.completeAddress.size() <= 240))
+        && (!('deliveryInstructions' in data) || (data.deliveryInstructions is string && data.deliveryInstructions.size() <= 240))
+        && (!('preferredDeliveryMode' in data) || data.preferredDeliveryMode in ['doorstep', 'main_gate'])
         && data.isDefault is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -492,7 +503,10 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'orderId', 'customerId', 'customerName', 'customerPhone', 'customerEmail',
           'idempotencyKey', 'fulfillmentType',
-          'deliveryCommunity', 'deliveryAddressSummary', 'deliveryRuleAcknowledged',
+          'deliveryCommunity', 'deliveryLocationId', 'deliveryLocationName', 'deliveryMode',
+          'apartmentName', 'blockOrTower', 'floorNumber', 'flatNumber', 'landmark',
+          'completeAddress', 'deliveryInstructions', 'estimatedDeliveryTimeText',
+          'deliveryAddressSummary', 'deliveryRuleAcknowledged',
           'displayedSubtotal', 'autoDiscountTotal', 'couponCode', 'couponDiscount',
           'deliveryCharge', 'handlingCharge', 'additionalChargesTotal', 'appliedCharges',
           'finalAmount', 'totalItemCount',
@@ -515,6 +529,17 @@ service cloud.firestore {
         && (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() <= 128))
         && data.fulfillmentType in ['delivery', 'collection']
         && data.deliveryCommunity in ['brigade_eldorado', 'outside_eldorado', 'collection_gate']
+        && (!('deliveryLocationId' in data) || (data.deliveryLocationId is string && data.deliveryLocationId.size() <= 128))
+        && (!('deliveryLocationName' in data) || (data.deliveryLocationName is string && data.deliveryLocationName.size() <= 120))
+        && (!('deliveryMode' in data) || data.deliveryMode in ['doorstep', 'main_gate', 'collection'])
+        && (!('apartmentName' in data) || (data.apartmentName is string && data.apartmentName.size() <= 120))
+        && (!('blockOrTower' in data) || (data.blockOrTower is string && data.blockOrTower.size() <= 60))
+        && (!('floorNumber' in data) || (data.floorNumber is string && data.floorNumber.size() <= 30))
+        && (!('flatNumber' in data) || (data.flatNumber is string && data.flatNumber.size() <= 40))
+        && (!('landmark' in data) || (data.landmark is string && data.landmark.size() <= 120))
+        && (!('completeAddress' in data) || (data.completeAddress is string && data.completeAddress.size() <= 240))
+        && (!('deliveryInstructions' in data) || (data.deliveryInstructions is string && data.deliveryInstructions.size() <= 240))
+        && (!('estimatedDeliveryTimeText' in data) || (data.estimatedDeliveryTimeText is string && data.estimatedDeliveryTimeText.size() <= 60))
         && data.deliveryAddressSummary is string && data.deliveryAddressSummary.size() >= 1 && data.deliveryAddressSummary.size() <= 350
         && data.deliveryRuleAcknowledged is bool && data.deliveryRuleAcknowledged == true
         && data.displayedSubtotal is int && data.displayedSubtotal > 0 && data.displayedSubtotal <= 500000
@@ -857,7 +882,12 @@ service cloud.firestore {
           && incoming().customerId == existing().customerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'recipientName', 'phone', 'community', 'apartmentName', 'blockOrTower', 'flatNumber', 'landmark', 'isDefault', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'label', 'recipientName', 'phone', 'community', 'deliveryLocationId',
+            'deliveryLocationName', 'apartmentName', 'blockOrTower', 'floorNumber',
+            'flatNumber', 'landmark', 'completeAddress', 'deliveryInstructions',
+            'preferredDeliveryMode', 'isDefault', 'updatedAt'
+          ]);
         allow delete: if isValidId(customerId) && isValidId(addressId) && (isOwner(customerId) || isAdmin());
       }
 
@@ -1647,6 +1677,103 @@ service cloud.firestore {
         && incoming().archivedBy == request.auth.uid
         && incoming().archivedAt == request.time;
       allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // ZAIKORA KITCHENS — DYNAMIC DELIVERY LOCATIONS & EXPANDED COVERAGE RULES
+    // =========================================================================
+
+    function isValidDeliveryLocation(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'category', 'zoneType', 'towers', 'allTowersSupported',
+          'enabled', 'temporarilySuspended', 'deliveryCharge', 'freeDelivery',
+          'minOrderAmount', 'allowDoorstep', 'allowMainGate', 'allowSelfCollection',
+          'estimatedDeliveryTime', 'displayOrder', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'subtitle', 'category', 'zoneType', 'towers', 'allTowersSupported',
+          'enabled', 'temporarilySuspended', 'suspendedReason', 'deliveryCharge', 'freeDelivery',
+          'minOrderAmount', 'allowDoorstep', 'allowMainGate', 'allowSelfCollection',
+          'estimatedDeliveryTime', 'deliveryInstructions', 'displayOrder', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 160))
+        && data.category in ['apartment_community', 'gated_community', 'surrounding_area']
+        && data.zoneType in ['brigade_eldorado', 'outside_eldorado']
+        && data.towers is list && data.towers.size() <= 40 && (data.towers.size() == 0 || data.towers[0] is string)
+        && data.allTowersSupported is bool
+        && data.enabled is bool
+        && data.temporarilySuspended is bool
+        && (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 200))
+        && data.deliveryCharge is int && data.deliveryCharge >= 0 && data.deliveryCharge <= 5000
+        && data.freeDelivery is bool
+        && data.minOrderAmount is int && data.minOrderAmount >= 0 && data.minOrderAmount <= 50000
+        && data.allowDoorstep is bool
+        && data.allowMainGate is bool
+        && data.allowSelfCollection is bool
+        && data.estimatedDeliveryTime is string && data.estimatedDeliveryTime.size() >= 1 && data.estimatedDeliveryTime.size() <= 60
+        && (!('deliveryInstructions' in data) || (data.deliveryInstructions is string && data.deliveryInstructions.size() <= 300))
+        && data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 1000
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeliverySettings(data) {
+      return data.keys().hasAll([
+          'id', 'otherNearbyEnabled', 'otherNearbyLabel', 'otherNearbyDeliveryCharge',
+          'otherNearbyFreeDelivery', 'otherNearbyMinOrderAmount', 'otherNearbyAllowDoorstep',
+          'otherNearbyAllowMainGate', 'otherNearbyEstimatedTime', 'otherNearbyInstructions',
+          'otherNearbySuspended', 'selfCollectionEnabled', 'selfCollectionNotice', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'otherNearbyEnabled', 'otherNearbyLabel', 'otherNearbyDeliveryCharge',
+          'otherNearbyFreeDelivery', 'otherNearbyMinOrderAmount', 'otherNearbyAllowDoorstep',
+          'otherNearbyAllowMainGate', 'otherNearbyEstimatedTime', 'otherNearbyInstructions',
+          'otherNearbySuspended', 'otherNearbySuspendedReason', 'selfCollectionEnabled',
+          'selfCollectionNotice', 'updatedAt'
+        ])
+        && data.id == 'config'
+        && data.otherNearbyEnabled is bool
+        && data.otherNearbyLabel is string && data.otherNearbyLabel.size() >= 1 && data.otherNearbyLabel.size() <= 120
+        && data.otherNearbyDeliveryCharge is int && data.otherNearbyDeliveryCharge >= 0 && data.otherNearbyDeliveryCharge <= 5000
+        && data.otherNearbyFreeDelivery is bool
+        && data.otherNearbyMinOrderAmount is int && data.otherNearbyMinOrderAmount >= 0 && data.otherNearbyMinOrderAmount <= 50000
+        && data.otherNearbyAllowDoorstep is bool
+        && data.otherNearbyAllowMainGate is bool
+        && data.otherNearbyEstimatedTime is string && data.otherNearbyEstimatedTime.size() >= 1 && data.otherNearbyEstimatedTime.size() <= 60
+        && data.otherNearbyInstructions is string && data.otherNearbyInstructions.size() <= 300
+        && data.otherNearbySuspended is bool
+        && (!('otherNearbySuspendedReason' in data) || (data.otherNearbySuspendedReason is string && data.otherNearbySuspendedReason.size() <= 200))
+        && data.selfCollectionEnabled is bool
+        && data.selfCollectionNotice is string && data.selfCollectionNotice.size() <= 240
+        && data.updatedAt is timestamp;
+    }
+
+    match /delivery_locations/{locationId} {
+      allow get: if isValidId(locationId);
+      allow list: if true;
+      allow create: if isValidId(locationId) && isAdmin() && isValidDeliveryLocation(incoming())
+        && incoming().id == locationId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(locationId) && isAdmin() && isValidDeliveryLocation(incoming())
+        && incoming().id == existing().id
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(locationId) && isAdmin();
+    }
+
+    match /delivery_settings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create: if isValidId(docId) && docId == 'config' && isAdmin()
+        && isValidDeliverySettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) && docId == 'config' && isAdmin()
+        && isValidDeliverySettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
   }
 }

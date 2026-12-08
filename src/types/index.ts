@@ -192,7 +192,54 @@ export interface CartItem {
 
 export type CommunityType = 'brigade_eldorado' | 'outside_eldorado';
 export type FulfillmentType = 'delivery' | 'collection';
+export type DeliveryMode = 'doorstep' | 'main_gate' | 'collection';
+export type DeliveryLocationCategory =
+  | 'apartment_community'
+  | 'gated_community'
+  | 'surrounding_area';
 export type OrderDeliveryCommunity = CommunityType | 'collection_gate';
+
+export interface DeliveryLocationRecord {
+  id: string;
+  name: string;
+  subtitle?: string;
+  category: DeliveryLocationCategory;
+  zoneType: CommunityType;
+  towers: string[];
+  allTowersSupported: boolean;
+  enabled: boolean;
+  temporarilySuspended: boolean;
+  suspendedReason?: string;
+  deliveryCharge: number;
+  freeDelivery: boolean;
+  minOrderAmount: number;
+  allowDoorstep: boolean;
+  allowMainGate: boolean;
+  allowSelfCollection: boolean;
+  estimatedDeliveryTime: string;
+  deliveryInstructions?: string;
+  displayOrder: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DeliverySettingsRecord {
+  id: 'config';
+  otherNearbyEnabled: boolean;
+  otherNearbyLabel: string;
+  otherNearbyDeliveryCharge: number;
+  otherNearbyFreeDelivery: boolean;
+  otherNearbyMinOrderAmount: number;
+  otherNearbyAllowDoorstep: boolean;
+  otherNearbyAllowMainGate: boolean;
+  otherNearbyEstimatedTime: string;
+  otherNearbyInstructions: string;
+  otherNearbySuspended: boolean;
+  otherNearbySuspendedReason?: string;
+  selfCollectionEnabled: boolean;
+  selfCollectionNotice: string;
+  updatedAt?: unknown;
+}
 
 export interface CustomerProfile {
   uid: string;
@@ -226,10 +273,16 @@ export interface CustomerAddress {
   recipientName: string;
   phone: string;
   community: CommunityType;
+  deliveryLocationId?: string;
+  deliveryLocationName?: string;
   apartmentName: string;
   blockOrTower?: string;
+  floorNumber?: string;
   flatNumber?: string;
   landmark?: string;
+  completeAddress?: string;
+  deliveryInstructions?: string;
+  preferredDeliveryMode?: 'doorstep' | 'main_gate';
   isDefault: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -297,6 +350,17 @@ export interface OrderRecord {
   idempotencyKey?: string;
   fulfillmentType: FulfillmentType;
   deliveryCommunity: OrderDeliveryCommunity;
+  deliveryLocationId?: string;
+  deliveryLocationName?: string;
+  deliveryMode?: DeliveryMode;
+  apartmentName?: string;
+  blockOrTower?: string;
+  floorNumber?: string;
+  flatNumber?: string;
+  landmark?: string;
+  completeAddress?: string;
+  deliveryInstructions?: string;
+  estimatedDeliveryTimeText?: string;
   deliveryAddressSummary: string;
   deliveryRuleAcknowledged: boolean;
   displayedSubtotal: number;

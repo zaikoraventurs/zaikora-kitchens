@@ -29,6 +29,12 @@ import {
   isItemOrderable,
   normalizeInventoryFields,
 } from '../lib/inventory';
+import {
+  DEFAULT_DELIVERY_SETTINGS,
+  normalizeDeliveryLocation,
+  normalizeDeliverySettings,
+  resolveEffectiveDeliveryLocations,
+} from '../lib/deliveryLocations';
 import { CATEGORY_TO_SECTION_ID } from '../lib/mediaStorage';
 import { normalizePrepCalculationMethod } from '../lib/prepTime';
 import type {
@@ -39,8 +45,11 @@ import type {
   CheckoutChargeRecord,
   CouponRecord,
   CustomerAddress,
+  CustomerHistoryArchiveRecord,
   CustomerNotification,
   CustomerProfile,
+  DeliveryLocationRecord,
+  DeliverySettingsRecord,
   FoodMenuItem,
   MediaAssetRecord,
   OrderRecord,
@@ -77,6 +86,7 @@ interface AppContextValue {
   addresses: CustomerAddress[];
   notifications: CustomerNotification[];
   orders: OrderRecord[];
+  archivedOrders: CustomerHistoryArchiveRecord[];
   payments: PaymentRecord[];
   adminRecord: AdminUserRecord | null;
   adminRole: AdminRole | null;
@@ -107,6 +117,10 @@ interface AppContextValue {
   isRestaurantOpen: boolean;
   checkoutCharges: CheckoutChargeRecord[];
   checkoutChargesSynced: boolean;
+  deliveryLocations: DeliveryLocationRecord[];
+  rawFirestoreDeliveryLocations: DeliveryLocationRecord[];
+  deliveryLocationsSeeded: boolean;
+  deliverySettings: DeliverySettingsRecord;
   serverConfig: ServerConfigStatus;
   cart: CartItem[];
   totalCartItems: number;
@@ -214,6 +228,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [addresses, setAddresses] = useState<CustomerAddress[]>([]);
   const [notifications, setNotifications] = useState<CustomerNotification[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [archivedOrders, setArchivedOrders] = useState<CustomerHistoryArchiveRecord[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [adminRecord, setAdminRecord] = useState<AdminUserRecord | null>(null);
 
@@ -223,6 +238,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [mediaLibrary, setMediaLibrary] = useState<MediaAssetRecord[]>([]);
   const [settings, setSettings] = useState<RestaurantSettings>(DEFAULT_SETTINGS);
   const [firestoreCheckoutCharges, setFirestoreCheckoutCharges] = useState<CheckoutChargeRecord[]>([]);
+  const [rawFirestoreDeliveryLocations, setRawFirestoreDeliveryLocations] = useState<DeliveryLocationRecord[]>([]);
+  const [deliverySettings, setDeliverySettings] = useState<DeliverySettingsRecord>(DEFAULT_DELIVERY_SETTINGS);
 
   const [cart, setCart] = useState<CartItem[]>(loadInitialCart);
   const [stockNotice, setStockNotice] = useState<string | null>(null);
@@ -468,6 +485,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
+    const deliveryLocQuery = query(
+      collection(db, 'delivery_locations'),
+      orderBy('displayOrder', 'asc')
+    );
+    const unsubDeliveryLocs = onSnapshot(
+      deliveryLocQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d, idx) =>
+            normalizeDeliveryLocation({ ...(d.data() as Record<string, unknown>), id: d.id }, idx + 1)
+          )
+          .filter((item): item is DeliveryLocationRecord => item !== null)
+          .sort((a, b) => a.displayOrder - b.displayOrder);
+        setRawFirestoreDeliveryLocations(list);
+      },
+      (err) => {
+        if (isPermissionError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'delivery_locations');
+        }
+      }
+    );
+
+    const unsubDeliverySettings = onSnapshot(
+      doc(db, 'delivery_settings', 'config'),
+      (snap) => {
+        if (snap.exists()) {
+          setDeliverySettings(normalizeDeliverySettings(snap.data() as Record<string, unknown>));
+        } else {
+          setDeliverySettings(DEFAULT_DELIVERY_SETTINGS);
+        }
+      },
+      (err) => {
+        if (isPermissionError(err)) {
+          handleFirestoreError(err, OperationType.GET, 'delivery_settings/config');
+        }
+      }
+    );
+
     return () => {
       window.clearTimeout(catalogFallbackTimer);
       unsubFood();
@@ -475,6 +530,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unsubSettings();
       unsubSiteMedia();
       unsubCharges();
+      unsubDeliveryLocs();
+      unsubDeliverySettings();
     };
   }, []);
 
@@ -485,6 +542,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAddresses([]);
       setNotifications([]);
       setOrders([]);
+      setArchivedOrders([]);
       setPayments([]);
       setAdminRecord(null);
       return;
@@ -528,9 +586,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const unsubOrders = onSnapshot(
       ordersQuery,
       (snap) => {
-        setOrders(snap.docs.map((d) => d.data() as OrderRecord));
+        setOrders(
+          snap.docs
+            .map((d) => d.data() as OrderRecord)
+            .filter((o) => o.isDeleted !== true)
+        );
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+    );
+
+    const archivedOrdersQuery = query(
+      collection(db, 'customer_history_archives'),
+      where('customerId', '==', uid)
+    );
+    const unsubArchivedOrders = onSnapshot(
+      archivedOrdersQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as CustomerHistoryArchiveRecord);
+        list.sort((a, b) => (b.orderCreatedAt || '').localeCompare(a.orderCreatedAt || ''));
+        setArchivedOrders(list);
+      },
+      () => {
+        setArchivedOrders([]);
+      }
     );
 
     const paymentsQuery = query(
@@ -566,6 +644,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unsubAddresses();
       unsubNotifs();
       unsubOrders();
+      unsubArchivedOrders();
       unsubPayments();
       unsubAdmin();
     };
@@ -821,6 +900,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const checkoutChargesSynced =
     firestoreCheckoutCharges.length > 0 || Boolean(settings.checkoutChargesConfigured);
+
+  const deliveryLocations = useMemo(
+    () => resolveEffectiveDeliveryLocations(rawFirestoreDeliveryLocations),
+    [rawFirestoreDeliveryLocations]
+  );
+
+  const deliveryLocationsSeeded = rawFirestoreDeliveryLocations.length > 0;
 
   useEffect(() => {
     if (!catalogLoaded) return;
@@ -1145,6 +1231,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addresses,
     notifications,
     orders,
+    archivedOrders,
     payments,
     adminRecord: adminRecord?.active ? adminRecord : null,
     adminRole,
@@ -1167,6 +1254,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     isRestaurantOpen: settings.isAcceptingOrders,
     checkoutCharges,
     checkoutChargesSynced,
+    deliveryLocations,
+    rawFirestoreDeliveryLocations,
+    deliveryLocationsSeeded,
+    deliverySettings,
     serverConfig,
     cart,
     totalCartItems,

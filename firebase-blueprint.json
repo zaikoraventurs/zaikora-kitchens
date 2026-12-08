@@ -17,7 +17,7 @@
     },
     "Address": {
       "title": "Address",
-      "description": "Customer saved delivery address inside or outside Brigade Eldorado.",
+      "description": "Customer saved delivery address across supported communities and surrounding serviceable areas.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -26,10 +26,16 @@
         "recipientName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "phone": { "type": "string", "minLength": 10, "maxLength": 20 },
         "community": { "type": "string", "enum": ["brigade_eldorado", "outside_eldorado"] },
+        "deliveryLocationId": { "type": "string", "maxLength": 128 },
+        "deliveryLocationName": { "type": "string", "maxLength": 120 },
         "apartmentName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "blockOrTower": { "type": "string", "maxLength": 60 },
+        "floorNumber": { "type": "string", "maxLength": 30 },
         "flatNumber": { "type": "string", "maxLength": 40 },
         "landmark": { "type": "string", "maxLength": 120 },
+        "completeAddress": { "type": "string", "maxLength": 240 },
+        "deliveryInstructions": { "type": "string", "maxLength": 240 },
+        "preferredDeliveryMode": { "type": "string", "enum": ["doorstep", "main_gate"] },
         "isDefault": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -136,6 +142,17 @@
         "idempotencyKey": { "type": "string", "maxLength": 128 },
         "fulfillmentType": { "type": "string", "enum": ["delivery", "collection"] },
         "deliveryCommunity": { "type": "string", "enum": ["brigade_eldorado", "outside_eldorado", "collection_gate"] },
+        "deliveryLocationId": { "type": "string", "maxLength": 128 },
+        "deliveryLocationName": { "type": "string", "maxLength": 120 },
+        "deliveryMode": { "type": "string", "enum": ["doorstep", "main_gate", "collection"] },
+        "apartmentName": { "type": "string", "maxLength": 120 },
+        "blockOrTower": { "type": "string", "maxLength": 60 },
+        "floorNumber": { "type": "string", "maxLength": 30 },
+        "flatNumber": { "type": "string", "maxLength": 40 },
+        "landmark": { "type": "string", "maxLength": 120 },
+        "completeAddress": { "type": "string", "maxLength": 240 },
+        "deliveryInstructions": { "type": "string", "maxLength": 240 },
+        "estimatedDeliveryTimeText": { "type": "string", "maxLength": 60 },
         "deliveryAddressSummary": { "type": "string", "minLength": 1, "maxLength": 350 },
         "deliveryRuleAcknowledged": { "type": "boolean" },
         "displayedSubtotal": { "type": "integer" },
@@ -782,6 +799,12 @@
     "/customer_history_archives/{orderId}": {
       "schema": { "$ref": "#/entities/CustomerHistoryArchive" },
       "description": "Immutable customer order summary archived when an admin permanently deletes an order."
+    },
+    "/delivery_locations/{locationId}": {
+      "description": "Serviceable apartment communities, gated societies, and surrounding residential delivery zones managed by admins."
+    },
+    "/delivery_settings/{docId}": {
+      "description": "Global other-nearby manual address and self-collection delivery controls."
     }
   }
 }

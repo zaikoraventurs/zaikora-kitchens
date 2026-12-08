@@ -36,6 +36,14 @@ import {
 import { buildUnexpectedApiResponseError, parseApiResponse } from '../lib/api';
 import { auth, db } from '../lib/firebase';
 import {
+  buildDeliveryAddressSummary,
+  evaluateDeliverySelection,
+  formatDeliveryModeLabel,
+  OTHER_NEARBY_LOCATION_ID,
+  normalizeDeliveryLocation,
+  normalizeDeliverySettings,
+} from '../lib/deliveryLocations';
+import {
   getCartQuantityForProduct,
   getInventoryStatusMeta,
   getMaxOrderableForProduct,
@@ -56,6 +64,9 @@ import type {
   CheckoutChargeRecord,
   CommunityType,
   CouponRecord,
+  DeliveryLocationRecord,
+  DeliveryMode,
+  DeliverySettingsRecord,
   FulfillmentType,
   RestaurantSettings,
 } from '../types';
@@ -224,6 +235,8 @@ export function CheckoutPage() {
     clearCart,
     settings,
     checkoutCharges,
+    deliveryLocations,
+    deliverySettings,
     foodMenu,
     cakeMenu,
     serverConfig,
@@ -236,10 +249,15 @@ export function CheckoutPage() {
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [community, setCommunity] = useState<CommunityType>('brigade_eldorado');
+  const [deliveryLocationId, setDeliveryLocationId] = useState<string>('brigade_eldorado');
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('doorstep');
   const [apartmentName, setApartmentName] = useState('Brigade Eldorado');
   const [blockOrTower, setBlockOrTower] = useState('');
+  const [floorNumber, setFloorNumber] = useState('');
   const [flatNumber, setFlatNumber] = useState('');
   const [landmark, setLandmark] = useState('');
+  const [completeAddress, setCompleteAddress] = useState('');
+  const [deliveryInstructions, setDeliveryInstructions] = useState('');
   const [saveAddressForFuture, setSaveAddressForFuture] = useState(true);
   const [deliveryRuleAck, setDeliveryRuleAck] = useState(false);
 
@@ -289,6 +307,80 @@ export function CheckoutPage() {
       setSelectedAddressId(def.id);
     }
   }, [addresses, selectedAddressId]);
+
+  const activeSavedAddress = React.useMemo(
+    () =>
+      selectedAddressId && selectedAddressId !== 'new'
+        ? addresses.find((a) => a.id === selectedAddressId) || null
+        : null,
+    [addresses, selectedAddressId]
+  );
+
+  // Sync deliveryLocationId & deliveryMode cleanly when selecting a saved address or switching locations
+  useEffect(() => {
+    if (activeSavedAddress) {
+      const locId =
+        activeSavedAddress.deliveryLocationId ||
+        (activeSavedAddress.community === 'brigade_eldorado'
+          ? 'brigade_eldorado'
+          : OTHER_NEARBY_LOCATION_ID);
+      setDeliveryLocationId(locId);
+      setCommunity(activeSavedAddress.community);
+      const matchedLoc = deliveryLocations.find((l) => l.id === locId);
+      const allowDoorstep =
+        locId === OTHER_NEARBY_LOCATION_ID
+          ? deliverySettings.otherNearbyAllowDoorstep
+          : matchedLoc?.allowDoorstep ?? false;
+      const allowMainGate =
+        locId === OTHER_NEARBY_LOCATION_ID
+          ? deliverySettings.otherNearbyAllowMainGate
+          : matchedLoc?.allowMainGate ?? true;
+      if (
+        activeSavedAddress.preferredDeliveryMode === 'doorstep' &&
+        allowDoorstep
+      ) {
+        setDeliveryMode('doorstep');
+      } else if (
+        activeSavedAddress.preferredDeliveryMode === 'main_gate' &&
+        allowMainGate
+      ) {
+        setDeliveryMode('main_gate');
+      } else if (allowDoorstep) {
+        setDeliveryMode('doorstep');
+      } else {
+        setDeliveryMode('main_gate');
+      }
+    }
+  }, [activeSavedAddress, deliveryLocations, deliverySettings]);
+
+  const selectDeliveryLocation = (locId: string) => {
+    setDeliveryLocationId(locId);
+    if (locId === OTHER_NEARBY_LOCATION_ID) {
+      setCommunity('outside_eldorado');
+      if (
+        apartmentName === 'Brigade Eldorado' ||
+        apartmentName === 'Prestige Finsbury Park' ||
+        apartmentName === 'Godrej Ananda'
+      ) {
+        setApartmentName('');
+      }
+      setDeliveryMode(deliverySettings.otherNearbyAllowDoorstep ? 'doorstep' : 'main_gate');
+      return;
+    }
+    const loc = deliveryLocations.find((l) => l.id === locId);
+    if (!loc) return;
+    setCommunity(loc.zoneType);
+    if (loc.category === 'apartment_community') {
+      setApartmentName(loc.name);
+    } else if (
+      apartmentName === 'Brigade Eldorado' ||
+      apartmentName === 'Prestige Finsbury Park' ||
+      apartmentName === 'Godrej Ananda'
+    ) {
+      setApartmentName('');
+    }
+    setDeliveryMode(loc.allowDoorstep ? 'doorstep' : 'main_gate');
+  };
 
   const recoveryCheckedRef = useRef(false);
   useEffect(() => {
@@ -350,12 +442,31 @@ export function CheckoutPage() {
     };
   }, [authReady, user, isCustomerAuthenticated, getApiAuthHeaders, clearCart, navigate]);
 
-  const breakdown = calculatePriceBreakdown(
+  const baseCartBreakdown = calculatePriceBreakdown(
     cart,
     appliedCoupon,
     fulfillmentType,
     settings,
     checkoutCharges
+  );
+
+  const deliveryEvaluation = evaluateDeliverySelection({
+    fulfillmentType,
+    requestedLocationId: deliveryLocationId,
+    legacyCommunity: activeSavedAddress ? activeSavedAddress.community : community,
+    requestedMode: fulfillmentType === 'collection' ? 'collection' : deliveryMode,
+    effectiveSubtotal: baseCartBreakdown.effectiveSubtotal,
+    locations: deliveryLocations,
+    deliverySettings,
+  });
+
+  const breakdown = calculatePriceBreakdown(
+    cart,
+    appliedCoupon,
+    fulfillmentType,
+    settings,
+    checkoutCharges,
+    fulfillmentType === 'collection' ? 0 : deliveryEvaluation.deliveryCharge
   );
 
   const prepEstimate = calculateCartPrepTime(
@@ -377,17 +488,9 @@ export function CheckoutPage() {
     }
   );
 
-  const deliveryOnlyActiveCharges = checkoutCharges.filter(
-    (c) => c.enabled && c.appliesOn === 'delivery_only'
-  );
-  const deliverySubtitle =
-    deliveryOnlyActiveCharges.length === 0
-      ? 'No extra delivery fee'
-      : deliveryOnlyActiveCharges.every((c) => Number(c.amount) === 0)
-        ? 'Delivery charge: FREE (₹0)'
-        : `Delivery charge: ${deliveryOnlyActiveCharges
-            .map((c) => (c.type === 'percentage' ? `${c.amount}%` : formatRupees(c.amount)))
-            .join(' + ')}`;
+  const deliverySubtitle = deliveryEvaluation.isFreeDelivery
+    ? `FREE delivery (₹0) · ${deliveryEvaluation.locationName}`
+    : `${formatRupees(deliveryEvaluation.deliveryCharge)} delivery · ${deliveryEvaluation.locationName}`;
 
   const handleApplyCoupon = async () => {
     setCouponMessage(null);
@@ -521,9 +624,28 @@ export function CheckoutPage() {
       return;
     }
 
-    let deliveryCommunity: 'brigade_eldorado' | 'outside_eldorado' | 'collection_gate' =
-      'collection_gate';
-    let deliveryAddressSummary = COLLECTION_NOTICE;
+    if (!deliveryEvaluation.eligible) {
+      setCheckoutError(
+        deliveryEvaluation.reason ||
+          'Selected delivery location or delivery option is currently unavailable.'
+      );
+      return;
+    }
+
+    let resolvedLocationId = deliveryEvaluation.locationId;
+    let resolvedCommunity: CommunityType =
+      fulfillmentType === 'collection' ? 'collection_gate' : deliveryEvaluation.zoneType;
+    let resolvedMode: DeliveryMode =
+      fulfillmentType === 'collection' ? 'collection' : deliveryEvaluation.deliveryMode;
+    let snapApartmentName = '';
+    let snapBlockOrTower = '';
+    let snapFloorNumber = '';
+    let snapFlatNumber = '';
+    let snapLandmark = '';
+    let snapCompleteAddress = '';
+    let snapDeliveryInstructions = '';
+    let deliveryAddressSummary =
+      deliverySettings.selfCollectionNotice || COLLECTION_NOTICE;
 
     if (fulfillmentType === 'delivery') {
       if (selectedAddressId && selectedAddressId !== 'new') {
@@ -532,38 +654,55 @@ export function CheckoutPage() {
           setCheckoutError('Please select a valid saved address or enter a new address.');
           return;
         }
-        deliveryCommunity = addr.community;
-        deliveryAddressSummary = [
-          addr.label,
-          addr.apartmentName,
-          addr.blockOrTower,
-          addr.flatNumber,
-          addr.landmark,
-          addr.community === 'outside_eldorado'
-            ? '(Main Gate Delivery Only)'
-            : '(Within Brigade Eldorado)',
-        ]
-          .filter(Boolean)
-          .join(', ')
-          .slice(0, 350);
+        resolvedLocationId =
+          addr.deliveryLocationId ||
+          (addr.community === 'brigade_eldorado'
+            ? 'brigade_eldorado'
+            : OTHER_NEARBY_LOCATION_ID);
+        snapApartmentName = (addr.apartmentName || '').trim();
+        snapBlockOrTower = (addr.blockOrTower || '').trim();
+        snapFloorNumber = (addr.floorNumber || '').trim();
+        snapFlatNumber = (addr.flatNumber || '').trim();
+        snapLandmark = (addr.landmark || '').trim();
+        snapCompleteAddress = (addr.completeAddress || '').trim();
+        snapDeliveryInstructions = (addr.deliveryInstructions || '').trim();
+        deliveryAddressSummary =
+          buildDeliveryAddressSummary({
+            label: addr.label,
+            locationName: addr.deliveryLocationName || deliveryEvaluation.locationName,
+            apartmentName: snapApartmentName,
+            blockOrTower: snapBlockOrTower,
+            floorNumber: snapFloorNumber,
+            flatNumber: snapFlatNumber,
+            landmark: snapLandmark,
+            completeAddress: snapCompleteAddress,
+            deliveryInstructions: snapDeliveryInstructions,
+            deliveryMode: resolvedMode,
+          }) || snapApartmentName || deliveryEvaluation.locationName;
       } else {
         if (!apartmentName.trim()) {
-          setCheckoutError('Please enter your apartment or building name.');
+          setCheckoutError('Please enter your apartment, society, or building name.');
           return;
         }
-        deliveryCommunity = community;
-        deliveryAddressSummary = [
-          apartmentName.trim(),
-          blockOrTower.trim(),
-          flatNumber.trim(),
-          landmark.trim(),
-          community === 'outside_eldorado'
-            ? '(Main Gate Delivery Only)'
-            : '(Within Brigade Eldorado)',
-        ]
-          .filter(Boolean)
-          .join(', ')
-          .slice(0, 350);
+        snapApartmentName = apartmentName.trim();
+        snapBlockOrTower = blockOrTower.trim();
+        snapFloorNumber = floorNumber.trim();
+        snapFlatNumber = flatNumber.trim();
+        snapLandmark = landmark.trim();
+        snapCompleteAddress = completeAddress.trim();
+        snapDeliveryInstructions = deliveryInstructions.trim();
+        deliveryAddressSummary =
+          buildDeliveryAddressSummary({
+            locationName: deliveryEvaluation.locationName,
+            apartmentName: snapApartmentName,
+            blockOrTower: snapBlockOrTower,
+            floorNumber: snapFloorNumber,
+            flatNumber: snapFlatNumber,
+            landmark: snapLandmark,
+            completeAddress: snapCompleteAddress,
+            deliveryInstructions: snapDeliveryInstructions,
+            deliveryMode: resolvedMode,
+          }) || snapApartmentName;
       }
     }
 
@@ -659,18 +798,84 @@ export function CheckoutPage() {
         // Fallback to active snapshot charges
       }
 
+      let latestDeliveryLocations: DeliveryLocationRecord[] = deliveryLocations;
+      try {
+        const dlRef = collection(db, 'delivery_locations');
+        let dlSnap;
+        try {
+          dlSnap = await getDocsFromServer(dlRef);
+        } catch {
+          dlSnap = await getDocs(dlRef);
+        }
+        const parsedLocs = dlSnap.docs
+          .map((d, idx) =>
+            normalizeDeliveryLocation({ ...(d.data() as Record<string, unknown>), id: d.id }, idx + 1)
+          )
+          .filter((d): d is DeliveryLocationRecord => d !== null)
+          .sort((a, b) => a.displayOrder - b.displayOrder);
+        if (parsedLocs.length > 0) {
+          latestDeliveryLocations = parsedLocs;
+        }
+      } catch {
+        // Fallback cleanly to active snapshot delivery locations
+      }
+
+      let latestDeliverySettings: DeliverySettingsRecord = deliverySettings;
+      try {
+        const dsRef = doc(db, 'delivery_settings', 'config');
+        let dsSnap;
+        try {
+          dsSnap = await getDocFromServer(dsRef);
+        } catch {
+          dsSnap = await getDoc(dsRef);
+        }
+        if (dsSnap.exists()) {
+          latestDeliverySettings = normalizeDeliverySettings(
+            dsSnap.data() as Record<string, unknown>
+          );
+        }
+      } catch {
+        // Fallback to active snapshot delivery settings
+      }
+
+      const freshDeliveryEval = evaluateDeliverySelection({
+        fulfillmentType,
+        requestedLocationId: resolvedLocationId,
+        legacyCommunity: resolvedCommunity,
+        requestedMode: resolvedMode,
+        effectiveSubtotal: breakdown.effectiveSubtotal,
+        locations: latestDeliveryLocations,
+        deliverySettings: latestDeliverySettings,
+      });
+
+      if (!freshDeliveryEval.eligible) {
+        setCheckoutError(
+          freshDeliveryEval.reason ||
+            'Selected delivery location or delivery option is currently unavailable.'
+        );
+        setSubmitting(false);
+        return;
+      }
+
+      resolvedCommunity =
+        fulfillmentType === 'collection' ? 'collection_gate' : freshDeliveryEval.zoneType;
+      resolvedMode = freshDeliveryEval.deliveryMode;
+
       const finalBreakdown = calculatePriceBreakdown(
         cart,
         verifiedCoupon,
         fulfillmentType,
         latestSettings,
-        latestCharges
+        latestCharges,
+        fulfillmentType === 'collection' ? 0 : freshDeliveryEval.deliveryCharge
       );
 
       const authHeaders = await getApiAuthHeaders();
       const checkoutSignature = JSON.stringify({
         uid: activeUser.uid,
         fulfillmentType,
+        deliveryLocationId: resolvedLocationId,
+        deliveryMode: resolvedMode,
         deliveryAddressSummary,
         coupon: verifiedCoupon?.code || '',
         total: finalBreakdown.finalAmount,
@@ -680,6 +885,9 @@ export function CheckoutPage() {
       let idempotencyKey = getOrCreateCheckoutIdempotencyKey(checkoutSignature);
       const preparePayloadBase = {
         fulfillmentType,
+        deliveryLocationId: resolvedLocationId,
+        deliveryCommunity: resolvedCommunity,
+        deliveryMode: resolvedMode,
         addressSummary: deliveryAddressSummary,
         totalItemCount: finalBreakdown.totalItemsCount,
         items: cart.map((c) => ({
@@ -860,7 +1068,18 @@ export function CheckoutPage() {
             paymentId,
             idempotencyKey,
             fulfillmentType,
-            deliveryCommunity,
+            deliveryCommunity: resolvedCommunity,
+            deliveryLocationId: resolvedLocationId,
+            deliveryMode: resolvedMode,
+            ...(snapApartmentName ? { apartmentName: snapApartmentName.slice(0, 120) } : {}),
+            ...(snapBlockOrTower ? { blockOrTower: snapBlockOrTower.slice(0, 60) } : {}),
+            ...(snapFloorNumber ? { floorNumber: snapFloorNumber.slice(0, 30) } : {}),
+            ...(snapFlatNumber ? { flatNumber: snapFlatNumber.slice(0, 40) } : {}),
+            ...(snapLandmark ? { landmark: snapLandmark.slice(0, 120) } : {}),
+            ...(snapCompleteAddress ? { completeAddress: snapCompleteAddress.slice(0, 240) } : {}),
+            ...(snapDeliveryInstructions
+              ? { deliveryInstructions: snapDeliveryInstructions.slice(0, 240) }
+              : {}),
             deliveryAddressSummary,
             customerName: cleanName.slice(0, 100),
             customerPhone: cleanPhone.slice(0, 20),
@@ -990,14 +1209,24 @@ export function CheckoutPage() {
             addrBatch.set(doc(db, 'customers', activeUser.uid, 'addresses', newAddrId), {
               id: newAddrId,
               customerId: activeUser.uid,
-              label: community === 'brigade_eldorado' ? 'Brigade Eldorado' : 'Main Gate Delivery',
+              label: (freshDeliveryEval.locationName || apartmentName.trim()).slice(0, 40),
               recipientName: cleanName.slice(0, 100),
               phone: cleanPhone.slice(0, 20),
-              community,
-              apartmentName: apartmentName.trim().slice(0, 120),
-              blockOrTower: blockOrTower.trim().slice(0, 60),
-              flatNumber: flatNumber.trim().slice(0, 40),
-              landmark: landmark.trim().slice(0, 120),
+              community: resolvedCommunity === 'brigade_eldorado' ? 'brigade_eldorado' : 'outside_eldorado',
+              deliveryLocationId: resolvedLocationId.slice(0, 128),
+              deliveryLocationName: freshDeliveryEval.locationName.slice(0, 120),
+              apartmentName: snapApartmentName.slice(0, 120),
+              blockOrTower: snapBlockOrTower.slice(0, 60),
+              ...(snapFloorNumber ? { floorNumber: snapFloorNumber.slice(0, 30) } : {}),
+              flatNumber: snapFlatNumber.slice(0, 40),
+              landmark: snapLandmark.slice(0, 120),
+              ...(snapCompleteAddress ? { completeAddress: snapCompleteAddress.slice(0, 240) } : {}),
+              ...(snapDeliveryInstructions
+                ? { deliveryInstructions: snapDeliveryInstructions.slice(0, 240) }
+                : {}),
+              ...(resolvedMode === 'doorstep' || resolvedMode === 'main_gate'
+                ? { preferredDeliveryMode: resolvedMode }
+                : {}),
               isDefault: addresses.length === 0,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -1323,14 +1552,25 @@ export function CheckoutPage() {
         setCustomerPhone={setCustomerPhone}
         community={community}
         setCommunity={setCommunity}
+        deliveryLocationId={deliveryLocationId}
+        onSelectDeliveryLocation={selectDeliveryLocation}
+        deliveryMode={deliveryMode}
+        setDeliveryMode={setDeliveryMode}
+        deliveryEvaluation={deliveryEvaluation}
         apartmentName={apartmentName}
         setApartmentName={setApartmentName}
         blockOrTower={blockOrTower}
         setBlockOrTower={setBlockOrTower}
+        floorNumber={floorNumber}
+        setFloorNumber={setFloorNumber}
         flatNumber={flatNumber}
         setFlatNumber={setFlatNumber}
         landmark={landmark}
         setLandmark={setLandmark}
+        completeAddress={completeAddress}
+        setCompleteAddress={setCompleteAddress}
+        deliveryInstructions={deliveryInstructions}
+        setDeliveryInstructions={setDeliveryInstructions}
         saveAddressForFuture={saveAddressForFuture}
         setSaveAddressForFuture={setSaveAddressForFuture}
         deliveryRuleAck={deliveryRuleAck}
@@ -1604,27 +1844,30 @@ export function CheckoutPage() {
 
                 <button
                   type="button"
+                  disabled={!deliverySettings.selfCollectionEnabled}
                   onClick={() => setFulfillmentType('collection')}
                   className={`p-4 rounded-xl border text-left transition-colors ${
                     fulfillmentType === 'collection'
                       ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
                       : 'bg-zinc-50 text-zinc-800 border-zinc-200 hover:border-zinc-400'
-                  }`}
+                  } disabled:opacity-50 disabled:cursor-not-allowed`}
                 >
-                  <p className="text-sm font-semibold">Takeaway / Collection</p>
+                  <p className="text-sm font-semibold">Takeaway / Self-Collection</p>
                   <p
                     className={`text-xs mt-1 ${
                       fulfillmentType === 'collection' ? 'text-zinc-300' : 'text-zinc-500'
                     }`}
                   >
-                    Brigade Eldorado Main Gate (₹0 delivery)
+                    {deliverySettings.selfCollectionEnabled
+                      ? 'Pickup Point Collection (₹0 delivery)'
+                      : 'Self-collection currently disabled'}
                   </p>
                 </button>
               </div>
 
               {fulfillmentType === 'collection' ? (
                 <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-sm text-amber-950 font-medium">
-                  {COLLECTION_NOTICE}
+                  {deliverySettings.selfCollectionNotice || COLLECTION_NOTICE}
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -1634,38 +1877,51 @@ export function CheckoutPage() {
                         Saved Addresses
                       </label>
                       <div className="space-y-2">
-                        {addresses.map((addr) => (
-                          <label
-                            key={addr.id}
-                            className={`flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer ${
-                              selectedAddressId === addr.id
-                                ? 'border-[#E88D14] bg-amber-50/40'
-                                : 'border-zinc-200'
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              name="savedAddress"
-                              checked={selectedAddressId === addr.id}
-                              onChange={() => setSelectedAddressId(addr.id)}
-                              className="mt-1"
-                            />
-                            <div className="text-sm">
-                              <p className="font-semibold text-zinc-900">
-                                {addr.label} ·{' '}
-                                {addr.community === 'brigade_eldorado'
-                                  ? 'Within Brigade Eldorado'
-                                  : 'Outside Brigade Eldorado (Main Gate Only)'}
-                              </p>
-                              <p className="text-xs text-zinc-600 mt-0.5">
-                                {addr.apartmentName}
-                                {addr.blockOrTower ? `, ${addr.blockOrTower}` : ''}
-                                {addr.flatNumber ? `, Flat ${addr.flatNumber}` : ''}
-                                {addr.landmark ? ` (${addr.landmark})` : ''}
-                              </p>
-                            </div>
-                          </label>
-                        ))}
+                        {addresses.map((addr) => {
+                          const addrLocationLabel =
+                            addr.deliveryLocationName ||
+                            (addr.community === 'brigade_eldorado'
+                              ? 'Brigade Eldorado'
+                              : 'Nearby Location');
+                          return (
+                            <label
+                              key={addr.id}
+                              className={`flex items-start gap-3 p-3.5 rounded-lg border cursor-pointer ${
+                                selectedAddressId === addr.id
+                                  ? 'border-[#E88D14] bg-amber-50/40'
+                                  : 'border-zinc-200'
+                              }`}
+                            >
+                              <input
+                                type="radio"
+                                name="savedAddress"
+                                checked={selectedAddressId === addr.id}
+                                onChange={() => setSelectedAddressId(addr.id)}
+                                className="mt-1"
+                              />
+                              <div className="text-sm">
+                                <p className="font-semibold text-zinc-900">
+                                  {addr.label} · {addrLocationLabel}
+                                  {addr.preferredDeliveryMode
+                                    ? ` (${formatDeliveryModeLabel(addr.preferredDeliveryMode)})`
+                                    : ''}
+                                </p>
+                                <p className="text-xs text-zinc-600 mt-0.5">
+                                  {addr.apartmentName}
+                                  {addr.blockOrTower ? `, ${addr.blockOrTower}` : ''}
+                                  {addr.floorNumber ? `, Floor ${addr.floorNumber}` : ''}
+                                  {addr.flatNumber ? `, Flat ${addr.flatNumber}` : ''}
+                                  {addr.landmark ? ` (${addr.landmark})` : ''}
+                                </p>
+                                {addr.completeAddress && (
+                                  <p className="text-[11px] text-zinc-500 mt-0.5">
+                                    {addr.completeAddress}
+                                  </p>
+                                )}
+                              </div>
+                            </label>
+                          );
+                        })}
                         <label
                           className={`flex items-center gap-3 p-3 rounded-lg border cursor-pointer ${
                             selectedAddressId === 'new'
@@ -1691,36 +1947,140 @@ export function CheckoutPage() {
                     <div className="space-y-4 pt-2">
                       <div>
                         <label className="block text-xs font-semibold text-zinc-700 mb-1.5">
-                          Delivery Location Zone
+                          Select Serviceable Delivery Location *
                         </label>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {deliveryLocations.map((loc) => {
+                            const selected = deliveryLocationId === loc.id;
+                            const unavailable = !loc.enabled || loc.temporarilySuspended;
+                            return (
+                              <button
+                                key={loc.id}
+                                type="button"
+                                onClick={() => selectDeliveryLocation(loc.id)}
+                                className={`p-3 rounded-xl border text-left transition-colors ${
+                                  selected
+                                    ? 'border-[#0A0A0B] bg-zinc-900 text-white'
+                                    : unavailable
+                                      ? 'border-zinc-200 bg-zinc-100 text-zinc-500'
+                                      : 'border-zinc-300 bg-white text-zinc-800 hover:border-zinc-500'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className="text-xs font-bold leading-snug">{loc.name}</span>
+                                  <span
+                                    className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                      unavailable
+                                        ? 'bg-red-100 text-red-700'
+                                        : loc.freeDelivery || loc.deliveryCharge === 0
+                                          ? selected
+                                            ? 'bg-emerald-500 text-black'
+                                            : 'bg-emerald-50 text-emerald-700'
+                                          : selected
+                                            ? 'bg-[#E88D14] text-black'
+                                            : 'bg-amber-50 text-amber-800'
+                                    }`}
+                                  >
+                                    {unavailable
+                                      ? loc.temporarilySuspended
+                                        ? 'Suspended'
+                                        : 'Disabled'
+                                      : loc.freeDelivery || loc.deliveryCharge === 0
+                                        ? 'FREE'
+                                        : formatRupees(loc.deliveryCharge)}
+                                  </span>
+                                </div>
+                                {loc.subtitle && (
+                                  <p
+                                    className={`text-[11px] mt-1 ${
+                                      selected ? 'text-zinc-300' : 'text-zinc-500'
+                                    }`}
+                                  >
+                                    {loc.subtitle}
+                                  </p>
+                                )}
+                                <p
+                                  className={`text-[10px] mt-1 ${
+                                    selected ? 'text-zinc-400' : 'text-zinc-500'
+                                  }`}
+                                >
+                                  {loc.estimatedDeliveryTime}
+                                  {loc.minOrderAmount > 0
+                                    ? ` · Min ${formatRupees(loc.minOrderAmount)}`
+                                    : ''}
+                                  {loc.allowDoorstep && loc.allowMainGate
+                                    ? ' · Doorstep / Gate'
+                                    : loc.allowDoorstep
+                                      ? ' · Doorstep'
+                                      : ' · Main Gate'}
+                                </p>
+                              </button>
+                            );
+                          })}
+
+                          {/* Other Nearby Location Option */}
                           <button
                             type="button"
-                            onClick={() => {
-                              setCommunity('brigade_eldorado');
-                              setApartmentName('Brigade Eldorado');
-                            }}
-                            className={`p-3 rounded-lg border text-xs font-semibold text-left ${
-                              community === 'brigade_eldorado'
+                            onClick={() => selectDeliveryLocation(OTHER_NEARBY_LOCATION_ID)}
+                            className={`p-3 rounded-xl border text-left transition-colors ${
+                              deliveryLocationId === OTHER_NEARBY_LOCATION_ID
                                 ? 'border-[#0A0A0B] bg-zinc-900 text-white'
-                                : 'border-zinc-300 text-zinc-700'
+                                : !deliverySettings.otherNearbyEnabled ||
+                                    deliverySettings.otherNearbySuspended
+                                  ? 'border-zinc-200 bg-zinc-100 text-zinc-500'
+                                  : 'border-zinc-300 bg-white text-zinc-800 hover:border-zinc-500'
                             }`}
                           >
-                            Within Brigade Eldorado
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCommunity('outside_eldorado');
-                              if (apartmentName === 'Brigade Eldorado') setApartmentName('');
-                            }}
-                            className={`p-3 rounded-lg border text-xs font-semibold text-left ${
-                              community === 'outside_eldorado'
-                                ? 'border-[#0A0A0B] bg-zinc-900 text-white'
-                                : 'border-zinc-300 text-zinc-700'
-                            }`}
-                          >
-                            Outside Brigade Eldorado (Main Gate Only)
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-xs font-bold leading-snug">
+                                Other Nearby Location
+                              </span>
+                              <span
+                                className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                  !deliverySettings.otherNearbyEnabled ||
+                                  deliverySettings.otherNearbySuspended
+                                    ? 'bg-red-100 text-red-700'
+                                    : deliverySettings.otherNearbyFreeDelivery ||
+                                        deliverySettings.otherNearbyDeliveryCharge === 0
+                                      ? deliveryLocationId === OTHER_NEARBY_LOCATION_ID
+                                        ? 'bg-emerald-500 text-black'
+                                        : 'bg-emerald-50 text-emerald-700'
+                                      : deliveryLocationId === OTHER_NEARBY_LOCATION_ID
+                                        ? 'bg-[#E88D14] text-black'
+                                        : 'bg-amber-50 text-amber-800'
+                                }`}
+                              >
+                                {!deliverySettings.otherNearbyEnabled
+                                  ? 'Disabled'
+                                  : deliverySettings.otherNearbySuspended
+                                    ? 'Suspended'
+                                    : deliverySettings.otherNearbyFreeDelivery ||
+                                        deliverySettings.otherNearbyDeliveryCharge === 0
+                                      ? 'FREE'
+                                      : formatRupees(deliverySettings.otherNearbyDeliveryCharge)}
+                              </span>
+                            </div>
+                            <p
+                              className={`text-[11px] mt-1 ${
+                                deliveryLocationId === OTHER_NEARBY_LOCATION_ID
+                                  ? 'text-zinc-300'
+                                  : 'text-zinc-500'
+                              }`}
+                            >
+                              {deliverySettings.otherNearbyLabel}
+                            </p>
+                            <p
+                              className={`text-[10px] mt-1 ${
+                                deliveryLocationId === OTHER_NEARBY_LOCATION_ID
+                                  ? 'text-zinc-400'
+                                  : 'text-zinc-500'
+                              }`}
+                            >
+                              {deliverySettings.otherNearbyEstimatedTime}
+                              {deliverySettings.otherNearbyMinOrderAmount > 0
+                                ? ` · Min ${formatRupees(deliverySettings.otherNearbyMinOrderAmount)}`
+                                : ''}
+                            </p>
                           </button>
                         </div>
                       </div>
@@ -1728,7 +2088,7 @@ export function CheckoutPage() {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div className="sm:col-span-2">
                           <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                            Apartment / Community Name *
+                            Apartment / Society Name *
                           </label>
                           <input
                             type="text"
@@ -1736,46 +2096,104 @@ export function CheckoutPage() {
                             maxLength={120}
                             value={apartmentName}
                             onChange={(e) => setApartmentName(e.target.value)}
-                            placeholder="e.g. Brigade Eldorado / Apartment Name"
+                            placeholder="e.g. Brigade Eldorado / Prestige Finsbury Park / Godrej Ananda"
                             className="w-full px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm"
                           />
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                            Tower / Block
+                            Tower / Block Name
                           </label>
                           <input
                             type="text"
                             maxLength={60}
                             value={blockOrTower}
                             onChange={(e) => setBlockOrTower(e.target.value)}
-                            placeholder="e.g. Jasper Tower"
+                            placeholder="e.g. Jasper Tower / Block B"
                             className="w-full px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm"
                           />
+                          {deliveryEvaluation.towers.length > 0 &&
+                            !deliveryEvaluation.towers.every((t) =>
+                              t.toLowerCase().includes('all towers')
+                            ) && (
+                              <div className="flex flex-wrap gap-1.5 mt-1.5">
+                                {deliveryEvaluation.towers.slice(0, 8).map((tw) => (
+                                  <button
+                                    key={tw}
+                                    type="button"
+                                    onClick={() => setBlockOrTower(tw)}
+                                    className="px-2 py-0.5 text-[10px] font-medium bg-zinc-100 border border-zinc-200 rounded hover:border-[#E88D14]"
+                                  >
+                                    {tw}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                         </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                            Flat / House Number
-                          </label>
-                          <input
-                            type="text"
-                            maxLength={40}
-                            value={flatNumber}
-                            onChange={(e) => setFlatNumber(e.target.value)}
-                            placeholder="e.g. 402"
-                            className="w-full px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm"
-                          />
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                              Floor Number
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={30}
+                              value={floorNumber}
+                              onChange={(e) => setFloorNumber(e.target.value)}
+                              placeholder="e.g. 4th"
+                              className="w-full px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                              Flat / House No.
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={40}
+                              value={flatNumber}
+                              onChange={(e) => setFlatNumber(e.target.value)}
+                              placeholder="e.g. 402"
+                              className="w-full px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm"
+                            />
+                          </div>
                         </div>
                         <div className="sm:col-span-2">
                           <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                            Landmark / Gate Instructions
+                            Nearby Landmark
                           </label>
                           <input
                             type="text"
                             maxLength={120}
                             value={landmark}
                             onChange={(e) => setLandmark(e.target.value)}
-                            placeholder="Optional landmark or main gate instruction"
+                            placeholder="e.g. Near Clubhouse / Main Entrance Gate / Bagalur Cross"
+                            className="w-full px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                            Complete Delivery Address
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={240}
+                            value={completeAddress}
+                            onChange={(e) => setCompleteAddress(e.target.value)}
+                            placeholder="Full street / community / sector details in Bagalur, Bengaluru"
+                            className="w-full px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                            Additional Delivery Instructions
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={240}
+                            value={deliveryInstructions}
+                            onChange={(e) => setDeliveryInstructions(e.target.value)}
+                            placeholder="e.g. Call upon arrival at main gate, leave with security, etc."
                             className="w-full px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm"
                           />
                         </div>
@@ -1791,6 +2209,61 @@ export function CheckoutPage() {
                       </label>
                     </div>
                   )}
+
+                  {/* Handoff Mode Selector: Doorstep vs Main Gate */}
+                  {(deliveryEvaluation.allowDoorstep || deliveryEvaluation.allowMainGate) && (
+                    <div className="p-3.5 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2">
+                      <p className="text-xs font-semibold text-zinc-800">
+                        Delivery Handoff Option ({deliveryEvaluation.locationName})
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          disabled={!deliveryEvaluation.allowDoorstep}
+                          onClick={() => setDeliveryMode('doorstep')}
+                          className={`px-3 py-2.5 rounded-lg border text-xs font-semibold text-left ${
+                            deliveryMode === 'doorstep' && deliveryEvaluation.allowDoorstep
+                              ? 'border-[#0A0A0B] bg-zinc-900 text-white'
+                              : 'border-zinc-300 bg-white text-zinc-700'
+                          } disabled:opacity-45 disabled:cursor-not-allowed`}
+                        >
+                          <span>Doorstep Delivery</span>
+                          {!deliveryEvaluation.allowDoorstep && (
+                            <span className="block text-[10px] font-normal mt-0.5">
+                              Not available for this location
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!deliveryEvaluation.allowMainGate}
+                          onClick={() => setDeliveryMode('main_gate')}
+                          className={`px-3 py-2.5 rounded-lg border text-xs font-semibold text-left ${
+                            deliveryMode === 'main_gate' && deliveryEvaluation.allowMainGate
+                              ? 'border-[#0A0A0B] bg-zinc-900 text-white'
+                              : 'border-zinc-300 bg-white text-zinc-700'
+                          } disabled:opacity-45 disabled:cursor-not-allowed`}
+                        >
+                          <span>Main Gate Delivery</span>
+                          {!deliveryEvaluation.allowMainGate && (
+                            <span className="block text-[10px] font-normal mt-0.5">
+                              Not enabled for this location
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                      {deliveryEvaluation.instructions && (
+                        <p className="text-[11px] text-zinc-600">{deliveryEvaluation.instructions}</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!deliveryEvaluation.eligible && (
+                <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <span>{deliveryEvaluation.reason}</span>
                 </div>
               )}
 
@@ -1828,7 +2301,7 @@ export function CheckoutPage() {
               {/* Mandatory Delivery & Collection Rules Display */}
               <div className="p-4 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2.5">
                 <p className="text-xs font-bold text-zinc-900 uppercase tracking-wider">
-                  Delivery & Collection Rules
+                  Delivery &amp; Collection Rules
                 </p>
                 <ul className="space-y-1 text-xs text-zinc-700">
                   {DELIVERY_RULES.map((rule) => (
@@ -1843,7 +2316,7 @@ export function CheckoutPage() {
                     className="mt-0.5"
                   />
                   <span>
-                    I understand and accept the Brigade Eldorado delivery and main-gate collection rules.
+                    I understand and accept the ZAIKORA KITCHENS delivery, society access, and collection rules.
                   </span>
                 </label>
               </div>
@@ -2024,9 +2497,20 @@ export function CheckoutPage() {
                 </div>
               )}
 
+              {!deliveryEvaluation.eligible && settings.isAcceptingOrders && (
+                <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 font-semibold">
+                  {deliveryEvaluation.reason}
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={submitting || hasStockConflict || !settings.isAcceptingOrders}
+                disabled={
+                  submitting ||
+                  hasStockConflict ||
+                  !settings.isAcceptingOrders ||
+                  !deliveryEvaluation.eligible
+                }
                 className="w-full py-3.5 px-5 bg-[#E88D14] text-black font-semibold text-sm rounded-lg hover:bg-[#f39c25] transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 <CreditCard className="w-4 h-4" />
@@ -2037,7 +2521,9 @@ export function CheckoutPage() {
                       ? 'Restaurant Closed — Ordering Disabled'
                       : hasStockConflict
                         ? 'Update Cart Stock to Pay'
-                        : `Place Order & Pay ${formatRupees(breakdown.finalAmount)}`}
+                        : !deliveryEvaluation.eligible
+                          ? 'Delivery Selection Unavailable'
+                          : `Place Order & Pay ${formatRupees(breakdown.finalAmount)}`}
                 </span>
               </button>
 

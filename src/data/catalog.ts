@@ -323,13 +323,13 @@ export const DEFAULT_HANDLING_CHARGE = 20;
 export const DEFAULT_PREP_MINUTES = 60;
 
 export const COLLECTION_NOTICE =
-  'Your order will be available for collection at Brigade Eldorado Main Gate.';
+  'Self-collection is available at ₹0 delivery charge. Pickup details are shared directly once your order is ready.';
 
 export const DELIVERY_RULES = [
-  'Deliver within Brigade Eldorado.',
-  'Outside Brigade Eldorado, deliver only to the customer\'s apartment main gate.',
-  'Delivery staff must not enter apartment premises outside Brigade Eldorado.',
-  'Customers may collect orders at Brigade Eldorado Main Gate.',
+  'Delivery is available across Brigade Eldorado, Prestige Finsbury Park, Godrej Ananda, and nearby residential communities and surrounding serviceable areas near Bagalur, Bengaluru.',
+  'Doorstep delivery or main-gate collection depends on the selected location, residential society access regulations, and active delivery settings displayed before payment.',
+  'Customers must provide accurate apartment names, tower numbers, flat numbers, and contact details before payment confirmation.',
+  'Self-collection orders carry ₹0 delivery fee (standard handling charges apply).',
 ];
 
 export const PENDING_APPROVAL_CUSTOMER_MESSAGE =
@@ -426,10 +426,10 @@ export function isOrderPendingAdminApproval(order: Pick<OrderRecord, 'status' | 
 }
 
 export const DELIVERY_TRANSIT_MESSAGE =
-  'Your order is on the way. Please get ready to receive it.';
+  'Your order is out for delivery. Our delivery partner is on the way to your doorstep or society main gate.';
 
 export const COLLECTION_READY_MESSAGE =
-  'Your order is ready. Please collect it at Brigade Eldorado Main Gate.';
+  'Your order is ready for self-collection. Please check our call/WhatsApp or notification for the pickup point.';
 
 export const PARTY_CAKE_WHATSAPP_MESSAGE = `Hello ZAIKORA KITCHENS, I would like to enquire about a customizable party cake.
 

@@ -7,11 +7,17 @@ import { formatPrepTimeLabel } from '../lib/prepTime';
 import { formatDateTime, formatRupees } from '../lib/pricing';
 
 export function OrdersPage() {
-  const { isCustomerAuthenticated, orders, customerName, verifiedPhone, phoneAccount } = useApp();
+  const { isCustomerAuthenticated, orders, archivedOrders, customerName, verifiedPhone, phoneAccount } =
+    useApp();
 
   const currentOrders = orders.filter((o) => !isOrderCompletedOrClosed(o.status));
   const pastOrders = orders.filter((o) => isOrderCompletedOrClosed(o.status));
-  const totalTimesOrdered = Math.max(orders.length, phoneAccount?.orderCount ?? 0);
+  const activeOrderIdSet = new Set(orders.map((o) => o.orderId));
+  const archivedOnlyOrders = archivedOrders.filter((a) => !activeOrderIdSet.has(a.orderId));
+  const totalTimesOrdered = Math.max(
+    orders.length + archivedOnlyOrders.length,
+    phoneAccount?.orderCount ?? 0
+  );
 
   return (
     <>
@@ -45,7 +51,7 @@ export function OrdersPage() {
               Login with Mobile &amp; PIN
             </Link>
           </div>
-        ) : orders.length === 0 ? (
+        ) : orders.length === 0 && archivedOnlyOrders.length === 0 ? (
           <div className="bg-white border border-zinc-200 rounded-2xl p-8 text-center space-y-3.5">
             <Package className="w-9 h-9 text-zinc-400 mx-auto" />
             <h2 className="text-base font-bold text-zinc-900">No orders placed yet</h2>
@@ -200,6 +206,37 @@ export function OrdersPage() {
                 </div>
               )}
             </section>
+
+            {archivedOnlyOrders.length > 0 && (
+              <section className="space-y-3">
+                <h2 className="text-sm font-bold text-zinc-900">
+                  Archived Order History ({archivedOnlyOrders.length})
+                </h2>
+                <div className="space-y-2.5">
+                  {archivedOnlyOrders.map((arch) => (
+                    <div
+                      key={arch.orderId}
+                      className="bg-zinc-50 border border-zinc-200 rounded-xl p-3.5 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+                        <span className="font-mono font-semibold text-zinc-900">{arch.orderId}</span>
+                        <span>{arch.orderCreatedAt ? formatDateTime(arch.orderCreatedAt) : '—'}</span>
+                      </div>
+                      <p className="text-zinc-700 font-medium">{arch.orderStatus}</p>
+                      {arch.itemsPreview && (
+                        <p className="text-zinc-500 line-clamp-2">{arch.itemsPreview}</p>
+                      )}
+                      <div className="pt-1 flex items-center justify-between text-zinc-900 font-mono font-bold">
+                        <span>{formatRupees(arch.finalAmount)}</span>
+                        <span className="uppercase text-[10px] text-zinc-500">
+                          {arch.paymentStatus}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </div>
@@ -234,7 +271,7 @@ export function OrdersPage() {
             Login with Mobile &amp; 4-Digit PIN
           </Link>
         </div>
-      ) : orders.length === 0 ? (
+      ) : orders.length === 0 && archivedOnlyOrders.length === 0 ? (
         <div className="bg-white border border-zinc-200 rounded-2xl p-12 text-center space-y-4">
           <Package className="w-10 h-10 text-zinc-400 mx-auto" />
           <h2 className="text-xl font-semibold text-zinc-900">No orders placed yet</h2>
@@ -389,6 +426,41 @@ export function OrdersPage() {
               </div>
             )}
           </section>
+
+          {archivedOnlyOrders.length > 0 && (
+            <section className="space-y-4">
+              <h2 className="text-lg font-bold text-zinc-900">
+                Archived Order History ({archivedOnlyOrders.length})
+              </h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {archivedOnlyOrders.map((arch) => (
+                  <div
+                    key={arch.orderId}
+                    className="bg-zinc-50 border border-zinc-200 rounded-xl p-5 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs text-zinc-500">
+                        <span className="font-mono font-semibold text-zinc-900">{arch.orderId}</span>
+                        <span>{arch.orderCreatedAt ? formatDateTime(arch.orderCreatedAt) : '—'}</span>
+                      </div>
+                      <p className="text-sm font-semibold text-zinc-900">{arch.orderStatus}</p>
+                      {arch.itemsPreview && (
+                        <p className="text-xs text-zinc-600 line-clamp-2">{arch.itemsPreview}</p>
+                      )}
+                    </div>
+                    <div className="pt-3 border-t border-zinc-200 flex items-center justify-between text-xs">
+                      <span className="font-mono font-bold text-sm text-zinc-900">
+                        {formatRupees(arch.finalAmount)}
+                      </span>
+                      <span className="uppercase text-zinc-500 font-semibold">
+                        Payment: {arch.paymentStatus}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       )}
       </div>

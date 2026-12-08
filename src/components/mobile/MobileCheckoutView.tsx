@@ -23,6 +23,10 @@ import {
 import { StockNoticeBanner } from '../StockNoticeBanner';
 import { useApp } from '../../context/AppContext';
 import { COLLECTION_NOTICE, DELIVERY_RULES } from '../../data/catalog';
+import {
+  OTHER_NEARBY_LOCATION_ID,
+  type DeliveryEvaluationResult,
+} from '../../lib/deliveryLocations';
 import { auth, db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   getInventoryStatusMeta,
@@ -38,7 +42,13 @@ import {
 } from '../../lib/pricing';
 import type { PriceBreakdown } from '../../lib/pricing';
 import { calculateCartPrepTime, formatPrepTimeLabel } from '../../lib/prepTime';
-import type { CommunityType, CouponRecord, CustomerAddress, FulfillmentType } from '../../types';
+import type {
+  CommunityType,
+  CouponRecord,
+  CustomerAddress,
+  DeliveryMode,
+  FulfillmentType,
+} from '../../types';
 
 interface MobileCheckoutViewProps {
   fulfillmentType: FulfillmentType;
@@ -51,14 +61,25 @@ interface MobileCheckoutViewProps {
   setCustomerPhone: (val: string) => void;
   community: CommunityType;
   setCommunity: (val: CommunityType) => void;
+  deliveryLocationId: string;
+  onSelectDeliveryLocation: (locationId: string) => void;
+  deliveryMode: DeliveryMode;
+  setDeliveryMode: (mode: DeliveryMode) => void;
+  deliveryEvaluation: DeliveryEvaluationResult;
   apartmentName: string;
   setApartmentName: (val: string) => void;
   blockOrTower: string;
   setBlockOrTower: (val: string) => void;
+  floorNumber: string;
+  setFloorNumber: (val: string) => void;
   flatNumber: string;
   setFlatNumber: (val: string) => void;
   landmark: string;
   setLandmark: (val: string) => void;
+  completeAddress: string;
+  setCompleteAddress: (val: string) => void;
+  deliveryInstructions: string;
+  setDeliveryInstructions: (val: string) => void;
   saveAddressForFuture: boolean;
   setSaveAddressForFuture: (val: boolean) => void;
   deliveryRuleAck: boolean;
@@ -89,14 +110,25 @@ export function MobileCheckoutView({
   setCustomerPhone,
   community,
   setCommunity,
+  deliveryLocationId,
+  onSelectDeliveryLocation,
+  deliveryMode,
+  setDeliveryMode,
+  deliveryEvaluation,
   apartmentName,
   setApartmentName,
   blockOrTower,
   setBlockOrTower,
+  floorNumber,
+  setFloorNumber,
   flatNumber,
   setFlatNumber,
   landmark,
   setLandmark,
+  completeAddress,
+  setCompleteAddress,
+  deliveryInstructions,
+  setDeliveryInstructions,
   saveAddressForFuture,
   setSaveAddressForFuture,
   deliveryRuleAck,
@@ -126,6 +158,8 @@ export function MobileCheckoutView({
     removeFromCart,
     settings,
     checkoutCharges,
+    deliveryLocations,
+    deliverySettings,
     foodMenu,
     cakeMenu,
     serverConfig,
@@ -156,15 +190,19 @@ export function MobileCheckoutView({
     (c) => c.enabled && c.appliesOn === 'delivery_only'
   );
   const deliverySubtitle =
-    deliveryOnlyActiveCharges.length === 0
-      ? 'No extra delivery fee'
-      : deliveryOnlyActiveCharges.every((c) => Number(c.amount) === 0)
-        ? 'FREE delivery (₹0)'
-        : deliveryOnlyActiveCharges
-            .map((c) =>
-              c.type === 'percentage' ? `${c.amount}%` : formatRupees(c.amount)
-            )
-            .join(' + ');
+    deliveryEvaluation.freeDelivery || deliveryEvaluation.deliveryFee === 0
+      ? 'FREE delivery (₹0)'
+      : Number.isFinite(deliveryEvaluation.deliveryFee) && deliveryEvaluation.deliveryFee > 0
+        ? formatRupees(deliveryEvaluation.deliveryFee)
+        : deliveryOnlyActiveCharges.length === 0
+          ? 'No extra delivery fee'
+          : deliveryOnlyActiveCharges.every((c) => Number(c.amount) === 0)
+            ? 'FREE delivery (₹0)'
+            : deliveryOnlyActiveCharges
+                .map((c) =>
+                  c.type === 'percentage' ? `${c.amount}%` : formatRupees(c.amount)
+                )
+                .join(' + ');
 
   // Inline Step 1 Sign-In / Create Account state
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login');
@@ -180,16 +218,131 @@ export function MobileCheckoutView({
   // Edit Saved Address state
   const [editingAddr, setEditingAddr] = useState<CustomerAddress | null>(null);
   const [editLabel, setEditLabel] = useState('Home');
+  const [editLocationId, setEditLocationId] = useState<string>('brigade_eldorado');
   const [editCommunity, setEditCommunity] = useState<CommunityType>('brigade_eldorado');
   const [editApartment, setEditApartment] = useState('');
   const [editTower, setEditTower] = useState('');
+  const [editFloor, setEditFloor] = useState('');
   const [editFlat, setEditFlat] = useState('');
   const [editLandmark, setEditLandmark] = useState('');
+  const [editCompleteAddress, setEditCompleteAddress] = useState('');
+  const [editInstructions, setEditInstructions] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Add Saved Address immediately helper
   const [addingInlineAddr, setAddingInlineAddr] = useState(false);
   const [newLabel, setNewLabel] = useState('Home');
+
+  const startEditAddress = (addr: CustomerAddress) => {
+    setEditingAddr(addr);
+    setEditLabel(addr.label || 'Home');
+    setEditLocationId(
+      addr.deliveryLocationId ||
+        (addr.community === 'brigade_eldorado' ? 'brigade_eldorado' : OTHER_NEARBY_LOCATION_ID)
+    );
+    setEditCommunity(addr.community);
+    setEditApartment(addr.apartmentName || '');
+    setEditTower(addr.blockOrTower || '');
+    setEditFloor(addr.floorNumber || '');
+    setEditFlat(addr.flatNumber || '');
+    setEditLandmark(addr.landmark || '');
+    setEditCompleteAddress(addr.completeAddress || '');
+    setEditInstructions(addr.deliveryInstructions || '');
+  };
+
+  const resolveLocMeta = (locId: string) => {
+    if (locId === OTHER_NEARBY_LOCATION_ID) {
+      return {
+        name: deliverySettings.otherNearbyLabel,
+        zoneType: 'outside_eldorado' as CommunityType,
+      };
+    }
+    const found = deliveryLocations.find((l) => l.id === locId);
+    return {
+      name: found?.name || 'Serviceable Location',
+      zoneType: found?.zoneType || ('outside_eldorado' as CommunityType),
+    };
+  };
+
+  const handleSaveEditedAddress = async () => {
+    if (!user || !editingAddr || !editApartment.trim()) return;
+    setSavingEdit(true);
+    const locMeta = resolveLocMeta(editLocationId);
+    try {
+      await updateDoc(doc(db, 'customers', user.uid, 'addresses', editingAddr.id), {
+        label: editLabel.trim().slice(0, 40) || 'Home',
+        recipientName: (customerName || 'Customer').slice(0, 100),
+        phone: (customerPhone || verifiedPhone || '').slice(0, 20),
+        community: locMeta.zoneType === 'brigade_eldorado' ? 'brigade_eldorado' : editCommunity,
+        deliveryLocationId: editLocationId.slice(0, 128),
+        deliveryLocationName: locMeta.name.slice(0, 120),
+        apartmentName: editApartment.trim().slice(0, 120),
+        blockOrTower: editTower.trim().slice(0, 60),
+        ...(editFloor.trim() ? { floorNumber: editFloor.trim().slice(0, 30) } : {}),
+        flatNumber: editFlat.trim().slice(0, 40),
+        landmark: editLandmark.trim().slice(0, 120),
+        ...(editCompleteAddress.trim()
+          ? { completeAddress: editCompleteAddress.trim().slice(0, 240) }
+          : {}),
+        ...(editInstructions.trim()
+          ? { deliveryInstructions: editInstructions.trim().slice(0, 240) }
+          : {}),
+        isDefault: Boolean(editingAddr.isDefault),
+        updatedAt: serverTimestamp(),
+      });
+      setSelectedAddressId(editingAddr.id);
+      setEditingAddr(null);
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `customers/${user.uid}/addresses/${editingAddr.id}`
+      );
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleSaveNewAddressNow = async () => {
+    if (!user || !apartmentName.trim()) return;
+    setAddingInlineAddr(true);
+    const id = `addr_${Date.now()}`;
+    const locMeta = resolveLocMeta(deliveryLocationId);
+    try {
+      await setDoc(doc(db, 'customers', user.uid, 'addresses', id), {
+        id,
+        customerId: user.uid,
+        label: newLabel.trim().slice(0, 40) || locMeta.name.slice(0, 40) || 'Home',
+        recipientName: (customerName || 'Customer').slice(0, 100),
+        phone: (customerPhone || verifiedPhone || '').slice(0, 20),
+        community: locMeta.zoneType === 'brigade_eldorado' ? 'brigade_eldorado' : community,
+        deliveryLocationId: deliveryLocationId.slice(0, 128),
+        deliveryLocationName: locMeta.name.slice(0, 120),
+        apartmentName: apartmentName.trim().slice(0, 120),
+        blockOrTower: blockOrTower.trim().slice(0, 60),
+        ...(floorNumber.trim() ? { floorNumber: floorNumber.trim().slice(0, 30) } : {}),
+        flatNumber: flatNumber.trim().slice(0, 40),
+        landmark: landmark.trim().slice(0, 120),
+        ...(completeAddress.trim()
+          ? { completeAddress: completeAddress.trim().slice(0, 240) }
+          : {}),
+        ...(deliveryInstructions.trim()
+          ? { deliveryInstructions: deliveryInstructions.trim().slice(0, 240) }
+          : {}),
+        ...(deliveryMode === 'doorstep' || deliveryMode === 'main_gate'
+          ? { preferredDeliveryMode: deliveryMode }
+          : {}),
+        isDefault: addresses.length === 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setSelectedAddressId(id);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `customers/${user.uid}/addresses/${id}`);
+    } finally {
+      setAddingInlineAddr(false);
+    }
+  };
 
   const handleInlineSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -691,161 +844,208 @@ export function MobileCheckoutView({
                   >
                     <p className="text-xs font-bold">Delivery</p>
                     <p
-                      className={`text-[11px] mt-0.5 ${
+                      className={`text-[11px] mt-0.5 line-clamp-2 ${
                         fulfillmentType === 'delivery' ? 'text-zinc-300' : 'text-zinc-500'
                       }`}
                     >
-                      Fee: {deliverySubtitle}
+                      {deliverySubtitle}
                     </p>
                   </button>
 
                   <button
                     type="button"
+                    disabled={!deliverySettings.selfCollectionEnabled}
                     onClick={() => setFulfillmentType('collection')}
                     className={`min-h-[64px] p-3 rounded-xl border text-left transition-colors ${
                       fulfillmentType === 'collection'
                         ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
                         : 'bg-zinc-50 text-zinc-800 border-zinc-200'
-                    }`}
+                    } disabled:opacity-50 disabled:cursor-not-allowed`}
                   >
-                    <p className="text-xs font-bold">Main Gate Pickup</p>
+                    <p className="text-xs font-bold">Self-Collection</p>
                     <p
                       className={`text-[11px] mt-0.5 ${
                         fulfillmentType === 'collection' ? 'text-zinc-300' : 'text-zinc-500'
                       }`}
                     >
-                      ₹0 delivery
+                      {deliverySettings.selfCollectionEnabled ? '₹0 delivery' : 'Unavailable'}
                     </p>
                   </button>
                 </div>
 
                 {fulfillmentType === 'collection' ? (
                   <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 font-medium">
-                    {COLLECTION_NOTICE}
+                    {deliverySettings.selfCollectionNotice || COLLECTION_NOTICE}
                   </div>
                 ) : (
                   <div className="space-y-3">
                     {addresses.length > 0 && (
                       <div className="space-y-2">
                         <p className="text-xs font-semibold text-zinc-700">Saved Addresses</p>
-                        {addresses.map((addr) => (
-                          <div
-                            key={addr.id}
-                            className={`rounded-xl border p-3 ${
-                              selectedAddressId === addr.id
-                                ? 'border-[#E88D14] bg-amber-50/40'
-                                : 'border-zinc-200'
-                            }`}
-                          >
-                            {editingAddr?.id === addr.id ? (
-                              <div className="space-y-2.5">
-                                <p className="text-xs font-bold text-zinc-900">Edit Address</p>
-                                <input
-                                  type="text"
-                                  value={editLabel}
-                                  onChange={(e) => setEditLabel(e.target.value)}
-                                  placeholder="Label (e.g. Home)"
-                                  className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
-                                />
-                                <select
-                                  value={editCommunity}
-                                  onChange={(e) => {
-                                    const v = e.target.value as CommunityType;
-                                    setEditCommunity(v);
-                                    if (v === 'brigade_eldorado') setEditApartment('Brigade Eldorado');
-                                  }}
-                                  className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
-                                >
-                                  <option value="brigade_eldorado">Within Brigade Eldorado</option>
-                                  <option value="outside_eldorado">
-                                    Outside Brigade Eldorado (Main Gate Only)
-                                  </option>
-                                </select>
-                                <input
-                                  type="text"
-                                  value={editApartment}
-                                  onChange={(e) => setEditApartment(e.target.value)}
-                                  placeholder="Apartment Name *"
-                                  className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
-                                />
-                                <div className="grid grid-cols-2 gap-2">
+                        {addresses.map((addr) => {
+                          const addrLocLabel =
+                            addr.deliveryLocationName ||
+                            (addr.community === 'brigade_eldorado'
+                              ? 'Brigade Eldorado'
+                              : 'Nearby Location');
+                          return (
+                            <div
+                              key={addr.id}
+                              className={`rounded-xl border p-3 ${
+                                selectedAddressId === addr.id
+                                  ? 'border-[#E88D14] bg-amber-50/40'
+                                  : 'border-zinc-200'
+                              }`}
+                            >
+                              {editingAddr?.id === addr.id ? (
+                                <div className="space-y-2.5">
+                                  <p className="text-xs font-bold text-zinc-900">Edit Address</p>
                                   <input
                                     type="text"
-                                    value={editTower}
-                                    onChange={(e) => setEditTower(e.target.value)}
-                                    placeholder="Tower / Block"
+                                    value={editLabel}
+                                    onChange={(e) => setEditLabel(e.target.value)}
+                                    placeholder="Label (e.g. Home)"
                                     className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
                                   />
+                                  <select
+                                    value={editLocationId}
+                                    onChange={(e) => {
+                                      const v = e.target.value;
+                                      setEditLocationId(v);
+                                      const found = deliveryLocations.find((l) => l.id === v);
+                                      if (found) {
+                                        setEditCommunity(found.zoneType);
+                                        if (found.category === 'apartment_community') {
+                                          setEditApartment(found.name);
+                                        }
+                                      } else {
+                                        setEditCommunity('outside_eldorado');
+                                      }
+                                    }}
+                                    className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
+                                  >
+                                    {deliveryLocations.map((loc) => (
+                                      <option key={loc.id} value={loc.id}>
+                                        {loc.name}
+                                      </option>
+                                    ))}
+                                    <option value={OTHER_NEARBY_LOCATION_ID}>
+                                      Other Nearby Location
+                                    </option>
+                                  </select>
                                   <input
                                     type="text"
-                                    value={editFlat}
-                                    onChange={(e) => setEditFlat(e.target.value)}
-                                    placeholder="Flat No."
+                                    value={editApartment}
+                                    onChange={(e) => setEditApartment(e.target.value)}
+                                    placeholder="Apartment / Society Name *"
                                     className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
                                   />
-                                </div>
-                                <input
-                                  type="text"
-                                  value={editLandmark}
-                                  onChange={(e) => setEditLandmark(e.target.value)}
-                                  placeholder="Landmark"
-                                  className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
-                                />
-                                <div className="flex gap-2">
-                                  <button
-                                    type="button"
-                                    disabled={savingEdit}
-                                    onClick={handleSaveEditedAddress}
-                                    className="min-h-[38px] px-3.5 bg-[#E88D14] text-black text-xs font-bold rounded-lg"
-                                  >
-                                    {savingEdit ? 'Saving...' : 'Save Changes'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingAddr(null)}
-                                    className="min-h-[38px] px-3 text-xs text-zinc-600"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="flex items-start justify-between gap-2">
-                                <label className="flex items-start gap-2.5 flex-1 cursor-pointer">
-                                  <input
-                                    type="radio"
-                                    name="mobileSavedAddress"
-                                    checked={selectedAddressId === addr.id}
-                                    onChange={() => setSelectedAddressId(addr.id)}
-                                    className="mt-1 shrink-0"
-                                  />
-                                  <div className="text-xs space-y-0.5">
-                                    <p className="font-bold text-zinc-900">
-                                      {addr.label} ·{' '}
-                                      {addr.community === 'brigade_eldorado'
-                                        ? 'Brigade Eldorado'
-                                        : 'Outside (Main Gate Only)'}
-                                    </p>
-                                    <p className="text-zinc-600">
-                                      {addr.apartmentName}
-                                      {addr.blockOrTower ? `, ${addr.blockOrTower}` : ''}
-                                      {addr.flatNumber ? `, Flat ${addr.flatNumber}` : ''}
-                                      {addr.landmark ? ` (${addr.landmark})` : ''}
-                                    </p>
+                                  <div className="grid grid-cols-3 gap-2">
+                                    <input
+                                      type="text"
+                                      value={editTower}
+                                      onChange={(e) => setEditTower(e.target.value)}
+                                      placeholder="Tower"
+                                      className="w-full min-h-[40px] px-2.5 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={editFloor}
+                                      onChange={(e) => setEditFloor(e.target.value)}
+                                      placeholder="Floor"
+                                      className="w-full min-h-[40px] px-2.5 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={editFlat}
+                                      onChange={(e) => setEditFlat(e.target.value)}
+                                      placeholder="Flat No."
+                                      className="w-full min-h-[40px] px-2.5 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
+                                    />
                                   </div>
-                                </label>
-                                <button
-                                  type="button"
-                                  onClick={() => startEditAddress(addr)}
-                                  aria-label={`Edit address ${addr.label}`}
-                                  className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-500 active:text-zinc-900 shrink-0"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ))}
+                                  <input
+                                    type="text"
+                                    value={editLandmark}
+                                    onChange={(e) => setEditLandmark(e.target.value)}
+                                    placeholder="Landmark"
+                                    className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editCompleteAddress}
+                                    onChange={(e) => setEditCompleteAddress(e.target.value)}
+                                    placeholder="Complete Address"
+                                    className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editInstructions}
+                                    onChange={(e) => setEditInstructions(e.target.value)}
+                                    placeholder="Delivery Instructions"
+                                    className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-base"
+                                  />
+                                  <div className="flex gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={savingEdit}
+                                      onClick={handleSaveEditedAddress}
+                                      className="min-h-[38px] px-3.5 bg-[#E88D14] text-black text-xs font-bold rounded-lg"
+                                    >
+                                      {savingEdit ? 'Saving...' : 'Save Changes'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingAddr(null)}
+                                      className="min-h-[38px] px-3 text-xs text-zinc-600"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex items-start justify-between gap-2">
+                                  <label className="flex items-start gap-2.5 flex-1 cursor-pointer">
+                                    <input
+                                      type="radio"
+                                      name="mobileSavedAddress"
+                                      checked={selectedAddressId === addr.id}
+                                      onChange={() => setSelectedAddressId(addr.id)}
+                                      className="mt-1 shrink-0"
+                                    />
+                                    <div className="text-xs space-y-0.5">
+                                      <p className="font-bold text-zinc-900">
+                                        {addr.label} · {addrLocLabel}
+                                        {addr.preferredDeliveryMode
+                                          ? ` (${formatDeliveryModeLabel(addr.preferredDeliveryMode)})`
+                                          : ''}
+                                      </p>
+                                      <p className="text-zinc-600">
+                                        {addr.apartmentName}
+                                        {addr.blockOrTower ? `, ${addr.blockOrTower}` : ''}
+                                        {addr.floorNumber ? `, Floor ${addr.floorNumber}` : ''}
+                                        {addr.flatNumber ? `, Flat ${addr.flatNumber}` : ''}
+                                        {addr.landmark ? ` (${addr.landmark})` : ''}
+                                      </p>
+                                      {addr.completeAddress && (
+                                        <p className="text-[11px] text-zinc-500">
+                                          {addr.completeAddress}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditAddress(addr)}
+                                    aria-label={`Edit address ${addr.label}`}
+                                    className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-500 active:text-zinc-900 shrink-0"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
 
                         <label
                           className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer ${
@@ -869,40 +1069,125 @@ export function MobileCheckoutView({
 
                     {(addresses.length === 0 || selectedAddressId === 'new') && (
                       <div className="space-y-3 pt-1">
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCommunity('brigade_eldorado');
-                              setApartmentName('Brigade Eldorado');
-                            }}
-                            className={`min-h-[44px] p-2.5 rounded-lg border text-[11px] font-semibold text-left ${
-                              community === 'brigade_eldorado'
-                                ? 'border-[#0A0A0B] bg-zinc-900 text-white'
-                                : 'border-zinc-300 text-zinc-700'
-                            }`}
-                          >
-                            Within Brigade Eldorado
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCommunity('outside_eldorado');
-                              if (apartmentName === 'Brigade Eldorado') setApartmentName('');
-                            }}
-                            className={`min-h-[44px] p-2.5 rounded-lg border text-[11px] font-semibold text-left ${
-                              community === 'outside_eldorado'
-                                ? 'border-[#0A0A0B] bg-zinc-900 text-white'
-                                : 'border-zinc-300 text-zinc-700'
-                            }`}
-                          >
-                            Outside (Main Gate Only)
-                          </button>
+                        <div>
+                          <label className="block text-xs font-semibold text-zinc-700 mb-1.5">
+                            Select Serviceable Location *
+                          </label>
+                          <div className="space-y-2">
+                            {deliveryLocations.map((loc) => {
+                              const selected = deliveryLocationId === loc.id;
+                              const unavailable = !loc.enabled || loc.temporarilySuspended;
+                              return (
+                                <button
+                                  key={loc.id}
+                                  type="button"
+                                  onClick={() => onSelectDeliveryLocation(loc.id)}
+                                  className={`w-full p-2.5 rounded-xl border text-left transition-colors ${
+                                    selected
+                                      ? 'border-[#0A0A0B] bg-zinc-900 text-white'
+                                      : unavailable
+                                        ? 'border-zinc-200 bg-zinc-100 text-zinc-500'
+                                        : 'border-zinc-300 bg-white text-zinc-800'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-bold">{loc.name}</span>
+                                    <span
+                                      className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                        unavailable
+                                          ? 'bg-red-100 text-red-700'
+                                          : loc.freeDelivery || loc.deliveryCharge === 0
+                                            ? selected
+                                              ? 'bg-emerald-500 text-black'
+                                              : 'bg-emerald-50 text-emerald-700'
+                                            : selected
+                                              ? 'bg-[#E88D14] text-black'
+                                              : 'bg-amber-50 text-amber-800'
+                                      }`}
+                                    >
+                                      {unavailable
+                                        ? loc.temporarilySuspended
+                                          ? 'Suspended'
+                                          : 'Disabled'
+                                        : loc.freeDelivery || loc.deliveryCharge === 0
+                                          ? 'FREE'
+                                          : formatRupees(loc.deliveryCharge)}
+                                    </span>
+                                  </div>
+                                  <p
+                                    className={`text-[10px] mt-0.5 ${
+                                      selected ? 'text-zinc-300' : 'text-zinc-500'
+                                    }`}
+                                  >
+                                    {loc.estimatedDeliveryTime}
+                                    {loc.minOrderAmount > 0
+                                      ? ` · Min ${formatRupees(loc.minOrderAmount)}`
+                                      : ''}
+                                    {loc.allowDoorstep && loc.allowMainGate
+                                      ? ' · Doorstep / Gate'
+                                      : loc.allowDoorstep
+                                        ? ' · Doorstep'
+                                        : ' · Main Gate'}
+                                  </p>
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => onSelectDeliveryLocation(OTHER_NEARBY_LOCATION_ID)}
+                              className={`w-full p-2.5 rounded-xl border text-left transition-colors ${
+                                deliveryLocationId === OTHER_NEARBY_LOCATION_ID
+                                  ? 'border-[#0A0A0B] bg-zinc-900 text-white'
+                                  : !deliverySettings.otherNearbyEnabled ||
+                                      deliverySettings.otherNearbySuspended
+                                    ? 'border-zinc-200 bg-zinc-100 text-zinc-500'
+                                    : 'border-zinc-300 bg-white text-zinc-800'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold">Other Nearby Location</span>
+                                <span
+                                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                    !deliverySettings.otherNearbyEnabled ||
+                                    deliverySettings.otherNearbySuspended
+                                      ? 'bg-red-100 text-red-700'
+                                      : deliverySettings.otherNearbyFreeDelivery ||
+                                          deliverySettings.otherNearbyDeliveryCharge === 0
+                                        ? deliveryLocationId === OTHER_NEARBY_LOCATION_ID
+                                          ? 'bg-emerald-500 text-black'
+                                          : 'bg-emerald-50 text-emerald-700'
+                                        : deliveryLocationId === OTHER_NEARBY_LOCATION_ID
+                                          ? 'bg-[#E88D14] text-black'
+                                          : 'bg-amber-50 text-amber-800'
+                                  }`}
+                                >
+                                  {!deliverySettings.otherNearbyEnabled
+                                    ? 'Disabled'
+                                    : deliverySettings.otherNearbySuspended
+                                      ? 'Suspended'
+                                      : deliverySettings.otherNearbyFreeDelivery ||
+                                          deliverySettings.otherNearbyDeliveryCharge === 0
+                                        ? 'FREE'
+                                        : formatRupees(deliverySettings.otherNearbyDeliveryCharge)}
+                                </span>
+                              </div>
+                              <p
+                                className={`text-[10px] mt-0.5 ${
+                                  deliveryLocationId === OTHER_NEARBY_LOCATION_ID
+                                    ? 'text-zinc-300'
+                                    : 'text-zinc-500'
+                                }`}
+                              >
+                                {deliverySettings.otherNearbyLabel} ·{' '}
+                                {deliverySettings.otherNearbyEstimatedTime}
+                              </p>
+                            </button>
+                          </div>
                         </div>
 
                         <div>
                           <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                            Apartment / Community Name *
+                            Apartment / Society Name *
                           </label>
                           <input
                             type="text"
@@ -910,12 +1195,12 @@ export function MobileCheckoutView({
                             maxLength={120}
                             value={apartmentName}
                             onChange={(e) => setApartmentName(e.target.value)}
-                            placeholder="e.g. Brigade Eldorado"
+                            placeholder="e.g. Brigade Eldorado / Prestige Finsbury Park"
                             className="w-full min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base"
                           />
                         </div>
 
-                        <div className="grid grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-3 gap-2">
                           <div>
                             <label className="block text-xs font-semibold text-zinc-700 mb-1">
                               Tower / Block
@@ -925,13 +1210,26 @@ export function MobileCheckoutView({
                               maxLength={60}
                               value={blockOrTower}
                               onChange={(e) => setBlockOrTower(e.target.value)}
-                              placeholder="Jasper Tower"
-                              className="w-full min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base"
+                              placeholder="Jasper"
+                              className="w-full min-h-[44px] px-2.5 py-2 border border-zinc-300 rounded-lg text-base"
                             />
                           </div>
                           <div>
                             <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                              Flat / House No.
+                              Floor
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={30}
+                              value={floorNumber}
+                              onChange={(e) => setFloorNumber(e.target.value)}
+                              placeholder="4th"
+                              className="w-full min-h-[44px] px-2.5 py-2 border border-zinc-300 rounded-lg text-base"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                              Flat No.
                             </label>
                             <input
                               type="text"
@@ -939,21 +1237,49 @@ export function MobileCheckoutView({
                               value={flatNumber}
                               onChange={(e) => setFlatNumber(e.target.value)}
                               placeholder="402"
-                              className="w-full min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base"
+                              className="w-full min-h-[44px] px-2.5 py-2 border border-zinc-300 rounded-lg text-base"
                             />
                           </div>
                         </div>
 
                         <div>
                           <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                            Landmark / Gate Instructions
+                            Nearby Landmark
                           </label>
                           <input
                             type="text"
                             maxLength={120}
                             value={landmark}
                             onChange={(e) => setLandmark(e.target.value)}
-                            placeholder="Optional landmark"
+                            placeholder="Optional nearby landmark"
+                            className="w-full min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                            Complete Delivery Address
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={240}
+                            value={completeAddress}
+                            onChange={(e) => setCompleteAddress(e.target.value)}
+                            placeholder="Community / street details in Bagalur"
+                            className="w-full min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                            Additional Delivery Instructions
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={240}
+                            value={deliveryInstructions}
+                            onChange={(e) => setDeliveryInstructions(e.target.value)}
+                            placeholder="Optional call / gate instructions"
                             className="w-full min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base"
                           />
                         </div>
@@ -983,10 +1309,54 @@ export function MobileCheckoutView({
                         </div>
                       </div>
                     )}
+
+                    {(deliveryEvaluation.allowDoorstep || deliveryEvaluation.allowMainGate) && (
+                      <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2">
+                        <p className="text-[11px] font-bold text-zinc-800">
+                          Delivery Handoff ({deliveryEvaluation.locationName})
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={!deliveryEvaluation.allowDoorstep}
+                            onClick={() => setDeliveryMode('doorstep')}
+                            className={`min-h-[40px] px-2.5 py-2 rounded-lg border text-[11px] font-semibold ${
+                              deliveryMode === 'doorstep' && deliveryEvaluation.allowDoorstep
+                                ? 'border-[#0A0A0B] bg-zinc-900 text-white'
+                                : 'border-zinc-300 bg-white text-zinc-700'
+                            } disabled:opacity-45 disabled:cursor-not-allowed`}
+                          >
+                            Doorstep Delivery
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!deliveryEvaluation.allowMainGate}
+                            onClick={() => setDeliveryMode('main_gate')}
+                            className={`min-h-[40px] px-2.5 py-2 rounded-lg border text-[11px] font-semibold ${
+                              deliveryMode === 'main_gate' && deliveryEvaluation.allowMainGate
+                                ? 'border-[#0A0A0B] bg-zinc-900 text-white'
+                                : 'border-zinc-300 bg-white text-zinc-700'
+                            } disabled:opacity-45 disabled:cursor-not-allowed`}
+                          >
+                            Main Gate Delivery
+                          </button>
+                        </div>
+                        {deliveryEvaluation.instructions && (
+                          <p className="text-[11px] text-zinc-600">{deliveryEvaluation.instructions}</p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* Brigade Eldorado Delivery & Collection Rules */}
+                {!deliveryEvaluation.eligible && (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span>{deliveryEvaluation.reason}</span>
+                  </div>
+                )}
+
+                {/* Delivery & Collection Rules */}
                 <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2">
                   <p className="text-[11px] font-bold text-zinc-900 uppercase tracking-wider">
                     Delivery &amp; Collection Rules
@@ -1004,7 +1374,7 @@ export function MobileCheckoutView({
                       className="mt-0.5 shrink-0"
                     />
                     <span>
-                      I accept the Brigade Eldorado delivery and main-gate collection rules.
+                      I accept the ZAIKORA KITCHENS delivery, society access, and collection rules.
                     </span>
                   </label>
                 </div>
@@ -1315,9 +1685,20 @@ export function MobileCheckoutView({
                   </div>
                 )}
 
+                {!deliveryEvaluation.eligible && settings.isAcceptingOrders && (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-[11px] text-red-800 font-semibold">
+                    {deliveryEvaluation.reason}
+                  </div>
+                )}
+
                 <button
                   type="submit"
-                  disabled={submitting || hasStockConflict || !settings.isAcceptingOrders}
+                  disabled={
+                    submitting ||
+                    hasStockConflict ||
+                    !settings.isAcceptingOrders ||
+                    !deliveryEvaluation.eligible
+                  }
                   className="w-full min-h-[50px] py-3.5 px-4 bg-[#E88D14] text-black font-bold text-sm rounded-xl active:bg-[#f39c25] transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
                   <CreditCard className="w-4 h-4" />
@@ -1328,7 +1709,9 @@ export function MobileCheckoutView({
                         ? 'Restaurant Closed — Ordering Disabled'
                         : hasStockConflict
                           ? 'Update Cart Stock to Pay'
-                          : `Place Order & Pay ${formatRupees(breakdown.finalAmount)}`}
+                          : !deliveryEvaluation.eligible
+                            ? 'Delivery Selection Unavailable'
+                            : `Place Order & Pay ${formatRupees(breakdown.finalAmount)}`}
                   </span>
                 </button>
 

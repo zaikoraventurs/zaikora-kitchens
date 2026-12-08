@@ -86,7 +86,7 @@ export function useNewOrderAlert({
           for (const change of snap.docChanges()) {
             if (change.type === 'added' || change.type === 'modified') {
               const data = change.doc.data() as OrderRecord;
-              if (isOrderPendingAdminApproval(data)) {
+              if (data.isDeleted !== true && isOrderPendingAdminApproval(data)) {
                 addedNewIds.push(data.orderId);
               }
             }
@@ -104,10 +104,11 @@ export function useNewOrderAlert({
     };
   }, [user, isAdmin]);
 
-  // Only verified paid orders awaiting Admin Accept / Reject decision
+  // Only verified paid, non-deleted orders awaiting Admin Accept / Reject decision
   const unacceptedOrders = useMemo(() => {
     const liveSet = new Set(liveAddedOrderIds);
     return allOrders.filter((o) => {
+      if (o.isDeleted === true) return false;
       if (!isOrderPendingAdminApproval(o)) return false;
       if (acceptingOrderIds[o.orderId] || rejectingOrderIds[o.orderId]) return false;
       return o.adminAccepted === false || liveSet.has(o.orderId) || isOrderPendingAdminApproval(o);

@@ -13,6 +13,12 @@ import {
 } from './src/data/catalog.ts';
 import { normalizeInventoryFields } from './src/lib/inventory.ts';
 import {
+  evaluateDeliverySelection,
+  normalizeDeliveryLocation,
+  normalizeDeliverySettings,
+  type DeliverySelectionEvaluation,
+} from './src/lib/deliveryLocations.ts';
+import {
   calculateCartPrepTime,
   normalizePrepCalculationMethod,
   sanitizePrepMinutes,
@@ -30,6 +36,10 @@ import type {
   AdminLoginAttemptRecord,
   CakeWeightOption,
   CheckoutChargeRecord,
+  CommunityType,
+  DeliveryLocationRecord,
+  DeliveryMode,
+  DeliverySettingsRecord,
   PrepCalculationMethod,
   SecurityConfigurationStatus,
   SecurityEventCategory,
@@ -1879,17 +1889,34 @@ type FsVal = {
   doubleValue?: number;
   booleanValue?: boolean;
   timestampValue?: string;
+  arrayValue?: { values?: FsVal[] };
+  mapValue?: { fields?: Record<string, FsVal> };
 };
+
+function unwrapFsValue(v: FsVal): unknown {
+  if (v.stringValue !== undefined) return v.stringValue;
+  if (v.integerValue !== undefined) return Number(v.integerValue);
+  if (v.doubleValue !== undefined) return Number(v.doubleValue);
+  if (v.booleanValue !== undefined) return v.booleanValue;
+  if (v.timestampValue !== undefined) return v.timestampValue;
+  if (v.arrayValue !== undefined) {
+    const vals = Array.isArray(v.arrayValue.values) ? v.arrayValue.values : [];
+    return vals.map((entry) => unwrapFsValue(entry));
+  }
+  if (v.mapValue !== undefined) {
+    return unwrapFsFields(v.mapValue.fields);
+  }
+  return undefined;
+}
 
 function unwrapFsFields(fields?: Record<string, FsVal>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (!fields) return out;
   for (const [k, v] of Object.entries(fields)) {
-    if (v.stringValue !== undefined) out[k] = v.stringValue;
-    else if (v.integerValue !== undefined) out[k] = Number(v.integerValue);
-    else if (v.doubleValue !== undefined) out[k] = Number(v.doubleValue);
-    else if (v.booleanValue !== undefined) out[k] = v.booleanValue;
-    else if (v.timestampValue !== undefined) out[k] = v.timestampValue;
+    const unwrapped = unwrapFsValue(v);
+    if (unwrapped !== undefined) {
+      out[k] = unwrapped;
+    }
   }
   return out;
 }
@@ -2011,6 +2038,65 @@ export async function checkRestaurantOpenFromFirestore(params: {
   }
 }
 
+export async function loadDeliveryCoverageFromFirestore(params: {
+  projectId: string | undefined;
+  databaseId: string;
+  bearerToken?: string;
+}): Promise<{
+  ok: boolean;
+  locations: DeliveryLocationRecord[];
+  settings: DeliverySettingsRecord;
+}> {
+  const { projectId, databaseId, bearerToken } = params;
+  if (!projectId) {
+    return {
+      ok: false,
+      locations: [],
+      settings: normalizeDeliverySettings(null),
+    };
+  }
+
+  const baseFs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+  const headers: Record<string, string> = {};
+  if (bearerToken) {
+    headers.Authorization = `Bearer ${bearerToken}`;
+  }
+
+  try {
+    const [locQuery, deliverySettingsRes] = await Promise.all([
+      runFirestoreQuery({
+        projectId,
+        databaseId,
+        collectionId: 'delivery_locations',
+        limit: 200,
+        bearerToken,
+      }),
+      fetch(`${baseFs}/delivery_settings/config`, { headers, cache: 'no-store' }),
+    ]);
+
+    const locations = locQuery.ok
+      ? locQuery.docs
+          .map((d, idx) => normalizeDeliveryLocation(d, idx + 1))
+          .filter((d): d is DeliveryLocationRecord => d !== null)
+          .sort((a, b) => a.displayOrder - b.displayOrder)
+      : [];
+
+    let deliverySettings = normalizeDeliverySettings(null);
+    if (deliverySettingsRes.ok) {
+      const sJson = (await deliverySettingsRes.json()) as { fields?: Record<string, FsVal> };
+      deliverySettings = normalizeDeliverySettings(unwrapFsFields(sJson.fields));
+    }
+
+    return { ok: true, locations, settings: deliverySettings };
+  } catch {
+    return {
+      ok: false,
+      locations: [],
+      settings: normalizeDeliverySettings(null),
+    };
+  }
+}
+
 export interface TrustedOrderPricingBreakdown {
   displayedSubtotal: number;
   autoDiscountTotal: number;
@@ -2028,6 +2114,7 @@ export interface TrustedOrderPricingBreakdown {
   itemsPreview: string;
   hasPreOrderItems: boolean;
   preOrderDatesSummary: string;
+  deliveryEvaluation?: DeliverySelectionEvaluation;
   normalizedItems: Array<{
     productId: string;
     productType: 'food' | 'cake';
@@ -2077,6 +2164,10 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
     originalPrice?: number;
   }>;
   fulfillmentType: 'delivery' | 'collection';
+  deliveryLocationId?: string;
+  deliveryCommunity?: CommunityType;
+  deliveryMode?: DeliveryMode;
+  skipDeliveryLocationCheck?: boolean;
   couponCode?: string;
   projectId: string | undefined;
   databaseId: string;
@@ -2092,6 +2183,10 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
     customerUid,
     items,
     fulfillmentType,
+    deliveryLocationId,
+    deliveryCommunity,
+    deliveryMode,
+    skipDeliveryLocationCheck = false,
     couponCode: rawCouponCode,
     projectId,
     databaseId,
@@ -2109,11 +2204,12 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   const baseFs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
   const authHeaders = { Authorization: `Bearer ${bearerToken}` };
 
-  const [settingsRes, chargesQuery, foodQuery, cakeQuery] = await Promise.all([
+  const [settingsRes, chargesQuery, foodQuery, cakeQuery, deliveryCoverage] = await Promise.all([
     fetch(`${baseFs}/restaurant_settings/config`, { cache: 'no-store' }),
     runFirestoreQuery({ projectId, databaseId, collectionId: 'checkout_charges', limit: 100 }),
     runFirestoreQuery({ projectId, databaseId, collectionId: 'food_menu', limit: 300 }),
     runFirestoreQuery({ projectId, databaseId, collectionId: 'cake_menu', limit: 300 }),
+    loadDeliveryCoverageFromFirestore({ projectId, databaseId, bearerToken }),
   ]);
 
   if (!chargesQuery.ok) {
@@ -2616,6 +2712,39 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
     }
   }
 
+  let deliveryEvaluation: DeliverySelectionEvaluation | undefined;
+  if (!skipDeliveryLocationCheck) {
+    deliveryEvaluation = evaluateDeliverySelection({
+      fulfillmentType,
+      requestedLocationId: deliveryLocationId,
+      legacyCommunity: deliveryCommunity,
+      requestedMode: deliveryMode,
+      effectiveSubtotal,
+      locations: deliveryCoverage.locations,
+      deliverySettings: deliveryCoverage.settings,
+    });
+    if (!deliveryEvaluation.eligible) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'DELIVERY_LOCATION_REJECTED',
+        severity: 'info',
+        endpoint: req.originalUrl,
+        accountIdentifier: customerUid,
+        actionTaken: `Blocked checkout for delivery selection "${deliveryLocationId || deliveryCommunity || fulfillmentType}" in ${orderIdForLogs}`,
+        result: deliveryEvaluation.reason || 'Delivery location ineligible',
+        suspicious: false,
+      });
+      return {
+        ok: false,
+        status: 400,
+        error:
+          deliveryEvaluation.reason ||
+          'Selected delivery location or delivery mode is currently unavailable.',
+      };
+    }
+  }
+
   const chargesSummary = computeCheckoutChargesSummary({
     effectiveSubtotal,
     couponDiscount: verifiedCouponDiscount,
@@ -2627,6 +2756,12 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
       checkoutChargesConfigured,
     },
     chargesConfigured: checkoutChargesConfigured,
+    locationDeliveryFee:
+      fulfillmentType === 'collection'
+        ? 0
+        : deliveryEvaluation
+          ? deliveryEvaluation.deliveryCharge
+          : undefined,
   });
 
   const rawPayable = effectiveSubtotal - verifiedCouponDiscount + chargesSummary.chargesTotal;
@@ -2677,6 +2812,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
       itemsPreview,
       hasPreOrderItems,
       preOrderDatesSummary,
+      deliveryEvaluation,
       normalizedItems,
     },
   };
@@ -2825,6 +2961,22 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
   }));
 
   const fulfillmentType = order.fulfillmentType === 'collection' ? 'collection' : 'delivery';
+  const deliveryLocationId =
+    typeof order.deliveryLocationId === 'string' && order.deliveryLocationId.trim()
+      ? order.deliveryLocationId.trim()
+      : undefined;
+  const deliveryCommunity: CommunityType | undefined =
+    order.deliveryCommunity === 'brigade_eldorado' ||
+    order.deliveryCommunity === 'outside_eldorado' ||
+    order.deliveryCommunity === 'collection_gate'
+      ? order.deliveryCommunity
+      : undefined;
+  const deliveryMode: DeliveryMode | undefined =
+    order.deliveryMode === 'doorstep' ||
+    order.deliveryMode === 'main_gate' ||
+    order.deliveryMode === 'collection'
+      ? order.deliveryMode
+      : undefined;
   const couponCode =
     typeof order.couponCode === 'string' ? order.couponCode.trim().toUpperCase() : '';
 
@@ -2834,6 +2986,10 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
     customerUid,
     items: mappedItems,
     fulfillmentType,
+    deliveryLocationId,
+    deliveryCommunity,
+    deliveryMode,
+    skipDeliveryLocationCheck: !deliveryLocationId,
     couponCode,
     projectId,
     databaseId,

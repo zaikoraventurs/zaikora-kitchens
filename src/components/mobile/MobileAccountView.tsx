@@ -18,6 +18,10 @@ import {
   User,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import {
+  formatDeliveryModeLabel,
+  OTHER_NEARBY_LOCATION_ID,
+} from '../../lib/deliveryLocations';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { formatDateTime, formatRupees } from '../../lib/pricing';
 import type { CommunityType, CustomerAddress } from '../../types';
@@ -39,16 +43,26 @@ interface MobileAccountViewProps {
   onToggleAddressForm: () => void;
   addrLabel: string;
   onAddrLabelChange: (val: string) => void;
+  addrLocationId: string;
+  onSelectAddrLocation: (val: string) => void;
   addrCommunity: CommunityType;
   onAddrCommunityChange: (val: CommunityType) => void;
   addrApartment: string;
   onAddrApartmentChange: (val: string) => void;
   addrTower: string;
   onAddrTowerChange: (val: string) => void;
+  addrFloor: string;
+  onAddrFloorChange: (val: string) => void;
   addrFlat: string;
   onAddrFlatChange: (val: string) => void;
   addrLandmark: string;
   onAddrLandmarkChange: (val: string) => void;
+  addrCompleteAddress: string;
+  onAddrCompleteAddressChange: (val: string) => void;
+  addrInstructions: string;
+  onAddrInstructionsChange: (val: string) => void;
+  addrPreferredMode: 'doorstep' | 'main_gate';
+  onAddrPreferredModeChange: (val: 'doorstep' | 'main_gate') => void;
   savingAddr: boolean;
   onSaveAddress: (e: React.FormEvent) => void;
   onDeleteAddress: (id: string) => void;
@@ -83,16 +97,26 @@ export function MobileAccountView({
   onToggleAddressForm,
   addrLabel,
   onAddrLabelChange,
+  addrLocationId,
+  onSelectAddrLocation,
   addrCommunity,
   onAddrCommunityChange,
   addrApartment,
   onAddrApartmentChange,
   addrTower,
   onAddrTowerChange,
+  addrFloor,
+  onAddrFloorChange,
   addrFlat,
   onAddrFlatChange,
   addrLandmark,
   onAddrLandmarkChange,
+  addrCompleteAddress,
+  onAddrCompleteAddressChange,
+  addrInstructions,
+  onAddrInstructionsChange,
+  addrPreferredMode,
+  onAddrPreferredModeChange,
   savingAddr,
   onSaveAddress,
   onDeleteAddress,
@@ -116,43 +140,74 @@ export function MobileAccountView({
     customerEmail,
     customerProfile,
     addresses,
+    deliveryLocations,
+    deliverySettings,
     notifications,
     payments,
   } = useApp();
 
   const [editingAddr, setEditingAddr] = useState<CustomerAddress | null>(null);
   const [editLabel, setEditLabel] = useState('Home');
+  const [editLocationId, setEditLocationId] = useState<string>('brigade_eldorado');
   const [editCommunity, setEditCommunity] = useState<CommunityType>('brigade_eldorado');
   const [editApartment, setEditApartment] = useState('');
   const [editTower, setEditTower] = useState('');
+  const [editFloor, setEditFloor] = useState('');
   const [editFlat, setEditFlat] = useState('');
   const [editLandmark, setEditLandmark] = useState('');
+  const [editCompleteAddress, setEditCompleteAddress] = useState('');
+  const [editInstructions, setEditInstructions] = useState('');
+  const [editPreferredMode, setEditPreferredMode] = useState<'doorstep' | 'main_gate'>('doorstep');
   const [savingEdit, setSavingEdit] = useState(false);
 
   const startEdit = (addr: CustomerAddress) => {
     setEditingAddr(addr);
     setEditLabel(addr.label || 'Home');
+    setEditLocationId(
+      addr.deliveryLocationId ||
+        (addr.community === 'brigade_eldorado' ? 'brigade_eldorado' : OTHER_NEARBY_LOCATION_ID)
+    );
     setEditCommunity(addr.community);
     setEditApartment(addr.apartmentName || '');
     setEditTower(addr.blockOrTower || '');
+    setEditFloor(addr.floorNumber || '');
     setEditFlat(addr.flatNumber || '');
     setEditLandmark(addr.landmark || '');
+    setEditCompleteAddress(addr.completeAddress || '');
+    setEditInstructions(addr.deliveryInstructions || '');
+    setEditPreferredMode(addr.preferredDeliveryMode === 'main_gate' ? 'main_gate' : 'doorstep');
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !editingAddr || !editApartment.trim()) return;
     setSavingEdit(true);
+    const matched =
+      editLocationId === OTHER_NEARBY_LOCATION_ID
+        ? { name: deliverySettings.otherNearbyLabel, zoneType: 'outside_eldorado' as CommunityType }
+        : (() => {
+            const loc = deliveryLocations.find((l) => l.id === editLocationId);
+            return {
+              name: loc?.name || 'Serviceable Location',
+              zoneType: loc?.zoneType || editCommunity,
+            };
+          })();
     try {
       await updateDoc(doc(db, 'customers', user.uid, 'addresses', editingAddr.id), {
         label: editLabel.trim().slice(0, 40) || 'Home',
         recipientName: (customerProfile?.name || nameInput || 'Customer').slice(0, 100),
         phone: (verifiedPhone || customerProfile?.phone || '').slice(0, 20),
-        community: editCommunity,
+        community: matched.zoneType,
+        deliveryLocationId: editLocationId.slice(0, 128),
+        deliveryLocationName: matched.name.slice(0, 120),
         apartmentName: editApartment.trim().slice(0, 120),
         blockOrTower: editTower.trim().slice(0, 60),
+        floorNumber: editFloor.trim().slice(0, 30),
         flatNumber: editFlat.trim().slice(0, 40),
         landmark: editLandmark.trim().slice(0, 120),
+        completeAddress: editCompleteAddress.trim().slice(0, 240),
+        deliveryInstructions: editInstructions.trim().slice(0, 240),
+        preferredDeliveryMode: editPreferredMode,
         isDefault: Boolean(editingAddr.isDefault),
         updatedAt: serverTimestamp(),
       });
@@ -430,23 +485,31 @@ export function MobileAccountView({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-zinc-700 mb-1">Zone</label>
+              <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                Delivery Area / Location
+              </label>
               <select
-                value={addrCommunity}
-                onChange={(e) => {
-                  const val = e.target.value as CommunityType;
-                  onAddrCommunityChange(val);
-                  if (val === 'brigade_eldorado') onAddrApartmentChange('Brigade Eldorado');
-                }}
+                value={addrLocationId}
+                onChange={(e) => onSelectAddrLocation(e.target.value)}
                 className="w-full min-h-[42px] px-3 py-2 bg-white border border-zinc-300 rounded-lg text-base"
               >
-                <option value="brigade_eldorado">Within Brigade Eldorado</option>
-                <option value="outside_eldorado">Outside Brigade Eldorado (Main Gate)</option>
+                {deliveryLocations
+                  .filter((loc) => loc.enabled)
+                  .map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.name}
+                    </option>
+                  ))}
+                {deliverySettings.otherNearbyEnabled && (
+                  <option value={OTHER_NEARBY_LOCATION_ID}>
+                    {deliverySettings.otherNearbyLabel}
+                  </option>
+                )}
               </select>
             </div>
             <div>
               <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                Apartment Name *
+                Apartment / Society Name *
               </label>
               <input
                 type="text"
@@ -454,10 +517,11 @@ export function MobileAccountView({
                 maxLength={120}
                 value={addrApartment}
                 onChange={(e) => onAddrApartmentChange(e.target.value)}
+                placeholder="Apartment or society name"
                 className="w-full min-h-[42px] px-3 py-2 bg-white border border-zinc-300 rounded-lg text-base"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="block text-xs font-semibold text-zinc-700 mb-1">Tower/Block</label>
                 <input
@@ -465,6 +529,16 @@ export function MobileAccountView({
                   maxLength={60}
                   value={addrTower}
                   onChange={(e) => onAddrTowerChange(e.target.value)}
+                  className="w-full min-h-[42px] px-3 py-2 bg-white border border-zinc-300 rounded-lg text-base"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 mb-1">Floor</label>
+                <input
+                  type="text"
+                  maxLength={30}
+                  value={addrFloor}
+                  onChange={(e) => onAddrFloorChange(e.target.value)}
                   className="w-full min-h-[42px] px-3 py-2 bg-white border border-zinc-300 rounded-lg text-base"
                 />
               </div>
@@ -486,6 +560,49 @@ export function MobileAccountView({
                 maxLength={120}
                 value={addrLandmark}
                 onChange={(e) => onAddrLandmarkChange(e.target.value)}
+                className="w-full min-h-[42px] px-3 py-2 bg-white border border-zinc-300 rounded-lg text-base"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                Complete Delivery Address
+              </label>
+              <input
+                type="text"
+                maxLength={240}
+                value={addrCompleteAddress}
+                onChange={(e) => onAddrCompleteAddressChange(e.target.value)}
+                placeholder="Road, sector, Bagalur, Bengaluru"
+                className="w-full min-h-[42px] px-3 py-2 bg-white border border-zinc-300 rounded-lg text-base"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                Preferred Handoff
+              </label>
+              <select
+                value={addrPreferredMode}
+                onChange={(e) =>
+                  onAddrPreferredModeChange(
+                    e.target.value === 'main_gate' ? 'main_gate' : 'doorstep'
+                  )
+                }
+                className="w-full min-h-[42px] px-3 py-2 bg-white border border-zinc-300 rounded-lg text-base"
+              >
+                <option value="doorstep">Doorstep Delivery</option>
+                <option value="main_gate">Main Gate Delivery</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                Delivery Instructions (Optional)
+              </label>
+              <input
+                type="text"
+                maxLength={240}
+                value={addrInstructions}
+                onChange={(e) => onAddrInstructionsChange(e.target.value)}
+                placeholder="Gate pass, call on arrival, etc."
                 className="w-full min-h-[42px] px-3 py-2 bg-white border border-zinc-300 rounded-lg text-base"
               />
             </div>
@@ -526,16 +643,34 @@ export function MobileAccountView({
                       className="w-full min-h-[40px] px-3 py-1.5 border border-zinc-300 rounded-lg text-base"
                     />
                     <select
-                      value={editCommunity}
+                      value={editLocationId}
                       onChange={(e) => {
-                        const v = e.target.value as CommunityType;
-                        setEditCommunity(v);
-                        if (v === 'brigade_eldorado') setEditApartment('Brigade Eldorado');
+                        const locId = e.target.value;
+                        setEditLocationId(locId);
+                        const found = deliveryLocations.find((l) => l.id === locId);
+                        if (found) {
+                          setEditCommunity(found.zoneType);
+                          if (found.category === 'apartment_community') {
+                            setEditApartment(found.name);
+                          }
+                        } else {
+                          setEditCommunity('outside_eldorado');
+                        }
                       }}
                       className="w-full min-h-[40px] px-3 py-1.5 border border-zinc-300 rounded-lg text-base"
                     >
-                      <option value="brigade_eldorado">Within Brigade Eldorado</option>
-                      <option value="outside_eldorado">Outside Brigade Eldorado (Main Gate)</option>
+                      {deliveryLocations
+                        .filter((loc) => loc.enabled)
+                        .map((loc) => (
+                          <option key={loc.id} value={loc.id}>
+                            {loc.name}
+                          </option>
+                        ))}
+                      {deliverySettings.otherNearbyEnabled && (
+                        <option value={OTHER_NEARBY_LOCATION_ID}>
+                          {deliverySettings.otherNearbyLabel}
+                        </option>
+                      )}
                     </select>
                     <input
                       type="text"
@@ -543,16 +678,24 @@ export function MobileAccountView({
                       maxLength={120}
                       value={editApartment}
                       onChange={(e) => setEditApartment(e.target.value)}
-                      placeholder="Apartment Name *"
+                      placeholder="Apartment / Society Name *"
                       className="w-full min-h-[40px] px-3 py-1.5 border border-zinc-300 rounded-lg text-base"
                     />
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-3 gap-2">
                       <input
                         type="text"
                         maxLength={60}
                         value={editTower}
                         onChange={(e) => setEditTower(e.target.value)}
-                        placeholder="Tower / Block"
+                        placeholder="Tower"
+                        className="w-full min-h-[40px] px-3 py-1.5 border border-zinc-300 rounded-lg text-base"
+                      />
+                      <input
+                        type="text"
+                        maxLength={30}
+                        value={editFloor}
+                        onChange={(e) => setEditFloor(e.target.value)}
+                        placeholder="Floor"
                         className="w-full min-h-[40px] px-3 py-1.5 border border-zinc-300 rounded-lg text-base"
                       />
                       <input
@@ -570,6 +713,34 @@ export function MobileAccountView({
                       value={editLandmark}
                       onChange={(e) => setEditLandmark(e.target.value)}
                       placeholder="Landmark"
+                      className="w-full min-h-[40px] px-3 py-1.5 border border-zinc-300 rounded-lg text-base"
+                    />
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={editCompleteAddress}
+                      onChange={(e) => setEditCompleteAddress(e.target.value)}
+                      placeholder="Complete delivery address"
+                      className="w-full min-h-[40px] px-3 py-1.5 border border-zinc-300 rounded-lg text-base"
+                    />
+                    <select
+                      value={editPreferredMode}
+                      onChange={(e) =>
+                        setEditPreferredMode(
+                          e.target.value === 'main_gate' ? 'main_gate' : 'doorstep'
+                        )
+                      }
+                      className="w-full min-h-[40px] px-3 py-1.5 border border-zinc-300 rounded-lg text-base"
+                    >
+                      <option value="doorstep">Doorstep Delivery</option>
+                      <option value="main_gate">Main Gate Delivery</option>
+                    </select>
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={editInstructions}
+                      onChange={(e) => setEditInstructions(e.target.value)}
+                      placeholder="Delivery instructions (optional)"
                       className="w-full min-h-[40px] px-3 py-1.5 border border-zinc-300 rounded-lg text-base"
                     />
                     <div className="flex gap-2">
@@ -594,16 +765,29 @@ export function MobileAccountView({
                     <div className="text-xs space-y-0.5 min-w-0">
                       <p className="font-bold text-zinc-900">
                         {addr.label} ·{' '}
-                        {addr.community === 'brigade_eldorado'
-                          ? 'Brigade Eldorado'
-                          : 'Outside (Main Gate Only)'}
+                        {addr.deliveryLocationName ||
+                          (addr.community === 'brigade_eldorado'
+                            ? 'Brigade Eldorado'
+                            : 'Nearby Community')}
+                        {addr.preferredDeliveryMode
+                          ? ` (${formatDeliveryModeLabel(addr.preferredDeliveryMode)})`
+                          : ''}
                       </p>
                       <p className="text-zinc-600">
                         {addr.apartmentName}
                         {addr.blockOrTower ? `, ${addr.blockOrTower}` : ''}
+                        {addr.floorNumber ? `, Floor ${addr.floorNumber}` : ''}
                         {addr.flatNumber ? `, Flat ${addr.flatNumber}` : ''}
                         {addr.landmark ? ` (${addr.landmark})` : ''}
                       </p>
+                      {addr.completeAddress && (
+                        <p className="text-[11px] text-zinc-500">{addr.completeAddress}</p>
+                      )}
+                      {addr.deliveryInstructions && (
+                        <p className="text-[11px] text-amber-800">
+                          Instructions: {addr.deliveryInstructions}
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       <button

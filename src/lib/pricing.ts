@@ -154,6 +154,7 @@ export function computeCheckoutChargesSummary(params: {
   checkoutCharges?: CheckoutChargeRecord[] | null;
   settings?: Partial<RestaurantSettings>;
   chargesConfigured?: boolean;
+  locationDeliveryFee?: number | null;
 }): CheckoutChargesSummary {
   const {
     effectiveSubtotal,
@@ -162,6 +163,7 @@ export function computeCheckoutChargesSummary(params: {
     checkoutCharges,
     settings,
     chargesConfigured,
+    locationDeliveryFee,
   } = params;
 
   const isConfigured =
@@ -181,10 +183,20 @@ export function computeCheckoutChargesSummary(params: {
   const sortedCharges = [...sourceList].sort((a, b) => a.displayOrder - b.displayOrder);
   const netOrderSubtotal = Math.max(0, Math.round(effectiveSubtotal) - Math.round(couponDiscount));
 
+  const hasLocationFeeOverride =
+    fulfillmentType === 'delivery' &&
+    typeof locationDeliveryFee === 'number' &&
+    Number.isFinite(locationDeliveryFee) &&
+    locationDeliveryFee >= 0;
+  const normalizedLocationFee = hasLocationFeeOverride
+    ? Math.max(0, Math.round(locationDeliveryFee as number))
+    : null;
+
   const appliedCharges: AppliedOrderCharge[] = [];
   let deliveryCharge = 0;
   let handlingCharge = 0;
   let additionalChargesTotal = 0;
+  let deliveryOverrideApplied = false;
 
   for (const charge of sortedCharges) {
     if (!charge.enabled) continue;
@@ -192,19 +204,33 @@ export function computeCheckoutChargesSummary(params: {
       continue;
     }
 
-    const calculatedAmount =
-      charge.type === 'percentage'
-        ? effectiveSubtotal > 0
-          ? Math.max(0, Math.round((netOrderSubtotal * charge.amount) / 100))
-          : 0
-        : Math.max(0, Math.round(charge.amount));
+    const shouldOverrideDelivery =
+      normalizedLocationFee !== null &&
+      charge.appliesOn === 'delivery_only' &&
+      !deliveryOverrideApplied &&
+      (charge.id === 'delivery' || charge.type === 'fixed');
+
+    let calculatedAmount: number;
+    let effectiveRate = charge.amount;
+    if (shouldOverrideDelivery) {
+      deliveryOverrideApplied = true;
+      calculatedAmount = normalizedLocationFee as number;
+      effectiveRate = normalizedLocationFee as number;
+    } else {
+      calculatedAmount =
+        charge.type === 'percentage'
+          ? effectiveSubtotal > 0
+            ? Math.max(0, Math.round((netOrderSubtotal * charge.amount) / 100))
+            : 0
+          : Math.max(0, Math.round(charge.amount));
+    }
 
     const entry: AppliedOrderCharge = {
       id: charge.id,
       name: charge.name,
       type: charge.type,
       appliesOn: charge.appliesOn,
-      rate: charge.amount,
+      rate: effectiveRate,
       calculatedAmount,
       isFree: calculatedAmount === 0,
     };
@@ -215,9 +241,24 @@ export function computeCheckoutChargesSummary(params: {
       deliveryCharge += calculatedAmount;
     } else if (charge.id === 'handling') {
       handlingCharge += calculatedAmount;
+    } else if (charge.appliesOn === 'delivery_only') {
+      deliveryCharge += calculatedAmount;
     } else {
       additionalChargesTotal += calculatedAmount;
     }
+  }
+
+  if (normalizedLocationFee !== null && !deliveryOverrideApplied && normalizedLocationFee > 0) {
+    deliveryCharge += normalizedLocationFee;
+    appliedCharges.unshift({
+      id: 'delivery',
+      name: 'Delivery Charge',
+      type: 'fixed',
+      appliesOn: 'delivery_only',
+      rate: normalizedLocationFee,
+      calculatedAmount: normalizedLocationFee,
+      isFree: false,
+    });
   }
 
   return {
@@ -234,7 +275,8 @@ export function calculatePriceBreakdown(
   coupon: CouponRecord | null,
   fulfillmentType: FulfillmentType,
   settings?: RestaurantSettings,
-  checkoutCharges?: CheckoutChargeRecord[] | null
+  checkoutCharges?: CheckoutChargeRecord[] | null,
+  locationDeliveryFee?: number | null
 ): PriceBreakdown {
   const autoDiscountUnit = settings?.autoDiscountPerItem ?? AUTO_DISCOUNT_PER_ITEM;
 
@@ -268,6 +310,7 @@ export function calculatePriceBreakdown(
           fulfillmentType,
           checkoutCharges,
           settings,
+          locationDeliveryFee,
         })
       : {
           appliedCharges: [],

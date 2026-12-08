@@ -31,6 +31,7 @@ import {
   initiateRazorpayFullRefund,
   isAdminSessionActive,
   issueCheckoutChallenge,
+  loadDeliveryCoverageFromFirestore,
   logAdminAuditAction,
   logSecurityEvent,
   markNotificationsRead,
@@ -60,6 +61,7 @@ import {
   PAYMENT_VERIFIED_UPDATE_PENDING_MESSAGE,
   PENDING_APPROVAL_CUSTOMER_MESSAGE,
 } from './src/data/catalog.ts';
+import { evaluateDeliverySelection } from './src/lib/deliveryLocations.ts';
 import { normalizeInventoryFields } from './src/lib/inventory.ts';
 import {
   deductRecipeInventoryForConfirmedOrder,
@@ -69,7 +71,14 @@ import {
   type AccountingAuthSession,
   type AccountingRouteDeps,
 } from './serverAccounting.ts';
-import type { AdminRole } from './src/types/index.ts';
+import {
+  getAllAdAnalyticsSummaries,
+  recordAdBrokenImage,
+  removeAdAnalyticsSummary,
+  seedOrMergeAdAnalyticsSummary,
+  trackAdEvent,
+} from './serverAdsAnalytics.ts';
+import type { AdminRole, CommunityType, DeliveryMode } from './src/types/index.ts';
 
 dotenv.config();
 
@@ -736,7 +745,7 @@ export function createApiApp(): express.Express {
     } else if (
       !req.url.startsWith('/api/') &&
       req.url !== '/api' &&
-      /^\/(accounting|admin\/(unlock|lock|session|orders|customers|upload-authorize)|auth|orders\/(challenge|prepare)|payments|security|support|health|config|media\/report-error|create-order|verify-payment|webhook)(\/|\?|$)/.test(
+      /^\/(accounting|ads|admin\/(unlock|lock|session|orders|customers|upload-authorize|ads)|auth|orders\/(challenge|prepare)|payments|security|support|health|config|media\/report-error|create-order|verify-payment|webhook)(\/|\?|$)/.test(
         req.url
       )
     ) {
@@ -2467,6 +2476,9 @@ export function createApiApp(): express.Express {
     const {
       idempotencyKey,
       fulfillmentType,
+      deliveryLocationId,
+      deliveryCommunity,
+      deliveryMode,
       addressSummary,
       totalItemCount,
       items,
@@ -2475,6 +2487,9 @@ export function createApiApp(): express.Express {
     } = req.body as {
       idempotencyKey?: unknown;
       fulfillmentType?: unknown;
+      deliveryLocationId?: unknown;
+      deliveryCommunity?: unknown;
+      deliveryMode?: unknown;
       addressSummary?: unknown;
       totalItemCount?: unknown;
       items?: unknown;
@@ -2493,6 +2508,46 @@ export function createApiApp(): express.Express {
     if (!cleanAddress || !Number.isFinite(itemCount) || itemCount < 1 || !Array.isArray(items) || items.length === 0) {
       res.status(400).json({ error: 'Complete order items and delivery/collection details are required.' });
       return;
+    }
+
+    const cleanDeliveryLocationId =
+      typeof deliveryLocationId === 'string' && deliveryLocationId.trim()
+        ? deliveryLocationId.trim().slice(0, 128)
+        : undefined;
+    const cleanLegacyCommunity: CommunityType | undefined =
+      deliveryCommunity === 'brigade_eldorado' ||
+      deliveryCommunity === 'outside_eldorado' ||
+      deliveryCommunity === 'collection_gate'
+        ? deliveryCommunity
+        : undefined;
+    const cleanDeliveryMode: DeliveryMode | undefined =
+      deliveryMode === 'doorstep' || deliveryMode === 'main_gate' || deliveryMode === 'collection'
+        ? deliveryMode
+        : undefined;
+
+    if (cleanDeliveryLocationId || cleanLegacyCommunity || cleanDeliveryMode || cleanFulfillment === 'collection') {
+      const coverage = await loadDeliveryCoverageFromFirestore({
+        projectId: firebaseConfig.projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+        bearerToken: user.firebaseIdToken,
+      });
+      const evalResult = evaluateDeliverySelection({
+        fulfillmentType: cleanFulfillment,
+        requestedLocationId: cleanDeliveryLocationId,
+        legacyCommunity: cleanLegacyCommunity,
+        requestedMode: cleanDeliveryMode,
+        effectiveSubtotal: Number.MAX_SAFE_INTEGER,
+        locations: coverage.locations,
+        deliverySettings: coverage.settings,
+      });
+      if (!evalResult.eligible) {
+        res.status(400).json({
+          error:
+            evalResult.reason ||
+            'Selected delivery location or delivery option is currently unavailable.',
+        });
+        return;
+      }
     }
 
     const parsedItems = items
@@ -3634,6 +3689,15 @@ export function createApiApp(): express.Express {
       idempotencyKey?: unknown;
       fulfillmentType?: unknown;
       deliveryCommunity?: unknown;
+      deliveryLocationId?: unknown;
+      deliveryMode?: unknown;
+      apartmentName?: unknown;
+      blockOrTower?: unknown;
+      floorNumber?: unknown;
+      flatNumber?: unknown;
+      landmark?: unknown;
+      completeAddress?: unknown;
+      deliveryInstructions?: unknown;
       deliveryAddressSummary?: unknown;
       customerName?: unknown;
       customerPhone?: unknown;
@@ -3795,12 +3859,26 @@ export function createApiApp(): express.Express {
       const couponCodeStr =
         typeof body.couponCode === 'string' ? body.couponCode.trim().toUpperCase() : '';
 
+      const cleanDeliveryLocationId =
+        typeof body.deliveryLocationId === 'string' && body.deliveryLocationId.trim()
+          ? body.deliveryLocationId.trim().slice(0, 128)
+          : undefined;
+      const cleanDeliveryMode: DeliveryMode | undefined =
+        fulfillmentType === 'collection'
+          ? 'collection'
+          : body.deliveryMode === 'doorstep' || body.deliveryMode === 'main_gate'
+            ? body.deliveryMode
+            : undefined;
+
       const pricingRes = await computeTrustedOrderPricingFromFirestore({
         req,
         bearerToken: user.firebaseIdToken,
         customerUid: user.firebaseUid,
         items: rawItems,
         fulfillmentType,
+        deliveryLocationId: cleanDeliveryLocationId,
+        deliveryCommunity,
+        deliveryMode: cleanDeliveryMode,
         couponCode: couponCodeStr,
         projectId,
         databaseId,
@@ -3848,13 +3926,18 @@ export function createApiApp(): express.Express {
 
         const { docRoot } = getFirestorePaths();
         const nowStamp = Date.now();
+        const resolvedZoneType: CommunityType =
+          fulfillmentType === 'collection'
+            ? 'collection_gate'
+            : pricing.deliveryEvaluation?.zoneType || deliveryCommunity;
+
         const orderFields: Record<string, unknown> = {
           orderId: { stringValue: finalOrderId },
           customerId: { stringValue: user.firebaseUid },
           customerName: { stringValue: cleanName.slice(0, 100) },
           customerPhone: { stringValue: cleanPhone.slice(0, 20) },
           fulfillmentType: { stringValue: fulfillmentType },
-          deliveryCommunity: { stringValue: deliveryCommunity },
+          deliveryCommunity: { stringValue: resolvedZoneType },
           deliveryAddressSummary: { stringValue: cleanAddress.slice(0, 350) },
           deliveryRuleAcknowledged: { booleanValue: true },
           displayedSubtotal: { integerValue: String(pricing.displayedSubtotal) },
@@ -3899,6 +3982,38 @@ export function createApiApp(): express.Express {
           adminRejected: { booleanValue: false },
           inventoryDeducted: { booleanValue: false },
         };
+
+        if (pricing.deliveryEvaluation) {
+          orderFields.deliveryLocationId = {
+            stringValue: pricing.deliveryEvaluation.locationId.slice(0, 128),
+          };
+          orderFields.deliveryLocationName = {
+            stringValue: pricing.deliveryEvaluation.locationName.slice(0, 120),
+          };
+          orderFields.deliveryMode = {
+            stringValue: pricing.deliveryEvaluation.deliveryMode,
+          };
+          if (pricing.deliveryEvaluation.estimatedDeliveryTime) {
+            orderFields.estimatedDeliveryTimeText = {
+              stringValue: pricing.deliveryEvaluation.estimatedDeliveryTime.slice(0, 60),
+            };
+          }
+        }
+        const optFields: Array<[keyof typeof body, string, number]> = [
+          ['apartmentName', 'apartmentName', 120],
+          ['blockOrTower', 'blockOrTower', 60],
+          ['floorNumber', 'floorNumber', 30],
+          ['flatNumber', 'flatNumber', 40],
+          ['landmark', 'landmark', 120],
+          ['completeAddress', 'completeAddress', 240],
+          ['deliveryInstructions', 'deliveryInstructions', 240],
+        ];
+        for (const [bodyKey, fsKey, maxLen] of optFields) {
+          const rawVal = body[bodyKey];
+          if (typeof rawVal === 'string' && rawVal.trim()) {
+            orderFields[fsKey] = { stringValue: rawVal.trim().slice(0, maxLen) };
+          }
+        }
 
         if (pricing.hasPreOrderItems) {
           orderFields.hasPreOrderItems = { booleanValue: true };
@@ -6114,6 +6229,149 @@ export function createApiApp(): express.Express {
     res.json({ ok: true });
   });
 
+  // --- Multi-Brand Advertising Platform Analytics & Diagnostics ---
+
+  app.post('/api/ads/track', async (req, res) => {
+    const { type, advertisementId, cycleId } = (req.body || {}) as {
+      type?: unknown;
+      advertisementId?: unknown;
+      cycleId?: unknown;
+    };
+
+    if (type !== 'impression' && type !== 'click') {
+      res.status(400).json({ error: 'Invalid ad tracking type.' });
+      return;
+    }
+    if (typeof advertisementId !== 'string' || !SAFE_ID_REGEX.test(advertisementId.trim())) {
+      res.status(400).json({ error: 'Invalid advertisementId.' });
+      return;
+    }
+
+    const cleanAdId = advertisementId.trim();
+    const cleanCycleId =
+      typeof cycleId === 'string' && /^[a-zA-Z0-9_.:-]{1,64}$/.test(cycleId.trim())
+        ? cycleId.trim()
+        : 'default';
+
+    let sessionKey = '';
+    try {
+      const authUser = await verifyRequestAuth(req);
+      if (authUser?.uid) {
+        sessionKey = `uid:${authUser.uid}`;
+      }
+    } catch {
+      // Fall back to hashed client metadata
+    }
+    if (!sessionKey) {
+      const meta = getTrustedClientMeta(req);
+      const ua = String(req.headers['user-agent'] || '').slice(0, 160);
+      const digest = crypto
+        .createHash('sha256')
+        .update(`${meta.ip}|${ua}`)
+        .digest('hex')
+        .slice(0, 24);
+      sessionKey = `anon:${digest}`;
+    }
+
+    const tracked = trackAdEvent({
+      type,
+      advertisementId: cleanAdId,
+      sessionKey,
+      cycleId: cleanCycleId,
+    });
+
+    res.json({ ok: true, counted: tracked.counted, summary: tracked.summary });
+  });
+
+  app.post('/api/ads/report-image-error', (req, res) => {
+    const { advertisementId, imageUrl, businessName } = (req.body || {}) as {
+      advertisementId?: unknown;
+      imageUrl?: unknown;
+      businessName?: unknown;
+    };
+    if (typeof advertisementId !== 'string' || !SAFE_ID_REGEX.test(advertisementId.trim())) {
+      res.status(400).json({ error: 'Invalid advertisementId.' });
+      return;
+    }
+
+    const cleanAdId = advertisementId.trim();
+    const safeUrl = typeof imageUrl === 'string' ? imageUrl.slice(0, 300) : undefined;
+    const safeBusiness =
+      typeof businessName === 'string' ? businessName.trim().slice(0, 100) : cleanAdId;
+
+    const summary = recordAdBrokenImage({
+      advertisementId: cleanAdId,
+      imageUrl: safeUrl,
+    });
+
+    logSecurityEvent({
+      req,
+      category: 'api',
+      eventType: 'AD_IMAGE_LOAD_ERROR',
+      severity: 'warning',
+      endpoint: '/api/ads/report-image-error',
+      actionTaken: `Advertising banner image failed to load for ${safeBusiness} (${cleanAdId})`,
+      result: 'Ad skipped cleanly without stopping rotation',
+      suspicious: false,
+      details: safeUrl || '',
+    });
+
+    res.json({ ok: true, summary });
+  });
+
+  app.get('/api/admin/ads/analytics', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, summaries: getAllAdAnalyticsSummaries() });
+  });
+
+  app.post('/api/admin/ads/analytics/seed', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+    const items = Array.isArray((req.body as { items?: unknown })?.items)
+      ? ((req.body as { items: unknown[] }).items as Array<{
+          advertisementId?: unknown;
+          impressionsCount?: unknown;
+          clicksCount?: unknown;
+        }>)
+      : [];
+    for (const item of items.slice(0, 500)) {
+      if (
+        item &&
+        typeof item.advertisementId === 'string' &&
+        SAFE_ID_REGEX.test(item.advertisementId.trim())
+      ) {
+        seedOrMergeAdAnalyticsSummary(
+          item.advertisementId.trim(),
+          Math.max(0, Math.round(Number(item.impressionsCount) || 0)),
+          Math.max(0, Math.round(Number(item.clicksCount) || 0))
+        );
+      }
+    }
+    res.json({ ok: true, summaries: getAllAdAnalyticsSummaries() });
+  });
+
+  app.post('/api/admin/ads/analytics/remove', async (req, res) => {
+    const adminSession = await requireAdminOrLog(req, res);
+    if (!adminSession) return;
+    const { advertisementId } = (req.body || {}) as { advertisementId?: unknown };
+    if (typeof advertisementId !== 'string' || !SAFE_ID_REGEX.test(advertisementId.trim())) {
+      res.status(400).json({ error: 'Valid advertisementId is required.' });
+      return;
+    }
+    const cleanId = advertisementId.trim();
+    removeAdAnalyticsSummary(cleanId);
+    logAdminAuditAction({
+      req,
+      adminUid: adminSession.uid,
+      action: 'DELETE_AD_ANALYTICS',
+      target: `advertisements/${cleanId}`,
+      details: `Removed ad analytics entry for ${cleanId}`,
+    });
+    res.json({ ok: true });
+  });
+
   app.get('/api/security/overview', async (req, res) => {
     const adminSession = await requireAdminOrLog(req, res);
     if (!adminSession) return;
@@ -6463,6 +6721,16 @@ export function createApiApp(): express.Express {
               refundAmountRupees: orderData.refundAmount || null,
               fulfillmentType: orderData.fulfillmentType,
               deliveryCommunity: orderData.deliveryCommunity,
+              deliveryLocationName: orderData.deliveryLocationName || null,
+              deliveryMode: orderData.deliveryMode || null,
+              apartmentName: orderData.apartmentName || null,
+              blockOrTower: orderData.blockOrTower || null,
+              floorNumber: orderData.floorNumber || null,
+              flatNumber: orderData.flatNumber || null,
+              landmark: orderData.landmark || null,
+              completeAddress: orderData.completeAddress || null,
+              deliveryInstructions: orderData.deliveryInstructions || null,
+              estimatedDeliveryTimeText: orderData.estimatedDeliveryTimeText || null,
               deliveryAddressSummary: orderData.deliveryAddressSummary,
               finalAmountRupees: orderData.finalAmount,
               deliveryChargeRupees: orderData.deliveryCharge,
@@ -6535,9 +6803,9 @@ ZAIKORA KITCHENS OPERATIONAL & REFUND RULES:
 - Standard preparation time: ${supportContact.defaultPrepMinutes} minutes after acceptance (unless "readySoonerNotice" or updated "estimatedPrepMinutes" says otherwise).
 - If an order is "REJECTED", "REFUND PROCESSING", or "REFUNDED", state the exact refundStatus and refundId from ORDER CONTEXT. Standard Razorpay refunds settle in 5–7 business days.
 - Official Refund and Cancellation Policy is available on the website at /refund-policy (pre-prep cancellation 10% fee / 90% refund; post-prep cancellation 45% fee / 55% refund; kitchen-cancelled orders 100% refund).
-- Delivery within Brigade Eldorado: delivered to customer's Brigade Eldorado address.
-- Delivery outside Brigade Eldorado: apartment main gate delivery only.
-- Self-collection / takeaway: customer collects directly at Brigade Eldorado Main Gate once status is "READY FOR COLLECTION" / "Ready for Collection".
+- Delivery Coverage: ZAIKORA KITCHENS delivers across Brigade Eldorado (all towers), Prestige Finsbury Park (all towers), Godrej Ananda (all towers), and nearby residential apartments, gated communities, and surrounding serviceable areas near Brigade Eldorado, Bagalur, Bengaluru.
+- Delivery Options: Doorstep delivery or main-gate collection depends on the customer's selected delivery location, society access restrictions, and configured checkout delivery settings.
+- Self-collection / takeaway: customer collects from our designated pickup point once status is "READY FOR COLLECTION" / "Ready for Collection" (₹0 delivery fee).
 - Direct escalation contacts (if missing items, incorrect order, delay investigation, refund, or unresolved complaint): WhatsApp +${supportContact.whatsappNumber.replace(/\D/g, '')}, Phone ${supportContact.contactPhone}, Email ${supportContact.contactEmail}.
 
 AUTHENTICATED CUSTOMER ORDER CONTEXT:

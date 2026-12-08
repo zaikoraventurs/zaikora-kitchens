@@ -36,6 +36,7 @@ import {
   Landmark,
   Lock,
   LogOut,
+  Megaphone,
   Pencil,
   Plus,
   Power,
@@ -46,6 +47,7 @@ import {
   Shield,
   Tag,
   Trash2,
+  Truck,
   Upload,
   Users,
   UtensilsCrossed,
@@ -54,11 +56,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import { BrandLogo, FoodImage } from '../components/BrandLogo';
+import { AdvertisementManagementTab } from '../components/admin/AdvertisementManagementTab';
 import { CheckoutChargesManager } from '../components/admin/CheckoutChargesManager';
+import { DeliveryManagementTab } from '../components/admin/DeliveryManagementTab';
 import { InventoryManagerTab } from '../components/admin/InventoryManagerTab';
 import { MediaManagerTab } from '../components/admin/MediaManagerTab';
 import { BusinessAccountsModule } from '../components/admin/accounting/BusinessAccountsModule';
 import { useApp } from '../context/AppContext';
+import { formatDeliveryModeLabel } from '../lib/deliveryLocations';
 import {
   BRAND_NAME,
   BRAND_TAGLINE,
@@ -96,6 +101,7 @@ import type {
   CakeMenuItem,
   CouponRecord,
   CustomerAddress,
+  CustomerHistoryArchiveRecord,
   CustomerProfile,
   FoodMenuItem,
   MediaCategory,
@@ -113,8 +119,10 @@ type AdminTab =
   | 'food'
   | 'cakes'
   | 'media'
+  | 'advertisements'
   | 'coupons'
   | 'charges'
+  | 'delivery'
   | 'customers'
   | 'reports'
   | 'accounts';
@@ -143,6 +151,10 @@ export function AdminDashboardPage() {
     settings,
     checkoutCharges,
     checkoutChargesSynced,
+    deliveryLocations,
+    rawFirestoreDeliveryLocations,
+    deliveryLocationsSeeded,
+    deliverySettings,
     serverConfig,
     getApiAuthHeaders,
     getAdminApiAuthHeaders,
@@ -153,9 +165,16 @@ export function AdminDashboardPage() {
   const [allCoupons, setAllCoupons] = useState<CouponRecord[]>([]);
   const [allCustomers, setAllCustomers] = useState<CustomerProfile[]>([]);
   const [allPhoneAccounts, setAllPhoneAccounts] = useState<PhoneAccountRecord[]>([]);
+  const [allOrderArchives, setAllOrderArchives] = useState<CustomerHistoryArchiveRecord[]>([]);
   const [allAdmins, setAllAdmins] = useState<AdminUserRecord[]>([]);
 
   const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [ordersViewMode, setOrdersViewMode] = useState<'active' | 'deleted'>('active');
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [softDeleteModalTarget, setSoftDeleteModalTarget] = useState<OrderRecord[] | null>(null);
+  const [permanentDeleteTarget, setPermanentDeleteTarget] = useState<OrderRecord | null>(null);
+  const [orderDeleteBusy, setOrderDeleteBusy] = useState(false);
+  const [restoringOrderId, setRestoringOrderId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState('');
   const [copiedCouponCode, setCopiedCouponCode] = useState('');
   const [authMode, setAuthMode] = useState<'owner' | 'team'>('owner');
@@ -542,6 +561,12 @@ export function AdminDashboardPage() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'admins')
     );
 
+    const unsubArchives = onSnapshot(
+      collection(db, 'customer_history_archives'),
+      (snap) => setAllOrderArchives(snap.docs.map((d) => d.data() as CustomerHistoryArchiveRecord)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'customer_history_archives')
+    );
+
     return () => {
       cancelled = true;
       unsubPayments();
@@ -549,6 +574,7 @@ export function AdminDashboardPage() {
       unsubCustomers();
       unsubPhoneAccounts();
       unsubAdmins();
+      unsubArchives();
     };
   }, [user, isOperationalAdmin, getAdminApiAuthHeaders]);
 
@@ -573,7 +599,25 @@ export function AdminDashboardPage() {
     };
   }, [user, isOperationalAdmin, activeTab, allOrders, orderItemsCache, unacceptedOrderItems]);
 
-  // Overview KPIs
+  const activeOrders = useMemo(
+    () => allOrders.filter((o) => o.isDeleted !== true),
+    [allOrders]
+  );
+
+  const deletedOrders = useMemo(
+    () => allOrders.filter((o) => o.isDeleted === true),
+    [allOrders]
+  );
+
+  useEffect(() => {
+    const activeSet = new Set(activeOrders.map((o) => o.orderId));
+    setSelectedOrderIds((prev) => {
+      const filtered = prev.filter((id) => activeSet.has(id));
+      return filtered.length === prev.length ? prev : filtered;
+    });
+  }, [activeOrders]);
+
+  // Overview KPIs (active non-deleted orders only)
   const metrics = useMemo(() => {
     const todayStr = new Date().toDateString();
     let todayOrders = 0;
@@ -583,7 +627,7 @@ export function AdminDashboardPage() {
     let totalRevenue = 0;
     let todayRevenue = 0;
 
-    for (const o of allOrders) {
+    for (const o of activeOrders) {
       const created = toDateSafe(o.createdAt);
       const isToday = created ? created.toDateString() === todayStr : false;
       if (isToday) todayOrders += 1;
@@ -619,7 +663,7 @@ export function AdminDashboardPage() {
     const failedPayments = allPayments.filter((p) => p.status === 'failed').length;
 
     return {
-      totalOrders: allOrders.length,
+      totalOrders: activeOrders.length,
       todayOrders,
       pendingOrders,
       completedOrders,
@@ -630,10 +674,10 @@ export function AdminDashboardPage() {
       pendingPayments,
       failedPayments,
     };
-  }, [allOrders, allPayments]);
+  }, [activeOrders, allPayments]);
 
   const filteredReportsOrders = useMemo(() => {
-    return allOrders.filter((o) => {
+    return activeOrders.filter((o) => {
       const d = toDateSafe(o.createdAt);
       if (!d) return true;
       if (reportStart && d < new Date(reportStart)) return false;
@@ -644,7 +688,7 @@ export function AdminDashboardPage() {
       }
       return true;
     });
-  }, [allOrders, reportStart, reportEnd]);
+  }, [activeOrders, reportStart, reportEnd]);
 
   const showNotice = (msg: string) => {
     setActionMsg(msg);
@@ -748,6 +792,172 @@ export function AdminDashboardPage() {
       return err.message;
     }
     return fallback;
+  };
+
+  const ensureOrderArchived = async (order: OrderRecord, adminUid: string) => {
+    const archiveRef = doc(db, 'customer_history_archives', order.orderId);
+    const existingSnap = await getDoc(archiveRef);
+    if (existingSnap.exists()) return;
+
+    const validPaymentStatuses = [
+      'pending',
+      'verified',
+      'successful',
+      'failed',
+      'refund_processing',
+      'refunded',
+    ] as const;
+    const safePaymentStatus = validPaymentStatuses.includes(
+      order.paymentStatus as (typeof validPaymentStatuses)[number]
+    )
+      ? order.paymentStatus
+      : 'pending';
+
+    const rawCustomerId = String(order.customerId || '').trim();
+    const safeCustomerId = /^[a-zA-Z0-9_-]{1,128}$/.test(rawCustomerId)
+      ? rawCustomerId
+      : 'customer_unknown';
+
+    const payload: Record<string, unknown> = {
+      orderId: order.orderId,
+      customerId: safeCustomerId,
+      customerPhone: String(order.customerPhone || '').slice(0, 20),
+      customerName: String(order.customerName || 'Customer').slice(0, 100),
+      finalAmount: Math.max(0, Math.min(500000, Math.round(Number(order.finalAmount || 0)))),
+      paymentStatus: safePaymentStatus,
+      orderStatus: String(order.status || 'Order').slice(0, 80) || 'Order',
+      totalItemCount: Math.max(0, Math.min(200, Math.round(Number(order.totalItemCount || 0)))),
+      archivedAt: serverTimestamp(),
+      archivedBy: adminUid,
+    };
+
+    const preview = String(order.itemsPreview || '').trim().slice(0, 300);
+    if (preview) {
+      payload.itemsPreview = preview;
+    }
+    const createdIso = toDateSafe(order.createdAt)?.toISOString().slice(0, 60);
+    if (createdIso) {
+      payload.orderCreatedAt = createdIso;
+    }
+
+    await setDoc(archiveRef, payload);
+  };
+
+  const handleConfirmSoftDelete = async () => {
+    if (!user || !softDeleteModalTarget || softDeleteModalTarget.length === 0 || orderDeleteBusy) {
+      return;
+    }
+    setOrderDeleteBusy(true);
+    try {
+      const targets = softDeleteModalTarget;
+      for (const order of targets) {
+        await ensureOrderArchived(order, user.uid);
+      }
+
+      for (let i = 0; i < targets.length; i += 400) {
+        const chunk = targets.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const order of chunk) {
+          batch.update(doc(db, 'orders', order.orderId), {
+            isDeleted: true,
+            deletedAt: serverTimestamp(),
+            deletedBy: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+
+      const deletedSet = new Set(targets.map((o) => o.orderId));
+      setSelectedOrderIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      setSoftDeleteModalTarget(null);
+
+      await recordAdminAudit(
+        'SOFT_DELETE_ORDERS',
+        targets.length === 1 ? `orders/${targets[0].orderId}` : 'orders/bulk',
+        `Moved ${targets.length} order(s) to Deleted Orders (${targets
+          .slice(0, 10)
+          .map((o) => o.orderId)
+          .join(', ')}${targets.length > 10 ? '...' : ''})`
+      );
+      showNotice(
+        `${targets.length} order${targets.length === 1 ? '' : 's'} moved to Deleted Orders. Customer history & payment records remain preserved.`
+      );
+    } catch (err) {
+      showNotice(extractFriendlyError(err, 'Unable to delete selected order(s).'));
+    } finally {
+      setOrderDeleteBusy(false);
+    }
+  };
+
+  const handleRestoreOrder = async (order: OrderRecord) => {
+    if (!user || restoringOrderId) return;
+    setRestoringOrderId(order.orderId);
+    try {
+      await updateDoc(doc(db, 'orders', order.orderId), {
+        isDeleted: false,
+        restoredAt: serverTimestamp(),
+        restoredBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+      await recordAdminAudit(
+        'RESTORE_ORDER',
+        `orders/${order.orderId}`,
+        `Restored soft-deleted order ${order.orderId} back to Active Orders`
+      );
+      showNotice(`Order ${order.orderId} restored to Active Orders.`);
+    } catch (err) {
+      showNotice(extractFriendlyError(err, `Unable to restore order ${order.orderId}.`));
+    } finally {
+      setRestoringOrderId(null);
+    }
+  };
+
+  const handleConfirmPermanentDelete = async () => {
+    if (!user || !permanentDeleteTarget || orderDeleteBusy) return;
+    if (permanentDeleteTarget.isDeleted !== true) {
+      showNotice('Only orders in Deleted Orders can be permanently deleted.');
+      setPermanentDeleteTarget(null);
+      return;
+    }
+
+    const target = permanentDeleteTarget;
+    setOrderDeleteBusy(true);
+    try {
+      await ensureOrderArchived(target, user.uid);
+
+      const [itemsSnap, historySnap] = await Promise.all([
+        getDocs(collection(db, 'orders', target.orderId, 'items')),
+        getDocs(collection(db, 'orders', target.orderId, 'status_history')),
+      ]);
+
+      const childRefs = [...itemsSnap.docs.map((d) => d.ref), ...historySnap.docs.map((d) => d.ref)];
+      for (let i = 0; i < childRefs.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const ref of childRefs.slice(i, i + 400)) {
+          batch.delete(ref);
+        }
+        await batch.commit();
+      }
+
+      await deleteDoc(doc(db, 'orders', target.orderId));
+
+      setPermanentDeleteTarget(null);
+      await recordAdminAudit(
+        'PERMANENT_DELETE_ORDER',
+        `orders/${target.orderId}`,
+        `Permanently deleted order ${target.orderId} (archive preserved in customer_history_archives)`
+      );
+      showNotice(
+        `Order ${target.orderId} permanently deleted. Customer history archive and payment records remain intact.`
+      );
+    } catch (err) {
+      showNotice(
+        extractFriendlyError(err, `Unable to permanently delete order ${target.orderId}.`)
+      );
+    } finally {
+      setOrderDeleteBusy(false);
+    }
   };
 
   const persistRestaurantSettings = async (patch: {
@@ -2173,9 +2383,11 @@ export function AdminDashboardPage() {
   }
 
   const displayedOrders =
-    statusFilter === 'All'
-      ? allOrders
-      : allOrders.filter((o) => o.status === statusFilter);
+    ordersViewMode === 'deleted'
+      ? deletedOrders
+      : statusFilter === 'All'
+        ? activeOrders
+        : activeOrders.filter((o) => o.status === statusFilter);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
@@ -2479,7 +2691,12 @@ export function AdminDashboardPage() {
                         </span>
                         <span>
                           <strong>
-                            {order.fulfillmentType === 'delivery' ? 'Delivery' : 'Self-Collection'}:
+                            {order.fulfillmentType === 'delivery' ? 'Delivery' : 'Self-Collection'}
+                            {order.deliveryLocationName ? ` · ${order.deliveryLocationName}` : ''}
+                            {order.deliveryMode
+                              ? ` (${formatDeliveryModeLabel(order.deliveryMode)})`
+                              : ''}
+                            :
                           </strong>{' '}
                           {order.deliveryAddressSummary}
                         </span>
@@ -2529,7 +2746,7 @@ export function AdminDashboardPage() {
                           'Item currently out of stock',
                           'Kitchen unable to fulfil right now',
                           'Duplicate or suspicious order flagged on review',
-                          'Delivery location outside serviceable gate',
+                          'Delivery location currently not serviceable',
                         ].map((preset) => (
                           <button
                             key={preset}
@@ -2605,14 +2822,16 @@ export function AdminDashboardPage() {
           }).length;
           return [
             { id: 'overview', label: 'Overview', icon: BarChart3, badge: 0 },
-            { id: 'orders', label: `Orders (${allOrders.length})`, icon: ClipboardList, badge: 0 },
+            { id: 'orders', label: `Orders (${activeOrders.length})`, icon: ClipboardList, badge: 0 },
             { id: 'accounts', label: 'Business Accounts & GST', icon: Landmark, badge: 0 },
             { id: 'inventory', label: 'Inventory / Stock', icon: Boxes, badge: alertStockCount },
             { id: 'food', label: 'Food Menu', icon: UtensilsCrossed, badge: 0 },
             { id: 'cakes', label: 'Cakes', icon: Cake, badge: 0 },
             { id: 'media', label: `Media Library (${mediaLibrary.length})`, icon: ImageIcon, badge: 0 },
+            { id: 'advertisements', label: 'Advertisement Management', icon: Megaphone, badge: 0 },
             { id: 'coupons', label: 'Coupons', icon: Tag, badge: 0 },
             { id: 'charges', label: 'Charges & Fees', icon: Receipt, badge: 0 },
+            { id: 'delivery', label: 'Delivery Management', icon: Truck, badge: 0 },
             { id: 'customers', label: 'Customers', icon: Users, badge: 0 },
             { id: 'reports', label: 'Reports & Settings', icon: Settings, badge: 0 },
           ].map((tab) => {
@@ -2749,46 +2968,130 @@ export function AdminDashboardPage() {
       {/* TAB 2: ORDER MANAGEMENT */}
       {activeTab === 'orders' && (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center gap-2">
-            {[
-              'All',
-              'PENDING ADMIN APPROVAL',
-              'CONFIRMED',
-              'PREPARING',
-              'READY',
-              'OUT FOR DELIVERY',
-              'READY FOR COLLECTION',
-              'DELIVERED',
-              'COLLECTED',
-              'REJECTED',
-              'REFUND PROCESSING',
-              'REFUNDED',
-              'PAYMENT PENDING',
-              'PAYMENT FAILED',
-              ...(allOrders.some((o) =>
-                [...LEGACY_ORDER_STATUS_SEQUENCE, 'Cancelled'].includes(o.status)
-              )
-                ? [...LEGACY_ORDER_STATUS_SEQUENCE, 'Cancelled']
-                : []),
-            ].map((st) => (
+          {/* Active vs Deleted Orders Toggle + Bulk Delete Controls */}
+          <div className="bg-white border border-zinc-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
               <button
-                key={st}
                 type="button"
-                onClick={() => setStatusFilter(st)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${
-                  statusFilter === st
-                    ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
-                    : 'bg-white text-zinc-700 border-zinc-200'
+                onClick={() => setOrdersViewMode('active')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+                  ordersViewMode === 'active'
+                    ? 'bg-[#0A0A0B] text-white'
+                    : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200'
                 }`}
               >
-                {st}
+                Active Orders ({activeOrders.length})
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setOrdersViewMode('deleted');
+                  setSelectedOrderIds([]);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+                  ordersViewMode === 'deleted'
+                    ? 'bg-red-700 text-white'
+                    : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Deleted Orders ({deletedOrders.length})</span>
+              </button>
+            </div>
+
+            {ordersViewMode === 'active' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={displayedOrders.length === 0}
+                  onClick={() => {
+                    const visibleIds = displayedOrders.map((o) => o.orderId);
+                    setSelectedOrderIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs font-semibold text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  Select All Visible ({displayedOrders.length})
+                </button>
+                {selectedOrderIds.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderIds([])}
+                      className="px-3 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs font-semibold text-zinc-700 hover:bg-zinc-50"
+                    >
+                      Clear Selection ({selectedOrderIds.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const selectedSet = new Set(selectedOrderIds);
+                        const targets = activeOrders.filter((o) => selectedSet.has(o.orderId));
+                        if (targets.length > 0) {
+                          setSoftDeleteModalTarget(targets);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Selected Orders ({selectedOrderIds.length})</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
+
+          {ordersViewMode === 'active' ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {[
+                'All',
+                'PENDING ADMIN APPROVAL',
+                'CONFIRMED',
+                'PREPARING',
+                'READY',
+                'OUT FOR DELIVERY',
+                'READY FOR COLLECTION',
+                'DELIVERED',
+                'COLLECTED',
+                'REJECTED',
+                'REFUND PROCESSING',
+                'REFUNDED',
+                'PAYMENT PENDING',
+                'PAYMENT FAILED',
+                ...(activeOrders.some((o) =>
+                  [...LEGACY_ORDER_STATUS_SEQUENCE, 'Cancelled'].includes(o.status)
+                )
+                  ? [...LEGACY_ORDER_STATUS_SEQUENCE, 'Cancelled']
+                  : []),
+              ].map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${
+                    statusFilter === st
+                      ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
+                      : 'bg-white text-zinc-700 border-zinc-200'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <p>
+                Deleted orders are hidden from Overview KPIs, sales reports, active kitchen alerts, and active customer order lists. Customer profiles, spend history, and Razorpay payment records remain permanently preserved.
+              </p>
+            </div>
+          )}
 
           {displayedOrders.length === 0 ? (
             <div className="bg-white border border-zinc-200 rounded-xl p-10 text-center text-sm text-zinc-500">
-              No orders in this filter.
+              {ordersViewMode === 'deleted'
+                ? 'No deleted orders.'
+                : 'No orders in this filter.'}
             </div>
           ) : (
             <div className="space-y-4">
@@ -2803,6 +3106,7 @@ export function AdminDashboardPage() {
                 const isBusy =
                   Boolean(acceptingOrderIds[order.orderId]) ||
                   Boolean(rejectingOrderIds[order.orderId]);
+                const isSelected = selectedOrderIds.includes(order.orderId);
                 const nextStages: OrderStatus[] = [
                   'PREPARING',
                   'READY',
@@ -2816,45 +3120,71 @@ export function AdminDashboardPage() {
                   <div
                     key={order.orderId}
                     className={`bg-white border rounded-xl p-6 space-y-4 ${
-                      order.reviewFlagged
-                        ? 'border-red-300'
-                        : awaitingApproval
-                        ? 'border-[#E88D14]'
-                        : 'border-zinc-200'
+                      ordersViewMode === 'deleted'
+                        ? 'border-red-200 bg-red-50/20'
+                        : isSelected
+                          ? 'border-red-400 ring-1 ring-red-200'
+                          : order.reviewFlagged
+                            ? 'border-red-300'
+                            : awaitingApproval
+                              ? 'border-[#E88D14]'
+                              : 'border-zinc-200'
                     }`}
                   >
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-zinc-100 pb-3">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-                          <span className="font-mono font-bold text-zinc-900">{order.orderId}</span>
-                          <span>·</span>
-                          <span>{formatDateTime(order.createdAt)}</span>
-                          <span>·</span>
-                          <span className="uppercase font-semibold">
-                            Payment: {order.paymentStatus}
-                          </span>
-                          {order.razorpayOrderId && (
-                            <>
-                              <span>·</span>
-                              <span className="font-mono text-[11px]">
-                                Rzp Order: {order.razorpayOrderId}
-                              </span>
-                            </>
-                          )}
-                          {order.razorpayPaymentId && (
-                            <>
-                              <span>·</span>
-                              <span className="font-mono text-[11px]">
-                                Pay ID: {order.razorpayPaymentId}
-                              </span>
-                            </>
+                      <div className="flex items-start gap-3">
+                        {ordersViewMode === 'active' && (
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={(e) => {
+                              setSelectedOrderIds((prev) =>
+                                e.target.checked
+                                  ? Array.from(new Set([...prev, order.orderId]))
+                                  : prev.filter((id) => id !== order.orderId)
+                              );
+                            }}
+                            aria-label={`Select order ${order.orderId}`}
+                            className="mt-1 h-4 w-4 rounded border-zinc-300 text-red-600 focus:ring-red-500"
+                          />
+                        )}
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                            <span className="font-mono font-bold text-zinc-900">{order.orderId}</span>
+                            <span>·</span>
+                            <span>{formatDateTime(order.createdAt)}</span>
+                            <span>·</span>
+                            <span className="uppercase font-semibold">
+                              Payment: {order.paymentStatus}
+                            </span>
+                            {order.razorpayOrderId && (
+                              <>
+                                <span>·</span>
+                                <span className="font-mono text-[11px]">
+                                  Rzp Order: {order.razorpayOrderId}
+                                </span>
+                              </>
+                            )}
+                            {order.razorpayPaymentId && (
+                              <>
+                                <span>·</span>
+                                <span className="font-mono text-[11px]">
+                                  Pay ID: {order.razorpayPaymentId}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-sm font-semibold text-zinc-900 mt-1">
+                            {order.customerName} ({order.customerPhone})
+                            {order.customerEmail ? ` · ${order.customerEmail}` : ''} —{' '}
+                            <span className="font-mono">{formatRupees(order.finalAmount)}</span>
+                          </p>
+                          {ordersViewMode === 'deleted' && Boolean(order.deletedAt) && (
+                            <p className="text-[11px] text-red-700 mt-0.5">
+                              Deleted on {formatDateTime(order.deletedAt)}
+                            </p>
                           )}
                         </div>
-                        <p className="text-sm font-semibold text-zinc-900 mt-1">
-                          {order.customerName} ({order.customerPhone})
-                          {order.customerEmail ? ` · ${order.customerEmail}` : ''} —{' '}
-                          <span className="font-mono">{formatRupees(order.finalAmount)}</span>
-                        </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         {order.reviewFlagged && (
@@ -2876,6 +3206,38 @@ export function AdminDashboardPage() {
                         >
                           {order.status}
                         </span>
+                        {ordersViewMode === 'active' ? (
+                          <button
+                            type="button"
+                            onClick={() => setSoftDeleteModalTarget([order])}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete Order</span>
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={restoringOrderId === order.orderId}
+                              onClick={() => handleRestoreOrder(order)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100 disabled:opacity-50"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>
+                                {restoringOrderId === order.orderId ? 'Restoring...' : 'Restore Order'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPermanentDeleteTarget(order)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-red-700 text-white text-xs font-bold hover:bg-red-800"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Permanently Delete</span>
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -2934,8 +3296,25 @@ export function AdminDashboardPage() {
                           {order.fulfillmentType === 'delivery'
                             ? 'Delivery Location'
                             : 'Self-Collection Location'}
+                          {order.deliveryLocationName ? ` · ${order.deliveryLocationName}` : ''}
                         </p>
+                        {order.deliveryMode && (
+                          <p className="text-[11px] font-medium text-[#D97706]">
+                            Handoff: {formatDeliveryModeLabel(order.deliveryMode)}
+                            {order.estimatedDeliveryTimeText
+                              ? ` · Est. ${order.estimatedDeliveryTimeText}`
+                              : ''}
+                          </p>
+                        )}
                         <p>{order.deliveryAddressSummary}</p>
+                        {order.completeAddress && (
+                          <p className="text-[11px] text-zinc-500">{order.completeAddress}</p>
+                        )}
+                        {order.deliveryInstructions && (
+                          <p className="text-[11px] text-amber-800">
+                            Instructions: {order.deliveryInstructions}
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -2973,7 +3352,7 @@ export function AdminDashboardPage() {
                       </div>
                     )}
 
-                    {awaitingApproval ? (
+                    {ordersViewMode === 'deleted' ? null : awaitingApproval ? (
                       <div className="pt-3 border-t border-zinc-100 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <p className="text-xs font-medium text-amber-900">
@@ -4393,6 +4772,18 @@ export function AdminDashboardPage() {
         />
       )}
 
+      {/* TAB 5C: DELIVERY LOCATION MANAGEMENT */}
+      {activeTab === 'delivery' && (
+        <DeliveryManagementTab
+          deliveryLocations={deliveryLocations}
+          rawFirestoreDeliveryLocations={rawFirestoreDeliveryLocations}
+          deliveryLocationsSeeded={deliveryLocationsSeeded}
+          deliverySettings={deliverySettings}
+          onNotice={showNotice}
+          onAudit={recordAdminAudit}
+        />
+      )}
+
       {/* TAB 6: CUSTOMERS */}
       {activeTab === 'customers' && (() => {
         const mergedCustomers = new Map<
@@ -4479,13 +4870,35 @@ export function AdminDashboardPage() {
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
                     {customerRows.map((c) => {
-                      const custOrders = allOrders.filter(
+                      const directOrders = allOrders.filter(
                         (o) =>
                           o.customerId === c.uid ||
                           (c.phone && o.customerPhone === c.phone)
                       );
-                      const timesOrdered = Math.max(custOrders.length, c.orderCount);
-                      const totalSpend = custOrders
+                      const seenOrderIds = new Set(directOrders.map((o) => o.orderId));
+                      const matchingArchives = allOrderArchives.filter(
+                        (arch) =>
+                          !seenOrderIds.has(arch.orderId) &&
+                          (arch.customerId === c.uid || (c.phone && arch.customerPhone === c.phone))
+                      );
+                      const combinedHistory = [
+                        ...directOrders.map((o) => ({
+                          orderId: o.orderId,
+                          finalAmount: o.finalAmount,
+                          status: o.status,
+                          paymentStatus: o.paymentStatus,
+                          archived: o.isDeleted === true,
+                        })),
+                        ...matchingArchives.map((arch) => ({
+                          orderId: arch.orderId,
+                          finalAmount: arch.finalAmount,
+                          status: arch.orderStatus,
+                          paymentStatus: arch.paymentStatus,
+                          archived: true,
+                        })),
+                      ];
+                      const timesOrdered = Math.max(combinedHistory.length, c.orderCount);
+                      const totalSpend = combinedHistory
                         .filter((o) => o.paymentStatus === 'successful' || o.paymentStatus === 'verified')
                         .reduce((s, o) => s + o.finalAmount, 0);
                       const isExpanded = selectedCustomerId === c.uid;
@@ -4604,10 +5017,12 @@ export function AdminDashboardPage() {
                                         <li key={addr.id}>
                                           • {addr.label}: {addr.apartmentName}
                                           {addr.blockOrTower ? `, ${addr.blockOrTower}` : ''}
+                                          {addr.floorNumber ? `, Floor ${addr.floorNumber}` : ''}
                                           {addr.flatNumber ? `, Flat ${addr.flatNumber}` : ''} (
-                                          {addr.community === 'brigade_eldorado'
-                                            ? 'Brigade Eldorado'
-                                            : 'Main Gate Only'}
+                                          {addr.deliveryLocationName ||
+                                            (addr.community === 'brigade_eldorado'
+                                              ? 'Brigade Eldorado'
+                                              : 'Nearby Community')}
                                           )
                                         </li>
                                       ))}
@@ -4616,17 +5031,22 @@ export function AdminDashboardPage() {
                                 </div>
                                 <div>
                                   <p className="font-semibold text-zinc-900 mb-1">
-                                    Order History ({custOrders.length} {custOrders.length === 1 ? 'time' : 'times'})
+                                    Order History ({combinedHistory.length} {combinedHistory.length === 1 ? 'time' : 'times'})
                                   </p>
-                                  {custOrders.length === 0 ? (
+                                  {combinedHistory.length === 0 ? (
                                     <p className="text-zinc-500">No orders placed yet.</p>
                                   ) : (
                                     <ul className="space-y-1 text-zinc-700">
-                                      {custOrders.map((o) => (
+                                      {combinedHistory.map((o) => (
                                         <li key={o.orderId}>
                                           • <span className="font-mono">{o.orderId}</span> —{' '}
                                           {formatRupees(o.finalAmount)} ({o.status} · Payment:{' '}
                                           {o.paymentStatus})
+                                          {o.archived && (
+                                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-zinc-200 text-zinc-700 text-[10px] font-semibold">
+                                              Archived
+                                            </span>
+                                          )}
                                         </li>
                                       ))}
                                     </ul>
@@ -4982,6 +5402,16 @@ export function AdminDashboardPage() {
         </div>
       )}
 
+      {/* TAB 10B: ADVERTISEMENT MANAGEMENT */}
+      {activeTab === 'advertisements' && (
+        <AdvertisementManagementTab
+          adminUid={user?.uid || ''}
+          getAdminApiAuthHeaders={getAdminApiAuthHeaders}
+          onNotice={showNotice}
+          onAudit={recordAdminAudit}
+        />
+      )}
+
       {/* TAB 11: BUSINESS ACCOUNTS & GST */}
       {activeTab === 'accounts' && (
         <BusinessAccountsModule
@@ -4990,6 +5420,111 @@ export function AdminDashboardPage() {
           cakeMenu={cakeMenu}
           getAdminApiAuthHeaders={getAdminApiAuthHeaders}
         />
+      )}
+
+      {/* SOFT DELETE ORDER CONFIRMATION MODAL */}
+      {softDeleteModalTarget && softDeleteModalTarget.length > 0 && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-zinc-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-red-50 text-red-700 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-zinc-900">
+                  {softDeleteModalTarget.length === 1
+                    ? `Delete Order ${softDeleteModalTarget[0].orderId}?`
+                    : `Delete ${softDeleteModalTarget.length} Selected Orders?`}
+                </h3>
+                <p className="text-xs text-zinc-600 mt-1">
+                  This moves the selected order{softDeleteModalTarget.length === 1 ? '' : 's'} to Deleted Orders and hides them from active KPIs, reports, kitchen alerts, and active customer order lists.
+                </p>
+                <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 mt-2.5">
+                  Customer registration, spend totals, order history archive, and Razorpay payment records remain permanently preserved. You can restore anytime from Deleted Orders.
+                </p>
+              </div>
+            </div>
+
+            {softDeleteModalTarget.length > 1 && (
+              <div className="max-h-32 overflow-y-auto bg-zinc-50 border border-zinc-200 rounded-lg p-2.5 text-xs space-y-1">
+                {softDeleteModalTarget.map((o) => (
+                  <div key={o.orderId} className="flex justify-between gap-2">
+                    <span className="font-mono font-semibold text-zinc-900">{o.orderId}</span>
+                    <span className="text-zinc-600 truncate">
+                      {o.customerName} · {formatRupees(o.finalAmount)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={orderDeleteBusy}
+                onClick={() => setSoftDeleteModalTarget(null)}
+                className="px-4 py-2 rounded-lg border border-zinc-300 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={orderDeleteBusy}
+                onClick={handleConfirmSoftDelete}
+                className="px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 disabled:opacity-60"
+              >
+                {orderDeleteBusy
+                  ? 'Deleting...'
+                  : softDeleteModalTarget.length === 1
+                    ? 'Confirm Delete Order'
+                    : `Confirm Delete (${softDeleteModalTarget.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PERMANENT DELETE ORDER CONFIRMATION MODAL */}
+      {permanentDeleteTarget && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-red-300 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-red-100 text-red-700 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-red-900">
+                  Permanently Delete Order {permanentDeleteTarget.orderId}?
+                </h3>
+                <p className="text-xs text-zinc-700 mt-1">
+                  This permanently removes order <strong className="font-mono">{permanentDeleteTarget.orderId}</strong> and its subcollection records from Firestore. <strong>This action cannot be undone.</strong>
+                </p>
+                <p className="text-xs text-zinc-600 bg-zinc-50 border border-zinc-200 rounded-lg px-3 py-2 mt-2.5">
+                  Customer history archive (<span className="font-mono">customer_history_archives</span>), customer profile, and Razorpay payment records will remain intact.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={orderDeleteBusy}
+                onClick={() => setPermanentDeleteTarget(null)}
+                className="px-4 py-2 rounded-lg border border-zinc-300 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={orderDeleteBusy}
+                onClick={handleConfirmPermanentDelete}
+                className="px-4 py-2 rounded-lg bg-red-700 text-white text-xs font-bold hover:bg-red-800 disabled:opacity-60"
+              >
+                {orderDeleteBusy ? 'Deleting Permanently...' : 'Permanently Delete Forever'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -26,6 +26,10 @@ import { BrandLogo } from '../components/BrandLogo';
 import { MobileAccountView } from '../components/mobile/MobileAccountView';
 import { useApp } from '../context/AppContext';
 import { BRAND_NAME } from '../data/catalog';
+import {
+  formatDeliveryModeLabel,
+  OTHER_NEARBY_LOCATION_ID,
+} from '../lib/deliveryLocations';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatDateTime, formatRupees } from '../lib/pricing';
 import type { CommunityType, CustomerAddress } from '../types';
@@ -50,8 +54,11 @@ export function AccountPage() {
     isCustomerAuthenticated,
     customerProfile,
     addresses,
+    deliveryLocations,
+    deliverySettings,
     notifications,
     orders,
+    archivedOrders,
     payments,
     setDltPhoneSession,
     getApiAuthHeaders,
@@ -127,22 +134,97 @@ export function AccountPage() {
 
   const [showAddressForm, setShowAddressForm] = useState(false);
   const [addrLabel, setAddrLabel] = useState('Home');
+  const [addrLocationId, setAddrLocationId] = useState<string>('brigade_eldorado');
   const [addrCommunity, setAddrCommunity] = useState<CommunityType>('brigade_eldorado');
   const [addrApartment, setAddrApartment] = useState('Brigade Eldorado');
   const [addrTower, setAddrTower] = useState('');
+  const [addrFloor, setAddrFloor] = useState('');
   const [addrFlat, setAddrFlat] = useState('');
   const [addrLandmark, setAddrLandmark] = useState('');
+  const [addrCompleteAddress, setAddrCompleteAddress] = useState('');
+  const [addrInstructions, setAddrInstructions] = useState('');
+  const [addrPreferredMode, setAddrPreferredMode] = useState<'doorstep' | 'main_gate'>('doorstep');
   const [savingAddr, setSavingAddr] = useState(false);
 
   // Desktop inline edit saved address state
   const [editingAddr, setEditingAddr] = useState<CustomerAddress | null>(null);
   const [editLabel, setEditLabel] = useState('Home');
+  const [editLocationId, setEditLocationId] = useState<string>('brigade_eldorado');
   const [editCommunity, setEditCommunity] = useState<CommunityType>('brigade_eldorado');
   const [editApartment, setEditApartment] = useState('');
   const [editTower, setEditTower] = useState('');
+  const [editFloor, setEditFloor] = useState('');
   const [editFlat, setEditFlat] = useState('');
   const [editLandmark, setEditLandmark] = useState('');
+  const [editCompleteAddress, setEditCompleteAddress] = useState('');
+  const [editInstructions, setEditInstructions] = useState('');
+  const [editPreferredMode, setEditPreferredMode] = useState<'doorstep' | 'main_gate'>('doorstep');
   const [savingEditAddr, setSavingEditAddr] = useState(false);
+
+  const resolveAddrLocationMeta = (locationId: string) => {
+    if (locationId === OTHER_NEARBY_LOCATION_ID) {
+      return {
+        name: deliverySettings.otherNearbyLabel,
+        zoneType: 'outside_eldorado' as CommunityType,
+        allowDoorstep: deliverySettings.otherNearbyAllowDoorstep,
+        allowMainGate: deliverySettings.otherNearbyAllowMainGate,
+        isSpecificProperty: false,
+      };
+    }
+    const found = deliveryLocations.find((l) => l.id === locationId);
+    if (found) {
+      return {
+        name: found.name,
+        zoneType: found.zoneType,
+        allowDoorstep: found.allowDoorstep,
+        allowMainGate: found.allowMainGate,
+        isSpecificProperty: found.category === 'apartment_community',
+      };
+    }
+    return {
+      name: 'Serviceable Location',
+      zoneType: 'outside_eldorado' as CommunityType,
+      allowDoorstep: true,
+      allowMainGate: true,
+      isSpecificProperty: false,
+    };
+  };
+
+  const handleSelectAddLocation = (locationId: string) => {
+    setAddrLocationId(locationId);
+    const meta = resolveAddrLocationMeta(locationId);
+    setAddrCommunity(meta.zoneType);
+    if (meta.isSpecificProperty) {
+      setAddrApartment(meta.name);
+    } else if (
+      deliveryLocations.some(
+        (l) => l.category === 'apartment_community' && l.name === addrApartment
+      )
+    ) {
+      setAddrApartment('');
+    }
+    if (addrPreferredMode === 'doorstep' && !meta.allowDoorstep && meta.allowMainGate) {
+      setAddrPreferredMode('main_gate');
+    } else if (addrPreferredMode === 'main_gate' && !meta.allowMainGate && meta.allowDoorstep) {
+      setAddrPreferredMode('doorstep');
+    } else if (meta.allowDoorstep && meta.zoneType === 'brigade_eldorado') {
+      setAddrPreferredMode('doorstep');
+    }
+  };
+
+  const handleSelectEditLocation = (locationId: string) => {
+    setEditLocationId(locationId);
+    const meta = resolveAddrLocationMeta(locationId);
+    setEditCommunity(meta.zoneType);
+    if (meta.isSpecificProperty) {
+      setEditApartment(meta.name);
+    }
+    if (editPreferredMode === 'doorstep' && !meta.allowDoorstep && meta.allowMainGate) {
+      setEditPreferredMode('main_gate');
+    } else if (editPreferredMode === 'main_gate' && !meta.allowMainGate && meta.allowDoorstep) {
+      setEditPreferredMode('doorstep');
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -269,6 +351,7 @@ export function AccountPage() {
     if (!user || !addrApartment.trim()) return;
     setSavingAddr(true);
     const id = `addr_${Date.now()}`;
+    const meta = resolveAddrLocationMeta(addrLocationId);
     try {
       await setDoc(doc(db, 'customers', user.uid, 'addresses', id), {
         id,
@@ -276,19 +359,32 @@ export function AccountPage() {
         label: addrLabel.trim().slice(0, 40) || 'Home',
         recipientName: (customerProfile?.name || nameInput || 'Customer').slice(0, 100),
         phone: (verifiedPhone || customerProfile?.phone || '').slice(0, 20),
-        community: addrCommunity,
+        community: meta.zoneType,
+        deliveryLocationId: addrLocationId.slice(0, 128),
+        deliveryLocationName: meta.name.slice(0, 120),
         apartmentName: addrApartment.trim().slice(0, 120),
         blockOrTower: addrTower.trim().slice(0, 60),
+        ...(addrFloor.trim() ? { floorNumber: addrFloor.trim().slice(0, 30) } : {}),
         flatNumber: addrFlat.trim().slice(0, 40),
         landmark: addrLandmark.trim().slice(0, 120),
+        ...(addrCompleteAddress.trim()
+          ? { completeAddress: addrCompleteAddress.trim().slice(0, 240) }
+          : {}),
+        ...(addrInstructions.trim()
+          ? { deliveryInstructions: addrInstructions.trim().slice(0, 240) }
+          : {}),
+        preferredDeliveryMode: addrPreferredMode,
         isDefault: addresses.length === 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       setShowAddressForm(false);
       setAddrTower('');
+      setAddrFloor('');
       setAddrFlat('');
       setAddrLandmark('');
+      setAddrCompleteAddress('');
+      setAddrInstructions('');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `customers/${user.uid}/addresses/${id}`);
     } finally {
@@ -299,27 +395,42 @@ export function AccountPage() {
   const startEditAddress = (addr: CustomerAddress) => {
     setEditingAddr(addr);
     setEditLabel(addr.label || 'Home');
+    setEditLocationId(
+      addr.deliveryLocationId ||
+        (addr.community === 'brigade_eldorado' ? 'brigade_eldorado' : OTHER_NEARBY_LOCATION_ID)
+    );
     setEditCommunity(addr.community);
     setEditApartment(addr.apartmentName || '');
     setEditTower(addr.blockOrTower || '');
+    setEditFloor(addr.floorNumber || '');
     setEditFlat(addr.flatNumber || '');
     setEditLandmark(addr.landmark || '');
+    setEditCompleteAddress(addr.completeAddress || '');
+    setEditInstructions(addr.deliveryInstructions || '');
+    setEditPreferredMode(addr.preferredDeliveryMode === 'main_gate' ? 'main_gate' : 'doorstep');
   };
 
   const handleSaveEditedAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !editingAddr || !editApartment.trim()) return;
     setSavingEditAddr(true);
+    const meta = resolveAddrLocationMeta(editLocationId);
     try {
       await updateDoc(doc(db, 'customers', user.uid, 'addresses', editingAddr.id), {
         label: editLabel.trim().slice(0, 40) || 'Home',
         recipientName: (customerProfile?.name || nameInput || 'Customer').slice(0, 100),
         phone: (verifiedPhone || customerProfile?.phone || '').slice(0, 20),
-        community: editCommunity,
+        community: meta.zoneType,
+        deliveryLocationId: editLocationId.slice(0, 128),
+        deliveryLocationName: meta.name.slice(0, 120),
         apartmentName: editApartment.trim().slice(0, 120),
         blockOrTower: editTower.trim().slice(0, 60),
+        floorNumber: editFloor.trim().slice(0, 30),
         flatNumber: editFlat.trim().slice(0, 40),
         landmark: editLandmark.trim().slice(0, 120),
+        completeAddress: editCompleteAddress.trim().slice(0, 240),
+        deliveryInstructions: editInstructions.trim().slice(0, 240),
+        preferredDeliveryMode: editPreferredMode,
         isDefault: Boolean(editingAddr.isDefault),
         updatedAt: serverTimestamp(),
       });
@@ -390,7 +501,12 @@ export function AccountPage() {
     );
   }
 
-  const totalTimesOrdered = Math.max(orders.length, phoneAccount?.orderCount ?? 0);
+  const activeOrderIdSet = new Set(orders.map((o) => o.orderId));
+  const archivedOnlyCount = archivedOrders.filter((a) => !activeOrderIdSet.has(a.orderId)).length;
+  const totalTimesOrdered = Math.max(
+    orders.length + archivedOnlyCount,
+    phoneAccount?.orderCount ?? 0
+  );
   const totalTimesSignedIn = phoneAccount?.loginCount ?? 1;
 
   return (
@@ -412,16 +528,26 @@ export function AccountPage() {
         onToggleAddressForm={() => setShowAddressForm((p) => !p)}
         addrLabel={addrLabel}
         onAddrLabelChange={setAddrLabel}
+        addrLocationId={addrLocationId}
+        onSelectAddrLocation={handleSelectAddLocation}
         addrCommunity={addrCommunity}
         onAddrCommunityChange={setAddrCommunity}
         addrApartment={addrApartment}
         onAddrApartmentChange={setAddrApartment}
         addrTower={addrTower}
         onAddrTowerChange={setAddrTower}
+        addrFloor={addrFloor}
+        onAddrFloorChange={setAddrFloor}
         addrFlat={addrFlat}
         onAddrFlatChange={setAddrFlat}
         addrLandmark={addrLandmark}
         onAddrLandmarkChange={setAddrLandmark}
+        addrCompleteAddress={addrCompleteAddress}
+        onAddrCompleteAddressChange={setAddrCompleteAddress}
+        addrInstructions={addrInstructions}
+        onAddrInstructionsChange={setAddrInstructions}
+        addrPreferredMode={addrPreferredMode}
+        onAddrPreferredModeChange={setAddrPreferredMode}
         savingAddr={savingAddr}
         onSaveAddress={handleSaveAddress}
         onDeleteAddress={handleDeleteAddress}
@@ -701,23 +827,31 @@ export function AccountPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-zinc-700 mb-1">Zone</label>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Delivery Area / Location
+                    </label>
                     <select
-                      value={addrCommunity}
-                      onChange={(e) => {
-                        const val = e.target.value as CommunityType;
-                        setAddrCommunity(val);
-                        if (val === 'brigade_eldorado') setAddrApartment('Brigade Eldorado');
-                      }}
+                      value={addrLocationId}
+                      onChange={(e) => handleSelectAddLocation(e.target.value)}
                       className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
                     >
-                      <option value="brigade_eldorado">Within Brigade Eldorado</option>
-                      <option value="outside_eldorado">Outside Brigade Eldorado (Main Gate)</option>
+                      {deliveryLocations
+                        .filter((loc) => loc.enabled)
+                        .map((loc) => (
+                          <option key={loc.id} value={loc.id}>
+                            {loc.name}
+                          </option>
+                        ))}
+                      {deliverySettings.otherNearbyEnabled && (
+                        <option value={OTHER_NEARBY_LOCATION_ID}>
+                          {deliverySettings.otherNearbyLabel}
+                        </option>
+                      )}
                     </select>
                   </div>
                   <div className="sm:col-span-2">
                     <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                      Apartment Name *
+                      Apartment / Society Name *
                     </label>
                     <input
                       type="text"
@@ -725,11 +859,14 @@ export function AccountPage() {
                       maxLength={120}
                       value={addrApartment}
                       onChange={(e) => setAddrApartment(e.target.value)}
+                      placeholder="e.g., Brigade Eldorado / Prestige Finsbury Park / Godrej Ananda"
                       className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-zinc-700 mb-1">Tower/Block</label>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Tower / Block
+                    </label>
                     <input
                       type="text"
                       maxLength={60}
@@ -738,23 +875,84 @@ export function AccountPage() {
                       className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-zinc-700 mb-1">Flat No.</label>
-                    <input
-                      type="text"
-                      maxLength={40}
-                      value={addrFlat}
-                      onChange={(e) => setAddrFlat(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
-                    />
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                        Floor No.
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={30}
+                        value={addrFloor}
+                        onChange={(e) => setAddrFloor(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                        Flat / House No.
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={addrFlat}
+                        onChange={(e) => setAddrFlat(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
+                      />
+                    </div>
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-zinc-700 mb-1">Landmark</label>
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Nearby Landmark
+                    </label>
                     <input
                       type="text"
                       maxLength={120}
                       value={addrLandmark}
                       onChange={(e) => setAddrLandmark(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Preferred Handoff
+                    </label>
+                    <select
+                      value={addrPreferredMode}
+                      onChange={(e) =>
+                        setAddrPreferredMode(
+                          e.target.value === 'main_gate' ? 'main_gate' : 'doorstep'
+                        )
+                      }
+                      className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
+                    >
+                      <option value="doorstep">Doorstep Delivery</option>
+                      <option value="main_gate">Main Gate Delivery</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Complete Delivery Address
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={addrCompleteAddress}
+                      onChange={(e) => setAddrCompleteAddress(e.target.value)}
+                      placeholder="Road, sector, phase, Bagalur, Bengaluru"
+                      className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Delivery Instructions (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={addrInstructions}
+                      onChange={(e) => setAddrInstructions(e.target.value)}
+                      placeholder="Call on arrival, security gate code, leave with guard, etc."
                       className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
                     />
                   </div>
@@ -802,28 +1000,30 @@ export function AccountPage() {
                           </div>
                           <div>
                             <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                              Zone
+                              Delivery Area / Location
                             </label>
                             <select
-                              value={editCommunity}
-                              onChange={(e) => {
-                                const val = e.target.value as CommunityType;
-                                setEditCommunity(val);
-                                if (val === 'brigade_eldorado') {
-                                  setEditApartment('Brigade Eldorado');
-                                }
-                              }}
+                              value={editLocationId}
+                              onChange={(e) => handleSelectEditLocation(e.target.value)}
                               className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
                             >
-                              <option value="brigade_eldorado">Within Brigade Eldorado</option>
-                              <option value="outside_eldorado">
-                                Outside Brigade Eldorado (Main Gate)
-                              </option>
+                              {deliveryLocations
+                                .filter((loc) => loc.enabled)
+                                .map((loc) => (
+                                  <option key={loc.id} value={loc.id}>
+                                    {loc.name}
+                                  </option>
+                                ))}
+                              {deliverySettings.otherNearbyEnabled && (
+                                <option value={OTHER_NEARBY_LOCATION_ID}>
+                                  {deliverySettings.otherNearbyLabel}
+                                </option>
+                              )}
                             </select>
                           </div>
                           <div className="sm:col-span-2">
                             <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                              Apartment Name *
+                              Apartment / Society Name *
                             </label>
                             <input
                               type="text"
@@ -836,7 +1036,7 @@ export function AccountPage() {
                           </div>
                           <div>
                             <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                              Tower/Block
+                              Tower / Block
                             </label>
                             <input
                               type="text"
@@ -846,27 +1046,82 @@ export function AccountPage() {
                               className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
                             />
                           </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                                Floor No.
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={30}
+                                value={editFloor}
+                                onChange={(e) => setEditFloor(e.target.value)}
+                                className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                                Flat / House No.
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={40}
+                                value={editFlat}
+                                onChange={(e) => setEditFlat(e.target.value)}
+                                className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
+                              />
+                            </div>
+                          </div>
                           <div>
                             <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                              Flat No.
-                            </label>
-                            <input
-                              type="text"
-                              maxLength={40}
-                              value={editFlat}
-                              onChange={(e) => setEditFlat(e.target.value)}
-                              className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
-                            />
-                          </div>
-                          <div className="sm:col-span-2">
-                            <label className="block text-xs font-semibold text-zinc-700 mb-1">
-                              Landmark
+                              Nearby Landmark
                             </label>
                             <input
                               type="text"
                               maxLength={120}
                               value={editLandmark}
                               onChange={(e) => setEditLandmark(e.target.value)}
+                              className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                              Preferred Handoff
+                            </label>
+                            <select
+                              value={editPreferredMode}
+                              onChange={(e) =>
+                                setEditPreferredMode(
+                                  e.target.value === 'main_gate' ? 'main_gate' : 'doorstep'
+                                )
+                              }
+                              className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
+                            >
+                              <option value="doorstep">Doorstep Delivery</option>
+                              <option value="main_gate">Main Gate Delivery</option>
+                            </select>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                              Complete Delivery Address
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={240}
+                              value={editCompleteAddress}
+                              onChange={(e) => setEditCompleteAddress(e.target.value)}
+                              className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                              Delivery Instructions (Optional)
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={240}
+                              value={editInstructions}
+                              onChange={(e) => setEditInstructions(e.target.value)}
                               className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg text-xs"
                             />
                           </div>
@@ -893,16 +1148,29 @@ export function AccountPage() {
                         <div className="text-xs space-y-1">
                           <p className="font-semibold text-zinc-900">
                             {addr.label} ·{' '}
-                            {addr.community === 'brigade_eldorado'
-                              ? 'Within Brigade Eldorado'
-                              : 'Outside Brigade Eldorado (Main Gate Only)'}
+                            {addr.deliveryLocationName ||
+                              (addr.community === 'brigade_eldorado'
+                                ? 'Brigade Eldorado'
+                                : 'Nearby Community')}
+                            {addr.preferredDeliveryMode
+                              ? ` (${formatDeliveryModeLabel(addr.preferredDeliveryMode)})`
+                              : ''}
                           </p>
                           <p className="text-zinc-600">
                             {addr.apartmentName}
                             {addr.blockOrTower ? `, ${addr.blockOrTower}` : ''}
+                            {addr.floorNumber ? `, Floor ${addr.floorNumber}` : ''}
                             {addr.flatNumber ? `, Flat ${addr.flatNumber}` : ''}
                             {addr.landmark ? ` (${addr.landmark})` : ''}
                           </p>
+                          {addr.completeAddress && (
+                            <p className="text-[11px] text-zinc-500">{addr.completeAddress}</p>
+                          )}
+                          {addr.deliveryInstructions && (
+                            <p className="text-[11px] text-amber-800">
+                              Instructions: {addr.deliveryInstructions}
+                            </p>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <button

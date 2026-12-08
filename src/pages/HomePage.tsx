@@ -7,6 +7,7 @@ import {
   SiteMediaDisplay,
   preloadHeroImage,
 } from '../components/BrandLogo';
+import { AdvertisingPartnersSection } from '../components/AdvertisingPartnersSection';
 import { FssaiLicenceSection } from '../components/FssaiLicenceSection';
 import { QualityPhilosophySection } from '../components/QualityPhilosophySection';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
@@ -409,6 +410,9 @@ export function HomePage() {
           </div>
         </div>
       </section>
+
+      {/* OUR ADVERTISING PARTNERS (Single Dedicated Partner Banner Section) */}
+      <AdvertisingPartnersSection />
 
       {/* FSSAI Food Licence (Logo & Number Only) */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-8">
