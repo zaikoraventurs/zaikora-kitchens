@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import {
@@ -86,8 +85,8 @@ import type {
 
 dotenv.config();
 
-const SERVER_FILE = import.meta?.url ? fileURLToPath(import.meta.url) : '';
-const SERVER_DIR = SERVER_FILE ? path.dirname(SERVER_FILE) : process.cwd();
+const SERVER_DIR =
+  typeof __dirname === 'string' && __dirname ? __dirname : process.cwd();
 
 if (process.env.NODE_ENV !== 'production') {
   const localEnvCandidates = [

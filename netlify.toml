@@ -5,6 +5,7 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  SECRETS_SCAN_OMIT_KEYS = "RAZORPAY_KEY_ID,VITE_RAZORPAY_KEY_ID"
 
 [functions]
   node_bundler = "esbuild"

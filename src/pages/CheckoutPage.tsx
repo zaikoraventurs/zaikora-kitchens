@@ -2528,7 +2528,7 @@ export function CheckoutPage() {
                 <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start gap-2.5">
                   <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                   <span>
-                    Razorpay keys (<code>RAZORPAY_KEY_ID</code>, <code>RAZORPAY_KEY_SECRET</code>) are not configured on this deployed server yet. Add them in your hosting Environment Variables / Secrets and redeploy to enable payments.
+                    Online payment gateway credentials are not active on this server yet. Please contact support or try again shortly.
                   </span>
                 </div>
               )}
