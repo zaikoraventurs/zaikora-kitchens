@@ -97,9 +97,15 @@ export function FoodImage({
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const retryTimerRef = useRef<number | null>(null);
+  const handledErrorUrlRef = useRef<string | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    handledErrorUrlRef.current = null;
     setCandidateIndex(0);
     setRetryAttempt(0);
     setLoaded(false);
@@ -107,6 +113,7 @@ export function FoodImage({
     return () => {
       if (retryTimerRef.current !== null) {
         window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
       }
     };
   }, [candidateKey]);
@@ -115,12 +122,22 @@ export function FoodImage({
   const activeUrl = activeBaseUrl ? appendRetryParam(activeBaseUrl, retryAttempt) : '';
 
   const handleImageError = () => {
+    if (!activeUrl || handledErrorUrlRef.current === activeUrl) {
+      return;
+    }
+    handledErrorUrlRef.current = activeUrl;
     setLoaded(false);
+
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
 
     if (retryAttempt < 2) {
       const nextRetry = retryAttempt + 1;
       const delayMs = nextRetry === 1 ? 550 : 1400;
       retryTimerRef.current = window.setTimeout(() => {
+        retryTimerRef.current = null;
         setRetryAttempt(nextRetry);
       }, delayMs);
       return;
@@ -132,7 +149,7 @@ export function FoodImage({
       return;
     }
 
-    console.error(`[ZAIKORA Media] Image failed to load for "${alt}": ${activeBaseUrl || src || 'missing URL'}`);
+    console.warn(`[ZAIKORA Media] Image failed to load for "${alt}": ${activeBaseUrl || src || 'missing URL'}`);
     reportMediaError(activeBaseUrl || src || '', 'image', alt, 'load');
     setFailed(true);
   };
@@ -140,14 +157,9 @@ export function FoodImage({
   useEffect(() => {
     const img = imgRef.current;
     if (!img) return;
-    if (img.complete) {
-      if (img.naturalWidth > 0) {
-        setLoaded(true);
-      } else {
-        handleImageError();
-      }
+    if (img.complete && img.naturalWidth > 0) {
+      setLoaded(true);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeUrl]);
 
   if (!activeUrl || failed) {
@@ -174,6 +186,7 @@ export function FoodImage({
         />
       )}
       <img
+        key={activeUrl}
         ref={imgRef}
         src={activeUrl}
         alt={alt}

@@ -30,7 +30,6 @@ import {
   BRAND_NAME,
   COLLECTION_NOTICE,
   DEFAULT_SETTINGS,
-  DELIVERY_RULES,
   normalizeCheckoutCharge,
 } from '../data/catalog';
 import { buildUnexpectedApiResponseError, parseApiResponse } from '../lib/api';
@@ -260,7 +259,6 @@ export function CheckoutPage() {
   const [completeAddress, setCompleteAddress] = useState('');
   const [deliveryInstructions, setDeliveryInstructions] = useState('');
   const [saveAddressForFuture, setSaveAddressForFuture] = useState(true);
-  const [deliveryRuleAck, setDeliveryRuleAck] = useState(false);
 
   const [couponInput, setCouponInput] = useState(appliedCoupon?.code || '');
   const [couponMessage, setCouponMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
@@ -717,11 +715,6 @@ export function CheckoutPage() {
             deliveryMode: resolvedMode,
           }) || snapApartmentName;
       }
-    }
-
-    if (!deliveryRuleAck) {
-      setCheckoutError('Please acknowledge the delivery and collection rules before proceeding.');
-      return;
     }
 
     setSubmitting(true);
@@ -1626,8 +1619,6 @@ export function CheckoutPage() {
         setDeliveryInstructions={setDeliveryInstructions}
         saveAddressForFuture={saveAddressForFuture}
         setSaveAddressForFuture={setSaveAddressForFuture}
-        deliveryRuleAck={deliveryRuleAck}
-        setDeliveryRuleAck={setDeliveryRuleAck}
         couponInput={couponInput}
         setCouponInput={setCouponInput}
         couponMessage={couponMessage}
@@ -2349,29 +2340,6 @@ export function CheckoutPage() {
                     className="w-full px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm font-mono tabular-nums"
                   />
                 </div>
-              </div>
-
-              {/* Mandatory Delivery & Collection Rules Display */}
-              <div className="p-4 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2.5">
-                <p className="text-xs font-bold text-zinc-900 uppercase tracking-wider">
-                  Delivery &amp; Collection Rules
-                </p>
-                <ul className="space-y-1 text-xs text-zinc-700">
-                  {DELIVERY_RULES.map((rule) => (
-                    <li key={rule}>• {rule}</li>
-                  ))}
-                </ul>
-                <label className="flex items-start gap-2.5 pt-2 border-t border-zinc-200 text-xs font-medium text-zinc-900 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={deliveryRuleAck}
-                    onChange={(e) => setDeliveryRuleAck(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    I understand and accept the ZAIKORA KITCHENS delivery, society access, and collection rules.
-                  </span>
-                </label>
               </div>
             </section>
           </div>

@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { StockNoticeBanner } from '../StockNoticeBanner';
 import { useApp } from '../../context/AppContext';
-import { COLLECTION_NOTICE, DELIVERY_RULES } from '../../data/catalog';
+import { COLLECTION_NOTICE } from '../../data/catalog';
 import {
   formatDeliveryModeLabel,
   OTHER_NEARBY_LOCATION_ID,
@@ -83,8 +83,6 @@ interface MobileCheckoutViewProps {
   setDeliveryInstructions: (val: string) => void;
   saveAddressForFuture: boolean;
   setSaveAddressForFuture: (val: boolean) => void;
-  deliveryRuleAck: boolean;
-  setDeliveryRuleAck: (val: boolean) => void;
   couponInput: string;
   setCouponInput: (val: string) => void;
   couponMessage: { type: 'ok' | 'err'; text: string } | null;
@@ -132,8 +130,6 @@ export function MobileCheckoutView({
   setDeliveryInstructions,
   saveAddressForFuture,
   setSaveAddressForFuture,
-  deliveryRuleAck,
-  setDeliveryRuleAck,
   couponInput,
   setCouponInput,
   couponMessage,
@@ -1287,29 +1283,6 @@ export function MobileCheckoutView({
                     <span>{deliveryEvaluation.reason}</span>
                   </div>
                 )}
-
-                {/* Delivery & Collection Rules */}
-                <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2">
-                  <p className="text-[11px] font-bold text-zinc-900 uppercase tracking-wider">
-                    Delivery &amp; Collection Rules
-                  </p>
-                  <ul className="space-y-1 text-[11px] text-zinc-700">
-                    {DELIVERY_RULES.map((rule) => (
-                      <li key={rule}>• {rule}</li>
-                    ))}
-                  </ul>
-                  <label className="flex items-start gap-2.5 pt-2 border-t border-zinc-200 text-xs font-medium text-zinc-900 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={deliveryRuleAck}
-                      onChange={(e) => setDeliveryRuleAck(e.target.checked)}
-                      className="mt-0.5 shrink-0"
-                    />
-                    <span>
-                      I accept the ZAIKORA KITCHENS delivery, society access, and collection rules.
-                    </span>
-                  </label>
-                </div>
               </section>
 
               {/* Step 3: Compact Items Review */}
