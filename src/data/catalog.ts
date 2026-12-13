@@ -18,6 +18,7 @@ export const BIRYANI_TANDOORI_IMAGE_URL = '/src/assets/images/chicken_jeera_samb
 export const CHICKEN_TIKKA_BIRYANI_IMAGE_URL = '/src/assets/images/chicken_tikka_biryani_boneless_1797144141921.jpg';
 export const TANDOORI_STRIPS_IMAGE_URL = '/src/assets/images/food_tandoori_strips_1795631353640.jpg';
 export const PERI_PERI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_periperi_strips_1795667455294.jpg';
+export const CHICKEN_HARIYALI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_hariyali_strips_1797144926914.jpg';
 export const WHITE_RICE_IMAGE_URL = '/src/assets/images/plain_white_rice_1795667454574.jpg';
 export const CHICKEN_TANDOORI_MASALA_IMAGE_URL = '/src/assets/images/chicken_tandoori_masala_1795667456366.jpg';
 export const CHAPATI_IMAGE_URL = '/src/assets/images/plain_wheat_chapati_1795667456286.jpg';
@@ -70,6 +71,7 @@ const NO_THUMB_IMAGES = new Set([
   'brownie_bites_dip_1796117671453',
   'chocolate_truffle_cake_1796117671116',
   'chicken_tikka_biryani_boneless_1797144141921',
+  'chicken_hariyali_strips_1797144926914',
 ]);
 
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
@@ -111,6 +113,9 @@ export function getDishAuthenticDefaultImage(
   }
   if (lowerId === 'chicken-peri-peri-strips' || lowerName.includes('peri peri strip')) {
     return PERI_PERI_STRIPS_IMAGE_URL;
+  }
+  if (lowerId === 'chicken-hariyali-strips' || lowerName.includes('hariyali strip')) {
+    return CHICKEN_HARIYALI_STRIPS_IMAGE_URL;
   }
 
   // Main Course
@@ -639,6 +644,18 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     imageUrl: PERI_PERI_STRIPS_IMAGE_URL,
     available: true,
     sortOrder: 2,
+  },
+  {
+    id: 'chicken-hariyali-strips',
+    name: 'Chicken Hariyali Strips',
+    category: 'Starters',
+    quantityLabel: '6 pieces',
+    originalPrice: 240,
+    prepTimeMinutes: 25,
+    description: 'Tender chicken strips marinated in fresh mint, coriander, and green chilli hariyali spices, seared golden with smoky char marks.',
+    imageUrl: CHICKEN_HARIYALI_STRIPS_IMAGE_URL,
+    available: true,
+    sortOrder: 3,
   },
 
   // Main Course – Lunch & Dinner

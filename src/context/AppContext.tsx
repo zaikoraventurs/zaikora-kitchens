@@ -792,15 +792,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const foodMenu = useMemo(() => {
     const deletedSet = new Set(settings.deletedFoodIds || []);
-    const mainCourseOrder = new Map<string, number>([
+    const menuOrderOverrides = new Map<string, number>([
+      ['chicken-tandoori-strips', 1],
+      ['chicken-peri-peri-strips', 2],
+      ['chicken-hariyali-strips', 2.5],
       ['chicken-biryani', 3],
-      ['chicken-tikka-biryani', 4],
-      ['chicken-tandoori-masala', 5],
-      ['chapati', 6],
-      ['white-rice-main', 7],
+      ['chicken-tikka-biryani', 3.5],
+      ['chicken-tandoori-masala', 4],
+      ['chapati', 5],
+      ['white-rice-main', 6],
     ]);
     const getSortKey = (item: FoodMenuItem) =>
-      mainCourseOrder.get(item.id) ?? item.sortOrder;
+      menuOrderOverrides.get(item.id) ?? item.sortOrder;
 
     const baseList = (
       firestoreFoodMenu.length > 0
