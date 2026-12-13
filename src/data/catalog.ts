@@ -15,6 +15,7 @@ export const OFFICIAL_LOGO_URL = '/assets/aistudio/zarik_3ef177e8.jpeg';
 
 export const HERO_IMAGE_URL = '/src/assets/images/hero_zaikora_spread_1795258915804.jpg';
 export const BIRYANI_TANDOORI_IMAGE_URL = '/src/assets/images/chicken_jeera_samba_biryani_1795700222756.jpg';
+export const CHICKEN_TIKKA_BIRYANI_IMAGE_URL = '/src/assets/images/chicken_tikka_biryani_boneless_1797144141921.jpg';
 export const TANDOORI_STRIPS_IMAGE_URL = '/src/assets/images/food_tandoori_strips_1795631353640.jpg';
 export const PERI_PERI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_periperi_strips_1795667455294.jpg';
 export const WHITE_RICE_IMAGE_URL = '/src/assets/images/plain_white_rice_1795667454574.jpg';
@@ -68,6 +69,7 @@ const NO_THUMB_IMAGES = new Set([
   'hero_zaikora_spread_1795258915804',
   'brownie_bites_dip_1796117671453',
   'chocolate_truffle_cake_1796117671116',
+  'chicken_tikka_biryani_boneless_1797144141921',
 ]);
 
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
@@ -112,6 +114,9 @@ export function getDishAuthenticDefaultImage(
   }
 
   // Main Course
+  if (lowerId === 'chicken-tikka-biryani' || lowerName.includes('tikka biryani')) {
+    return CHICKEN_TIKKA_BIRYANI_IMAGE_URL;
+  }
   if (lowerId === 'chicken-biryani' || lowerName.includes('biryani')) {
     return BIRYANI_TANDOORI_IMAGE_URL;
   }
@@ -650,14 +655,14 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     sortOrder: 3,
   },
   {
-    id: 'white-rice-main',
-    name: 'White Rice',
+    id: 'chicken-tikka-biryani',
+    name: 'Chicken Tikka Biryani',
     category: 'Main Course – Lunch & Dinner',
-    quantityLabel: '1 plate',
-    originalPrice: 60,
-    prepTimeMinutes: 20,
-    description: 'Steamed fluffy white rice prepared fresh to order.',
-    imageUrl: WHITE_RICE_IMAGE_URL,
+    quantityLabel: '3 boneless pieces',
+    originalPrice: 180,
+    prepTimeMinutes: 60,
+    description: 'Fragrant short-grain jeera samba rice layered with 3 smoky, flame-charred boneless chicken tikka pieces and caramelized onions.',
+    imageUrl: CHICKEN_TIKKA_BIRYANI_IMAGE_URL,
     available: true,
     sortOrder: 4,
   },
@@ -684,6 +689,18 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     imageUrl: CHAPATI_IMAGE_URL,
     available: true,
     sortOrder: 6,
+  },
+  {
+    id: 'white-rice-main',
+    name: 'White Rice',
+    category: 'Main Course – Lunch & Dinner',
+    quantityLabel: '1 plate',
+    originalPrice: 60,
+    prepTimeMinutes: 20,
+    description: 'Steamed fluffy white rice prepared fresh to order.',
+    imageUrl: WHITE_RICE_IMAGE_URL,
+    available: true,
+    sortOrder: 7,
   },
 
   // Seafood Specials

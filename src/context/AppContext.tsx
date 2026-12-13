@@ -792,6 +792,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const foodMenu = useMemo(() => {
     const deletedSet = new Set(settings.deletedFoodIds || []);
+    const mainCourseOrder = new Map<string, number>([
+      ['chicken-biryani', 3],
+      ['chicken-tikka-biryani', 4],
+      ['chicken-tandoori-masala', 5],
+      ['chapati', 6],
+      ['white-rice-main', 7],
+    ]);
+    const getSortKey = (item: FoodMenuItem) =>
+      mainCourseOrder.get(item.id) ?? item.sortOrder;
+
     const baseList = (
       firestoreFoodMenu.length > 0
         ? [
@@ -799,7 +809,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ...INITIAL_FOOD_MENU.filter(
               (canonical) => !firestoreFoodMenu.some((item) => item.id === canonical.id)
             ),
-          ].sort((a, b) => a.sortOrder - b.sortOrder)
+          ].sort((a, b) => getSortKey(a) - getSortKey(b))
         : INITIAL_FOOD_MENU
     ).filter((item) => !deletedSet.has(item.id));
 
