@@ -49,6 +49,7 @@ export const BENTO_CAKE_IMAGE_URL = '/src/assets/images/single_bento_cake_179566
 export const CAKE_SICLES_IMAGE_URL = '/src/assets/images/chocolate_cake_sicles_1795667555228.jpg';
 export const CUSTOM_PARTY_CAKE_IMAGE_URL = '/src/assets/images/bespoke_party_cake_1795667583679.jpg';
 export const BROWNIE_BITES_DIP_IMAGE_URL = '/src/assets/images/brownie_bites_dip_1796117671453.jpg';
+export const CHOCO_LAVA_CAKE_IMAGE_URL = '/src/assets/images/choco_lava_cake_1797165199282.jpg';
 export const CHOCOLATE_TRUFFLE_CAKE_IMAGE_URL = '/src/assets/images/chocolate_truffle_cake_1796117671116.jpg';
 
 const LEGACY_SEED_IMAGE_URLS = new Set([
@@ -72,6 +73,7 @@ const NO_THUMB_IMAGES = new Set([
   'chocolate_truffle_cake_1796117671116',
   'chicken_tikka_biryani_boneless_1797144141921',
   'chicken_hariyali_strips_1797144926914',
+  'choco_lava_cake_1797165199282',
 ]);
 
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
@@ -204,6 +206,9 @@ export function getDishAuthenticDefaultImage(
   }
 
   // Desserts
+  if (lowerId === 'choco-lava-cake' || lowerName.includes('lava cake') || lowerName.includes('chocolava')) {
+    return CHOCO_LAVA_CAKE_IMAGE_URL;
+  }
   if (lowerId === 'brownie-bites-with-chocolate-dip' || lowerName.includes('brownie bites')) {
     return BROWNIE_BITES_DIP_IMAGE_URL;
   }
@@ -986,6 +991,19 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     imageUrl: BROWNIE_BITES_DIP_IMAGE_URL,
     available: true,
     sortOrder: 27,
+  },
+  {
+    id: 'choco-lava-cake',
+    name: 'Choco Lava Cake',
+    category: 'Desserts',
+    categories: ['Desserts', 'Cakes'],
+    quantityLabel: '1 piece',
+    originalPrice: 60,
+    prepTimeMinutes: 20,
+    description: 'Warm, rich dark chocolate cake baked fresh with a glossy molten chocolate ganache center.',
+    imageUrl: CHOCO_LAVA_CAKE_IMAGE_URL,
+    available: true,
+    sortOrder: 28,
   },
 ];
 

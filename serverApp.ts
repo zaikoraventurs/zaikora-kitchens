@@ -55,6 +55,8 @@ import {
   verifyRazorpayPaymentViaApi,
 } from './serverSecurity.ts';
 import {
+  COLLECTION_READY_MESSAGE,
+  DELIVERY_TRANSIT_MESSAGE,
   ORDER_ACCEPTED_NOTIFICATION_MESSAGE,
   ORDER_REJECTED_NOTIFICATION_MESSAGE,
   PAYMENT_VERIFIED_UPDATE_PENDING_MESSAGE,
@@ -5872,6 +5874,230 @@ export function createApiApp(): express.Express {
       orderId,
       status: 'CONFIRMED',
       estimatedPrepMinutes: prepMinutes,
+    });
+  });
+
+  app.post('/api/admin/orders/:orderId/status', async (req, res) => {
+    const auth = await verifyAdminDualAuth(req, res);
+    if (!auth) return;
+
+    const orderId = req.params.orderId;
+    if (!SAFE_ID_REGEX.test(orderId)) {
+      res.status(400).json({ ok: false, error: 'Invalid orderId.' });
+      return;
+    }
+
+    const ALLOWED_STAGE_STATUSES = new Set([
+      'CONFIRMED',
+      'PREPARING',
+      'READY',
+      'OUT FOR DELIVERY',
+      'READY FOR COLLECTION',
+      'DELIVERED',
+      'COLLECTED',
+      'Confirmed',
+      'Preparing',
+      'Ready',
+      'Out for Delivery',
+      'Ready for Collection',
+      'Delivered',
+      'Collected',
+    ]);
+
+    const { status, estimatedPrepMinutes, readySoonerNotice } = (req.body || {}) as {
+      status?: unknown;
+      estimatedPrepMinutes?: unknown;
+      readySoonerNotice?: unknown;
+    };
+
+    const targetStatus = typeof status === 'string' ? status.trim() : '';
+    if (!ALLOWED_STAGE_STATUSES.has(targetStatus)) {
+      res.status(400).json({
+        ok: false,
+        error: `Invalid order status "${targetStatus || '(empty)'}".`,
+      });
+      return;
+    }
+
+    const serviceToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    const writeToken = serviceToken || auth.fbToken;
+    const { docRoot } = getFirestorePaths();
+
+    const clampPrepMinutes = (val: unknown, fallback = 30): number => {
+      const n = Number(val);
+      if (Number.isFinite(n) && n >= 1) {
+        return Math.min(1440, Math.max(1, Math.round(n)));
+      }
+      const fb = Number(fallback);
+      if (Number.isFinite(fb) && fb >= 1) {
+        return Math.min(1440, Math.max(1, Math.round(fb)));
+      }
+      return 30;
+    };
+
+    let commitOk = false;
+    let commitErr = '';
+    let finalPrepMinutes = 30;
+    let finalNotice = '';
+    let customerId = '';
+    let statusNote = `Updated to ${targetStatus}`;
+    if (targetStatus === 'OUT FOR DELIVERY' || targetStatus === 'Out for Delivery') {
+      statusNote = DELIVERY_TRANSIT_MESSAGE;
+    } else if (targetStatus === 'READY FOR COLLECTION' || targetStatus === 'Ready for Collection') {
+      statusNote = COLLECTION_READY_MESSAGE;
+    }
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const orderDoc = await fsGetDocument(writeToken, `orders/${encodeURIComponent(orderId)}`);
+      if (!orderDoc.ok) {
+        res.status(orderDoc.status === 404 ? 404 : 502).json({
+          ok: false,
+          error: orderDoc.status === 404 ? 'Order not found.' : (orderDoc.error || 'Unable to load order.'),
+        });
+        return;
+      }
+
+      const order = orderDoc.data;
+      if (
+        order.adminRejected === true ||
+        order.status === 'REJECTED' ||
+        order.status === 'Cancelled' ||
+        order.status === 'REFUNDED' ||
+        order.status === 'REFUND PROCESSING'
+      ) {
+        res.status(409).json({
+          ok: false,
+          error: 'This order was already rejected or closed.',
+        });
+        return;
+      }
+      if (order.adminAccepted !== true) {
+        res.status(400).json({
+          ok: false,
+          error: 'Accept and confirm this order before advancing kitchen stages.',
+        });
+        return;
+      }
+      if (order.paymentStatus !== 'successful' && order.paymentStatus !== 'verified') {
+        res.status(400).json({
+          ok: false,
+          error: `Only paid orders can advance stages (payment status: "${String(order.paymentStatus || 'pending')}").`,
+        });
+        return;
+      }
+
+      customerId = String(order.customerId || '');
+      finalPrepMinutes = clampPrepMinutes(estimatedPrepMinutes, Number(order.estimatedPrepMinutes || 30));
+      const cleanNotice =
+        typeof readySoonerNotice === 'string' && readySoonerNotice.trim()
+          ? readySoonerNotice.trim().slice(0, 200)
+          : typeof order.readySoonerNotice === 'string' && order.readySoonerNotice.trim()
+            ? order.readySoonerNotice.trim().slice(0, 200)
+            : '';
+      finalNotice = cleanNotice;
+
+      const orderMask = ['status', 'estimatedPrepMinutes'];
+      const orderFields: Record<string, unknown> = {
+        status: { stringValue: targetStatus },
+        estimatedPrepMinutes: { integerValue: String(finalPrepMinutes) },
+      };
+      if (cleanNotice) {
+        orderMask.push('readySoonerNotice');
+        orderFields.readySoonerNotice = { stringValue: cleanNotice };
+      }
+
+      const commitRes = await fsCommitWrites(writeToken, [
+        {
+          currentDocument: orderDoc.updateTime
+            ? { updateTime: orderDoc.updateTime }
+            : { exists: true },
+          updateMask: { fieldPaths: orderMask },
+          update: {
+            name: `${docRoot}/orders/${orderId}`,
+            fields: orderFields,
+          },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+      ]);
+
+      if (commitRes.ok) {
+        commitOk = true;
+        const ts = Date.now() + attempt;
+        const histId = `hist_${ts}`;
+        const stage2Writes: Array<Record<string, unknown>> = [
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/orders/${orderId}/status_history/${histId}`,
+              fields: {
+                id: { stringValue: histId },
+                orderId: { stringValue: orderId },
+                customerId: { stringValue: customerId },
+                status: { stringValue: targetStatus },
+                note: { stringValue: statusNote },
+                updatedBy: { stringValue: auth.adminSession.uid },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ];
+        if (customerId) {
+          const notifId = `notif_${ts}`;
+          stage2Writes.push({
+            currentDocument: { exists: false },
+            update: {
+              name: `${docRoot}/customers/${customerId}/notifications/${notifId}`,
+              fields: {
+                id: { stringValue: notifId },
+                customerId: { stringValue: customerId },
+                orderId: { stringValue: orderId },
+                title: { stringValue: targetStatus },
+                message: { stringValue: statusNote },
+                smsSent: { booleanValue: false },
+                smsStatusDetail: { stringValue: 'Live in-website order notification delivered.' },
+                read: { booleanValue: false },
+              },
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+        await Promise.allSettled(
+          stage2Writes.map((w) => fsCommitWrites(writeToken, [w]))
+        );
+        break;
+      }
+
+      if ((commitRes.status === 409 || commitRes.status === 412) && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 45 + attempt * 50));
+        continue;
+      }
+      commitErr = commitRes.error || `HTTP ${commitRes.status}`;
+      break;
+    }
+
+    if (!commitOk) {
+      res.status(502).json({
+        ok: false,
+        error: `Unable to update order status in Firestore: ${commitErr || 'commit error'}`,
+      });
+      return;
+    }
+
+    updateIdempotentStatus(orderId, { status: targetStatus });
+    logAdminAuditAction({
+      req,
+      adminUid: auth.adminSession.uid,
+      action: 'UPDATE_ORDER_STATUS',
+      target: orderId,
+      details: `Status changed to ${targetStatus} (prep ${finalPrepMinutes}m)`,
+    });
+
+    res.json({
+      ok: true,
+      orderId,
+      status: targetStatus,
+      estimatedPrepMinutes: finalPrepMinutes,
+      readySoonerNotice: finalNotice || undefined,
     });
   });
 

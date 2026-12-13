@@ -192,6 +192,8 @@ export function AdminDashboardPage() {
   const [rejectReasonInput, setRejectReasonInput] = useState('');
   const [orderItemsCache, setOrderItemsCache] = useState<Record<string, OrderItemRecord[]>>({});
   const [togglingRestaurantStatus, setTogglingRestaurantStatus] = useState(false);
+  const [updatingStatusOrderIds, setUpdatingStatusOrderIds] = useState<Record<string, string | null>>({});
+  const [orderStatusError, setOrderStatusError] = useState<{ orderId: string; message: string } | null>(null);
 
   const {
     allOrders,
@@ -723,7 +725,11 @@ export function AdminDashboardPage() {
   };
 
   const handleUpdateOrderStatus = async (order: OrderRecord, newStatus: OrderStatus) => {
-    if (!user) return;
+    if (!user) {
+      showNotice('Admin session not ready. Please sign in again.');
+      return;
+    }
+    if (updatingStatusOrderIds[order.orderId]) return;
     if (
       order.adminAccepted !== true ||
       (order.paymentStatus !== 'successful' && order.paymentStatus !== 'verified')
@@ -731,59 +737,70 @@ export function AdminDashboardPage() {
       showNotice('Only paid and Admin-accepted orders can advance through kitchen stages.');
       return;
     }
+
+    setOrderStatusError((prev) => (prev?.orderId === order.orderId ? null : prev));
+    setUpdatingStatusOrderIds((prev) => ({ ...prev, [order.orderId]: newStatus }));
+
     try {
       const prepEdit = prepEdits[order.orderId];
-      const prepMinutes = prepEdit?.minutes || order.estimatedPrepMinutes;
-      const readySoonerNotice = prepEdit?.note?.trim() || order.readySoonerNotice || '';
+      const rawMinutes = Number(prepEdit?.minutes ?? order.estimatedPrepMinutes ?? 30);
+      const prepMinutes = Number.isFinite(rawMinutes) && rawMinutes >= 1
+        ? Math.min(1440, Math.max(1, Math.round(rawMinutes)))
+        : 30;
+      const readySoonerNotice = (prepEdit?.note?.trim() || order.readySoonerNotice || '').slice(0, 200);
 
-      const batch = writeBatch(db);
-      const orderUpdate: Record<string, unknown> = {
+      const payload = {
         status: newStatus,
         estimatedPrepMinutes: prepMinutes,
-        updatedAt: serverTimestamp(),
+        readySoonerNotice: readySoonerNotice || undefined,
       };
-      if (readySoonerNotice) {
-        orderUpdate.readySoonerNotice = readySoonerNotice.slice(0, 200);
+
+      const callStatusEndpoint = async (forceRefresh: boolean) => {
+        const headers = await getAdminApiAuthHeaders(forceRefresh);
+        return fetch(`/api/admin/orders/${encodeURIComponent(order.orderId)}/status`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...headers,
+          },
+          body: JSON.stringify(payload),
+        });
+      };
+
+      let res = await callStatusEndpoint(false);
+      if (res.status === 401) {
+        res = await callStatusEndpoint(true);
       }
-      batch.update(doc(db, 'orders', order.orderId), orderUpdate);
 
-      const histId = `hist_${Date.now()}`;
-      let note = `Updated to ${newStatus}`;
-      if (newStatus === 'OUT FOR DELIVERY' || newStatus === 'Out for Delivery') {
-        note = DELIVERY_TRANSIT_MESSAGE;
+      const data = await res.json().catch(() => ({} as { ok?: boolean; error?: string; status?: string }));
+      if (!res.ok || data.ok === false) {
+        const errMsg =
+          (typeof data.error === 'string' && data.error.trim()) ||
+          `Unable to update order status (HTTP ${res.status}).`;
+        setOrderStatusError({ orderId: order.orderId, message: errMsg });
+        showNotice(`Failed to update ${order.orderId}: ${errMsg}`);
+        return;
       }
-      if (newStatus === 'READY FOR COLLECTION' || newStatus === 'Ready for Collection') {
-        note = COLLECTION_READY_MESSAGE;
-      }
 
-      batch.set(doc(db, 'orders', order.orderId, 'status_history', histId), {
-        id: histId,
-        orderId: order.orderId,
-        customerId: order.customerId,
-        status: newStatus,
-        note,
-        updatedBy: user.uid,
-        createdAt: serverTimestamp(),
-      });
-      await batch.commit();
-
-      const notifId = `notif_${Date.now()}`;
-      await setDoc(doc(db, 'customers', order.customerId, 'notifications', notifId), {
-        id: notifId,
-        customerId: order.customerId,
-        orderId: order.orderId,
-        title: newStatus,
-        message: note,
-        smsSent: false,
-        smsStatusDetail: 'Live in-website order notification delivered.',
-        read: false,
-        createdAt: serverTimestamp(),
-      });
-
-      await recordAdminAudit('UPDATE_ORDER_STATUS', `orders/${order.orderId}`, `Status changed to ${newStatus}`);
+      setOrderStatusError((prev) => (prev?.orderId === order.orderId ? null : prev));
       showNotice(`Order ${order.orderId} updated to "${newStatus}".`);
+
+      try {
+        await recordAdminAudit('UPDATE_ORDER_STATUS', `orders/${order.orderId}`, `Status changed to ${newStatus}`);
+      } catch (auditErr) {
+        console.warn('[ZAIKORA Admin] Audit log write skipped:', auditErr);
+      }
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+      const errMsg = extractFriendlyError(err, 'Network error while updating order status. Please try again.');
+      setOrderStatusError({ orderId: order.orderId, message: errMsg });
+      showNotice(`Failed to update ${order.orderId}: ${errMsg}`);
+    } finally {
+      setUpdatingStatusOrderIds((prev) => {
+        const next = { ...prev };
+        delete next[order.orderId];
+        return next;
+      });
     }
   };
 
@@ -3481,22 +3498,33 @@ export function AdminDashboardPage() {
                             />
                           </div>
                           <div className="lg:col-span-5 flex flex-wrap gap-2">
-                            {nextStages.map((nextStatus) => (
-                              <button
-                                key={nextStatus}
-                                type="button"
-                                onClick={() => handleUpdateOrderStatus(order, nextStatus)}
-                                className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                                  order.status === nextStatus
-                                    ? 'bg-[#E88D14] text-black border-[#E88D14]'
-                                    : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-zinc-100'
-                                }`}
-                              >
-                                {nextStatus}
-                              </button>
-                            ))}
+                            {nextStages.map((nextStatus) => {
+                              const activeTarget = updatingStatusOrderIds[order.orderId];
+                              const isUpdatingThis = activeTarget === nextStatus;
+                              const isUpdatingOrder = Boolean(activeTarget);
+                              return (
+                                <button
+                                  key={nextStatus}
+                                  type="button"
+                                  disabled={isUpdatingOrder}
+                                  onClick={() => handleUpdateOrderStatus(order, nextStatus)}
+                                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                                    order.status === nextStatus
+                                      ? 'bg-[#E88D14] text-black border-[#E88D14]'
+                                      : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-zinc-100'
+                                  }`}
+                                >
+                                  {isUpdatingThis ? 'Updating...' : nextStatus}
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
+                        {orderStatusError?.orderId === order.orderId && (
+                          <div className="px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                            {orderStatusError.message}
+                          </div>
+                        )}
                       </div>
                     ) : order.status === 'PAYMENT PENDING' ||
                       order.status === 'PAYMENT FAILED' ||
