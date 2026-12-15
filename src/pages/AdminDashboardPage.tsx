@@ -172,6 +172,8 @@ export function AdminDashboardPage() {
   const [ordersViewMode, setOrdersViewMode] = useState<'active' | 'deleted'>('active');
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [softDeleteModalTarget, setSoftDeleteModalTarget] = useState<OrderRecord[] | null>(null);
+  const [softDeleteError, setSoftDeleteError] = useState<string>('');
+  const [locallyArchivedDocIds, setLocallyArchivedDocIds] = useState<Record<string, boolean>>({});
   const [permanentDeleteTarget, setPermanentDeleteTarget] = useState<OrderRecord | null>(null);
   const [orderDeleteBusy, setOrderDeleteBusy] = useState(false);
   const [restoringOrderId, setRestoringOrderId] = useState<string | null>(null);
@@ -602,13 +604,21 @@ export function AdminDashboardPage() {
   }, [user, isOperationalAdmin, activeTab, allOrders, orderItemsCache, unacceptedOrderItems]);
 
   const activeOrders = useMemo(
-    () => allOrders.filter((o) => o.isDeleted !== true),
-    [allOrders]
+    () =>
+      allOrders.filter((o) => {
+        const docKey = o.firestoreDocId || o.orderId;
+        return o.adminArchived !== true && o.isDeleted !== true && !locallyArchivedDocIds[docKey];
+      }),
+    [allOrders, locallyArchivedDocIds]
   );
 
   const deletedOrders = useMemo(
-    () => allOrders.filter((o) => o.isDeleted === true),
-    [allOrders]
+    () =>
+      allOrders.filter((o) => {
+        const docKey = o.firestoreDocId || o.orderId;
+        return o.adminArchived === true || o.isDeleted === true || Boolean(locallyArchivedDocIds[docKey]);
+      }),
+    [allOrders, locallyArchivedDocIds]
   );
 
   useEffect(() => {
@@ -864,44 +874,78 @@ export function AdminDashboardPage() {
     if (!user || !softDeleteModalTarget || softDeleteModalTarget.length === 0 || orderDeleteBusy) {
       return;
     }
+    setSoftDeleteError('');
     setOrderDeleteBusy(true);
     try {
       const targets = softDeleteModalTarget;
+      const archivedDocIds: string[] = [];
+      const archivedOrderIds: string[] = [];
+
+      const callArchiveEndpoint = async (docId: string, forceRefresh: boolean) => {
+        const headers = await getAdminApiAuthHeaders(forceRefresh);
+        return fetch(`/api/admin/orders/${encodeURIComponent(docId)}/archive`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...headers,
+          },
+          body: JSON.stringify({}),
+        });
+      };
+
       for (const order of targets) {
-        await ensureOrderArchived(order, user.uid);
-      }
-
-      for (let i = 0; i < targets.length; i += 400) {
-        const chunk = targets.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const order of chunk) {
-          batch.update(doc(db, 'orders', order.orderId), {
-            isDeleted: true,
-            deletedAt: serverTimestamp(),
-            deletedBy: user.uid,
-            updatedAt: serverTimestamp(),
-          });
+        const docId = order.firestoreDocId || order.orderId;
+        let res = await callArchiveEndpoint(docId, false);
+        if (res.status === 401) {
+          res = await callArchiveEndpoint(docId, true);
         }
-        await batch.commit();
+        const data = await res.json().catch(() => ({} as { ok?: boolean; error?: string }));
+        if (!res.ok || data.ok === false) {
+          const errMsg =
+            (typeof data.error === 'string' && data.error.trim()) ||
+            `Unable to remove order ${order.orderId} (HTTP ${res.status}).`;
+          setSoftDeleteError(errMsg);
+          showNotice(errMsg);
+          return;
+        }
+        archivedDocIds.push(docId);
+        archivedOrderIds.push(order.orderId);
       }
 
-      const deletedSet = new Set(targets.map((o) => o.orderId));
+      setLocallyArchivedDocIds((prev) => {
+        const next = { ...prev };
+        for (const id of archivedDocIds) {
+          next[id] = true;
+        }
+        return next;
+      });
+      const deletedSet = new Set(archivedOrderIds);
       setSelectedOrderIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      setSoftDeleteError('');
       setSoftDeleteModalTarget(null);
 
-      await recordAdminAudit(
-        'SOFT_DELETE_ORDERS',
-        targets.length === 1 ? `orders/${targets[0].orderId}` : 'orders/bulk',
-        `Moved ${targets.length} order(s) to Deleted Orders (${targets
-          .slice(0, 10)
-          .map((o) => o.orderId)
-          .join(', ')}${targets.length > 10 ? '...' : ''})`
-      );
       showNotice(
-        `${targets.length} order${targets.length === 1 ? '' : 's'} moved to Deleted Orders. Customer history & payment records remain preserved.`
+        targets.length === 1
+          ? 'Order removed successfully.'
+          : `${targets.length} orders removed successfully.`
       );
+
+      try {
+        await recordAdminAudit(
+          'ARCHIVE_ORDERS',
+          targets.length === 1 ? `orders/${archivedDocIds[0]}` : 'orders/bulk',
+          `Soft-archived ${targets.length} order(s) via adminArchived=true (${archivedOrderIds
+            .slice(0, 10)
+            .join(', ')}${archivedOrderIds.length > 10 ? '...' : ''})`
+        );
+      } catch {
+        // Non-fatal: order archive already committed in Firestore
+      }
     } catch (err) {
-      showNotice(extractFriendlyError(err, 'Unable to delete selected order(s).'));
+      const errMsg = extractFriendlyError(err, 'Unable to remove order. Please try again.');
+      setSoftDeleteError(errMsg);
+      showNotice(errMsg);
     } finally {
       setOrderDeleteBusy(false);
     }
@@ -909,20 +953,50 @@ export function AdminDashboardPage() {
 
   const handleRestoreOrder = async (order: OrderRecord) => {
     if (!user || restoringOrderId) return;
+    const docId = order.firestoreDocId || order.orderId;
     setRestoringOrderId(order.orderId);
     try {
-      await updateDoc(doc(db, 'orders', order.orderId), {
-        isDeleted: false,
-        restoredAt: serverTimestamp(),
-        restoredBy: user.uid,
-        updatedAt: serverTimestamp(),
+      const callRestoreEndpoint = async (forceRefresh: boolean) => {
+        const headers = await getAdminApiAuthHeaders(forceRefresh);
+        return fetch(`/api/admin/orders/${encodeURIComponent(docId)}/restore`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...headers,
+          },
+          body: JSON.stringify({}),
+        });
+      };
+      let res = await callRestoreEndpoint(false);
+      if (res.status === 401) {
+        res = await callRestoreEndpoint(true);
+      }
+      const data = await res.json().catch(() => ({} as { ok?: boolean; error?: string }));
+      if (!res.ok || data.ok === false) {
+        const errMsg =
+          (typeof data.error === 'string' && data.error.trim()) ||
+          `Unable to restore order ${order.orderId} (HTTP ${res.status}).`;
+        showNotice(errMsg);
+        return;
+      }
+
+      setLocallyArchivedDocIds((prev) => {
+        const next = { ...prev };
+        delete next[docId];
+        return next;
       });
-      await recordAdminAudit(
-        'RESTORE_ORDER',
-        `orders/${order.orderId}`,
-        `Restored soft-deleted order ${order.orderId} back to Active Orders`
-      );
       showNotice(`Order ${order.orderId} restored to Active Orders.`);
+
+      try {
+        await recordAdminAudit(
+          'RESTORE_ORDER',
+          `orders/${docId}`,
+          `Restored archived order ${order.orderId} back to Active Orders`
+        );
+      } catch {
+        // Non-fatal
+      }
     } catch (err) {
       showNotice(extractFriendlyError(err, `Unable to restore order ${order.orderId}.`));
     } finally {
@@ -932,7 +1006,7 @@ export function AdminDashboardPage() {
 
   const handleConfirmPermanentDelete = async () => {
     if (!user || !permanentDeleteTarget || orderDeleteBusy) return;
-    if (permanentDeleteTarget.isDeleted !== true) {
+    if (permanentDeleteTarget.adminArchived !== true && permanentDeleteTarget.isDeleted !== true) {
       showNotice('Only orders in Deleted Orders can be permanently deleted.');
       setPermanentDeleteTarget(null);
       return;
@@ -3226,7 +3300,10 @@ export function AdminDashboardPage() {
                         {ordersViewMode === 'active' ? (
                           <button
                             type="button"
-                            onClick={() => setSoftDeleteModalTarget([order])}
+                            onClick={() => {
+                              setSoftDeleteError('');
+                              setSoftDeleteModalTarget([order]);
+                            }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -4915,7 +4992,7 @@ export function AdminDashboardPage() {
                           finalAmount: o.finalAmount,
                           status: o.status,
                           paymentStatus: o.paymentStatus,
-                          archived: o.isDeleted === true,
+                          archived: o.adminArchived === true || o.isDeleted === true,
                         })),
                         ...matchingArchives.map((arch) => ({
                           orderId: arch.orderId,
@@ -5465,10 +5542,10 @@ export function AdminDashboardPage() {
                     : `Delete ${softDeleteModalTarget.length} Selected Orders?`}
                 </h3>
                 <p className="text-xs text-zinc-600 mt-1">
-                  This moves the selected order{softDeleteModalTarget.length === 1 ? '' : 's'} to Deleted Orders and hides them from active KPIs, reports, kitchen alerts, and active customer order lists.
+                  This removes the selected order{softDeleteModalTarget.length === 1 ? '' : 's'} from the Active Orders panel and archives them under Deleted Orders.
                 </p>
                 <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 mt-2.5">
-                  Customer registration, spend totals, order history archive, and Razorpay payment records remain permanently preserved. You can restore anytime from Deleted Orders.
+                  Customer order history, payment records, invoices, GST records, sales reports, and accounting data remain permanently preserved. You can restore anytime from Deleted Orders.
                 </p>
               </div>
             </div>
@@ -5476,7 +5553,7 @@ export function AdminDashboardPage() {
             {softDeleteModalTarget.length > 1 && (
               <div className="max-h-32 overflow-y-auto bg-zinc-50 border border-zinc-200 rounded-lg p-2.5 text-xs space-y-1">
                 {softDeleteModalTarget.map((o) => (
-                  <div key={o.orderId} className="flex justify-between gap-2">
+                  <div key={o.firestoreDocId || o.orderId} className="flex justify-between gap-2">
                     <span className="font-mono font-semibold text-zinc-900">{o.orderId}</span>
                     <span className="text-zinc-600 truncate">
                       {o.customerName} · {formatRupees(o.finalAmount)}
@@ -5486,11 +5563,20 @@ export function AdminDashboardPage() {
               </div>
             )}
 
+            {softDeleteError && (
+              <div className="px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                {softDeleteError}
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 disabled={orderDeleteBusy}
-                onClick={() => setSoftDeleteModalTarget(null)}
+                onClick={() => {
+                  setSoftDeleteError('');
+                  setSoftDeleteModalTarget(null);
+                }}
                 className="px-4 py-2 rounded-lg border border-zinc-300 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
               >
                 Cancel
@@ -5502,7 +5588,7 @@ export function AdminDashboardPage() {
                 className="px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 disabled:opacity-60"
               >
                 {orderDeleteBusy
-                  ? 'Deleting...'
+                  ? 'Removing...'
                   : softDeleteModalTarget.length === 1
                     ? 'Confirm Delete Order'
                     : `Confirm Delete (${softDeleteModalTarget.length})`}

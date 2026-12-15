@@ -801,6 +801,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ['chicken-tandoori-masala', 4],
       ['chapati', 5],
       ['white-rice-main', 6],
+      ['rice-roti-akki-roti', 6.5],
+      ['plain-rice-roti-akki-roti', 6.6],
     ]);
     const getSortKey = (item: FoodMenuItem) =>
       menuOrderOverrides.get(item.id) ?? item.sortOrder;

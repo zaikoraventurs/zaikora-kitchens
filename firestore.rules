@@ -488,6 +488,9 @@ service cloud.firestore {
         && (!('isDeleted' in data) || data.isDeleted is bool)
         && (!('deletedAt' in data) || data.deletedAt is timestamp)
         && (!('deletedBy' in data) || (data.deletedBy is string && data.deletedBy.size() <= 128))
+        && (!('adminArchived' in data) || data.adminArchived is bool)
+        && (!('adminArchivedAt' in data) || data.adminArchivedAt is timestamp)
+        && (!('adminArchivedBy' in data) || (data.adminArchivedBy is string && data.adminArchivedBy.size() <= 128))
         && (!('restoredAt' in data) || data.restoredAt is timestamp)
         && (!('restoredBy' in data) || (data.restoredBy is string && data.restoredBy.size() <= 128));
     }
@@ -518,7 +521,9 @@ service cloud.firestore {
           'adminRejected', 'adminRejectedBy', 'adminRejectedAt', 'rejectionReason',
           'refundId', 'refundStatus', 'refundAmount', 'refundInitiatedAt', 'refundCompletedAt',
           'inventoryDeducted', 'inventoryDeductedAt', 'inventoryRestored', 'inventoryRestoredAt',
-          'isDeleted', 'deletedAt', 'deletedBy', 'restoredAt', 'restoredBy',
+          'isDeleted', 'deletedAt', 'deletedBy',
+          'adminArchived', 'adminArchivedAt', 'adminArchivedBy',
+          'restoredAt', 'restoredBy',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.orderId)
@@ -1072,12 +1077,13 @@ service cloud.firestore {
         && (!('adminRejected' in incoming()) || incoming().adminRejected == false)
         && (!('inventoryDeducted' in incoming()) || incoming().inventoryDeducted == false)
         && (!('isDeleted' in incoming()) || incoming().isDeleted == false)
+        && (!('adminArchived' in incoming()) || incoming().adminArchived == false)
         && !incoming().keys().hasAny([
           'adminAcceptedAt', 'adminAcceptedBy', 'adminRejectedAt', 'adminRejectedBy',
           'refundId', 'refundStatus', 'refundAmount', 'refundInitiatedAt', 'refundCompletedAt',
           'readySoonerNotice', 'rejectionReason', 'paymentVerifiedAt',
           'inventoryDeductedAt', 'inventoryRestored', 'inventoryRestoredAt',
-          'deletedAt', 'deletedBy', 'restoredAt', 'restoredBy'
+          'deletedAt', 'deletedBy', 'adminArchivedAt', 'adminArchivedBy', 'restoredAt', 'restoredBy'
         ])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -1127,7 +1133,9 @@ service cloud.firestore {
                   'adminRejected', 'adminRejectedBy', 'adminRejectedAt', 'rejectionReason',
                   'refundId', 'refundStatus', 'refundAmount', 'refundInitiatedAt', 'refundCompletedAt',
                   'estimatedPrepMinutes', 'prepCalculationMethod', 'readySoonerNotice',
-                  'isDeleted', 'deletedAt', 'deletedBy', 'restoredAt', 'restoredBy', 'updatedAt'
+                  'isDeleted', 'deletedAt', 'deletedBy',
+                  'adminArchived', 'adminArchivedAt', 'adminArchivedBy',
+                  'restoredAt', 'restoredBy', 'updatedAt'
                 ])
               )
             )

@@ -6101,6 +6101,228 @@ export function createApiApp(): express.Express {
     });
   });
 
+  app.post('/api/admin/orders/:docId/archive', async (req, res) => {
+    const auth = await verifyAdminDualAuth(req, res);
+    if (!auth) return;
+
+    const docId = String(req.params.docId || '').trim();
+    if (!SAFE_ID_REGEX.test(docId)) {
+      res.status(400).json({ ok: false, error: 'Invalid Firestore order document ID.' });
+      return;
+    }
+
+    const serviceToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    const writeToken = serviceToken || auth.fbToken;
+    const { docRoot } = getFirestorePaths();
+
+    let commitOk = false;
+    let commitErr = '';
+    let orderDisplayId = docId;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const orderDoc = await fsGetDocument(writeToken, `orders/${encodeURIComponent(docId)}`);
+      if (!orderDoc.ok) {
+        res.status(orderDoc.status === 404 ? 404 : 502).json({
+          ok: false,
+          error:
+            orderDoc.status === 404
+              ? `Order document "${docId}" was not found in Firestore.`
+              : orderDoc.error || 'Unable to load order from Firestore.',
+        });
+        return;
+      }
+
+      const order = orderDoc.data;
+      orderDisplayId = typeof order.orderId === 'string' && order.orderId ? order.orderId : docId;
+
+      if (order.adminArchived === true) {
+        res.json({ ok: true, alreadyArchived: true, docId, orderId: orderDisplayId, adminArchived: true });
+        return;
+      }
+
+      const commitRes = await fsCommitWrites(writeToken, [
+        {
+          currentDocument: orderDoc.updateTime
+            ? { updateTime: orderDoc.updateTime }
+            : { exists: true },
+          updateMask: {
+            fieldPaths: ['adminArchived', 'adminArchivedBy'],
+          },
+          update: {
+            name: `${docRoot}/orders/${docId}`,
+            fields: {
+              adminArchived: { booleanValue: true },
+              adminArchivedBy: { stringValue: auth.adminSession.uid },
+            },
+          },
+          updateTransforms: [
+            { fieldPath: 'adminArchivedAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        },
+      ]);
+
+      if (commitRes.ok) {
+        commitOk = true;
+
+        // Best-effort snapshot into customer_history_archives so permanent records are preserved
+        try {
+          const validPay = ['pending', 'verified', 'successful', 'failed', 'refund_processing', 'refunded'];
+          const safePay = validPay.includes(String(order.paymentStatus || ''))
+            ? String(order.paymentStatus)
+            : 'pending';
+          const safeCustomerId = SAFE_ID_REGEX.test(String(order.customerId || ''))
+            ? String(order.customerId)
+            : 'customer_unknown';
+          const archiveFields: Record<string, unknown> = {
+            orderId: { stringValue: orderDisplayId },
+            customerId: { stringValue: safeCustomerId },
+            customerPhone: { stringValue: String(order.customerPhone || '').slice(0, 20) },
+            customerName: { stringValue: String(order.customerName || 'Customer').slice(0, 100) },
+            finalAmount: {
+              integerValue: String(
+                Math.max(0, Math.min(500000, Math.round(Number(order.finalAmount || 0))))
+              ),
+            },
+            paymentStatus: { stringValue: safePay },
+            orderStatus: { stringValue: String(order.status || 'Order').slice(0, 80) || 'Order' },
+            totalItemCount: {
+              integerValue: String(
+                Math.max(0, Math.min(200, Math.round(Number(order.totalItemCount || 0))))
+              ),
+            },
+            archivedBy: { stringValue: auth.adminSession.uid },
+          };
+          const preview = String(order.itemsPreview || '').trim().slice(0, 300);
+          if (preview) {
+            archiveFields.itemsPreview = { stringValue: preview };
+          }
+          await fsCommitWrites(writeToken, [
+            {
+              update: {
+                name: `${docRoot}/customer_history_archives/${orderDisplayId}`,
+                fields: archiveFields,
+              },
+              updateTransforms: [{ fieldPath: 'archivedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ]).catch(() => undefined);
+        } catch {
+          // Non-fatal: order document is already soft-archived with adminArchived: true
+        }
+        break;
+      }
+
+      if ((commitRes.status === 409 || commitRes.status === 412) && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 45 + attempt * 50));
+        continue;
+      }
+      commitErr = commitRes.error || `HTTP ${commitRes.status}`;
+      break;
+    }
+
+    if (!commitOk) {
+      res.status(502).json({
+        ok: false,
+        error: `Unable to remove order in Firestore: ${commitErr || 'commit error'}`,
+      });
+      return;
+    }
+
+    logAdminAuditAction({
+      req,
+      adminUid: auth.adminSession.uid,
+      action: 'ARCHIVE_ORDER',
+      target: `orders/${docId}`,
+      details: `Soft-archived order ${orderDisplayId} (doc ${docId}) via adminArchived=true`,
+    });
+
+    res.json({
+      ok: true,
+      docId,
+      orderId: orderDisplayId,
+      adminArchived: true,
+      message: 'Order removed successfully.',
+    });
+  });
+
+  app.post('/api/admin/orders/:docId/restore', async (req, res) => {
+    const auth = await verifyAdminDualAuth(req, res);
+    if (!auth) return;
+
+    const docId = String(req.params.docId || '').trim();
+    if (!SAFE_ID_REGEX.test(docId)) {
+      res.status(400).json({ ok: false, error: 'Invalid Firestore order document ID.' });
+      return;
+    }
+
+    const serviceToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    const writeToken = serviceToken || auth.fbToken;
+    const { docRoot } = getFirestorePaths();
+
+    const orderDoc = await fsGetDocument(writeToken, `orders/${encodeURIComponent(docId)}`);
+    if (!orderDoc.ok) {
+      res.status(orderDoc.status === 404 ? 404 : 502).json({
+        ok: false,
+        error:
+          orderDoc.status === 404
+            ? `Order document "${docId}" was not found in Firestore.`
+            : orderDoc.error || 'Unable to load order from Firestore.',
+      });
+      return;
+    }
+
+    const orderDisplayId =
+      typeof orderDoc.data.orderId === 'string' && orderDoc.data.orderId
+        ? orderDoc.data.orderId
+        : docId;
+
+    const commitRes = await fsCommitWrites(writeToken, [
+      {
+        currentDocument: orderDoc.updateTime
+          ? { updateTime: orderDoc.updateTime }
+          : { exists: true },
+        updateMask: {
+          fieldPaths: ['adminArchived', 'isDeleted', 'restoredBy'],
+        },
+        update: {
+          name: `${docRoot}/orders/${docId}`,
+          fields: {
+            adminArchived: { booleanValue: false },
+            isDeleted: { booleanValue: false },
+            restoredBy: { stringValue: auth.adminSession.uid },
+          },
+        },
+        updateTransforms: [
+          { fieldPath: 'restoredAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+        ],
+      },
+    ]);
+
+    if (!commitRes.ok) {
+      res.status(502).json({
+        ok: false,
+        error: `Unable to restore order in Firestore: ${commitRes.error || `HTTP ${commitRes.status}`}`,
+      });
+      return;
+    }
+
+    logAdminAuditAction({
+      req,
+      adminUid: auth.adminSession.uid,
+      action: 'RESTORE_ORDER',
+      target: `orders/${docId}`,
+      details: `Restored archived order ${orderDisplayId} (doc ${docId}) back to Active Orders`,
+    });
+
+    res.json({
+      ok: true,
+      docId,
+      orderId: orderDisplayId,
+      adminArchived: false,
+    });
+  });
+
   app.post('/api/admin/orders/:orderId/reject', async (req, res) => {
     const auth = await verifyAdminDualAuth(req, res);
     if (!auth) return;

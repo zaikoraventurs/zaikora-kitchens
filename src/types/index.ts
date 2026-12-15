@@ -1,6 +1,7 @@
 export type FoodCategory =
   | 'Starters'
   | 'Main Course – Lunch & Dinner'
+  | 'Indian Breads'
   | 'Seafood Specials'
   | 'Evening Snacks – Pizza Corner'
   | 'Burger Corner'
@@ -407,8 +408,12 @@ export interface OrderRecord {
   isDeleted?: boolean;
   deletedAt?: unknown;
   deletedBy?: string;
+  adminArchived?: boolean;
+  adminArchivedAt?: unknown;
+  adminArchivedBy?: string;
   restoredAt?: unknown;
   restoredBy?: string;
+  firestoreDocId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

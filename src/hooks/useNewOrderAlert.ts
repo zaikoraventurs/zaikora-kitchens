@@ -76,7 +76,10 @@ export function useNewOrderAlert({
     const unsubOrders = onSnapshot(
       query(collection(db, 'orders'), orderBy('createdAt', 'desc')),
       (snap) => {
-        const list = snap.docs.map((d) => d.data() as OrderRecord);
+        const list = snap.docs.map((d) => ({
+          ...(d.data() as OrderRecord),
+          firestoreDocId: d.id,
+        }));
         setAllOrders(list);
 
         if (!ordersSnapshotInitializedRef.current) {
@@ -86,7 +89,11 @@ export function useNewOrderAlert({
           for (const change of snap.docChanges()) {
             if (change.type === 'added' || change.type === 'modified') {
               const data = change.doc.data() as OrderRecord;
-              if (data.isDeleted !== true && isOrderPendingAdminApproval(data)) {
+              if (
+                data.adminArchived !== true &&
+                data.isDeleted !== true &&
+                isOrderPendingAdminApproval(data)
+              ) {
                 addedNewIds.push(data.orderId);
               }
             }
@@ -108,7 +115,7 @@ export function useNewOrderAlert({
   const unacceptedOrders = useMemo(() => {
     const liveSet = new Set(liveAddedOrderIds);
     return allOrders.filter((o) => {
-      if (o.isDeleted === true) return false;
+      if (o.adminArchived === true || o.isDeleted === true) return false;
       if (!isOrderPendingAdminApproval(o)) return false;
       if (acceptingOrderIds[o.orderId] || rejectingOrderIds[o.orderId]) return false;
       return o.adminAccepted === false || liveSet.has(o.orderId) || isOrderPendingAdminApproval(o);

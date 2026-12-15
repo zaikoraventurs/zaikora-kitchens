@@ -22,6 +22,8 @@ export const CHICKEN_HARIYALI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_har
 export const WHITE_RICE_IMAGE_URL = '/src/assets/images/plain_white_rice_1795667454574.jpg';
 export const CHICKEN_TANDOORI_MASALA_IMAGE_URL = '/src/assets/images/chicken_tandoori_masala_1795667456366.jpg';
 export const CHAPATI_IMAGE_URL = '/src/assets/images/plain_wheat_chapati_1795667456286.jpg';
+export const RICE_ROTI_IMAGE_URL = '/src/assets/images/rice_roti_akki_roti_1797318533761.jpg';
+export const PLAIN_RICE_ROTI_IMAGE_URL = '/src/assets/images/plain_white_rice_roti_1797318689968.jpg';
 export const SEAFOOD_COASTAL_IMAGE_URL = '/src/assets/images/food_seafood_coastal_1795258915801.jpg';
 export const BANGUDE_FISH_TAWA_FRY_IMAGE_URL = '/src/assets/images/bangude_tawa_fry_1795667453803.jpg';
 export const FISH_PULI_MUNCHI_IMAGE_URL = '/src/assets/images/bangda_fish_pulimunchu_1795700221595.jpg';
@@ -74,6 +76,8 @@ const NO_THUMB_IMAGES = new Set([
   'chicken_tikka_biryani_boneless_1797144141921',
   'chicken_hariyali_strips_1797144926914',
   'choco_lava_cake_1797165199282',
+  'rice_roti_akki_roti_1797318533761',
+  'plain_white_rice_roti_1797318689968',
 ]);
 
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
@@ -225,8 +229,25 @@ export function getDishAuthenticDefaultImage(
     return ANDE_KI_MITHAI_IMAGE_URL;
   }
 
+  // Indian Breads
+  if (
+    lowerId === 'plain-rice-roti-akki-roti' ||
+    lowerName.includes('plain rice roti') ||
+    lowerName.includes('plain akki roti')
+  ) {
+    return PLAIN_RICE_ROTI_IMAGE_URL;
+  }
+  if (
+    lowerId === 'rice-roti-akki-roti' ||
+    lowerName.includes('rice roti') ||
+    lowerName.includes('akki roti')
+  ) {
+    return RICE_ROTI_IMAGE_URL;
+  }
+
   // Category-level fallbacks for any custom admin items
   if (category === 'Starters') return TANDOORI_STRIPS_IMAGE_URL;
+  if (category === 'Indian Breads') return RICE_ROTI_IMAGE_URL;
   if (category === 'Fries Corner') return SALTED_FRIES_IMAGE_URL;
   if (category === 'Burger Corner') return MINI_CHICKEN_BURGER_IMAGE_URL;
   if (category === 'Pasta Corner') return CHICKEN_PASTA_IMAGE_URL;
@@ -460,6 +481,7 @@ I will share my cake reference pictures and other requirements here.`;
 export const FOOD_CATEGORIES: FoodCategory[] = [
   'Starters',
   'Main Course – Lunch & Dinner',
+  'Indian Breads',
   'Seafood Specials',
   'Evening Snacks – Pizza Corner',
   'Burger Corner',
@@ -603,6 +625,8 @@ export function getCategoryImage(category: string): string {
   switch (category) {
     case 'Starters':
       return TANDOORI_STRIPS_IMAGE_URL;
+    case 'Indian Breads':
+      return RICE_ROTI_IMAGE_URL;
     case 'Seafood Specials':
       return BANGUDE_FISH_TAWA_FRY_IMAGE_URL;
     case 'Fries Corner':
@@ -723,6 +747,34 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     imageUrl: WHITE_RICE_IMAGE_URL,
     available: true,
     sortOrder: 7,
+  },
+
+  // Indian Breads
+  {
+    id: 'rice-roti-akki-roti',
+    name: 'Rice Roti (Akki Roti)',
+    category: 'Indian Breads',
+    quantityLabel: '1 piece',
+    originalPrice: 20,
+    prepTimeMinutes: 15,
+    description:
+      'Freshly prepared, soft and delicious traditional rice roti made with rice flour. Perfect to enjoy with vegetable palya, dal, chicken curry or other gravies.',
+    imageUrl: RICE_ROTI_IMAGE_URL,
+    available: true,
+    sortOrder: 8,
+  },
+  {
+    id: 'plain-rice-roti-akki-roti',
+    name: 'Plain Rice Roti (Akki Roti)',
+    category: 'Indian Breads',
+    quantityLabel: '1 piece',
+    originalPrice: 20,
+    prepTimeMinutes: 15,
+    description:
+      'Freshly prepared, soft, traditional plain rice roti made with rice flour. Perfectly paired with vegetable palya, dal, chicken curry and other gravies.',
+    imageUrl: PLAIN_RICE_ROTI_IMAGE_URL,
+    available: true,
+    sortOrder: 9,
   },
 
   // Seafood Specials
