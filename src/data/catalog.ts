@@ -572,12 +572,11 @@ export const DEFAULT_AUTOMATIC_OFFER: AutomaticOfferConfig = {
   startDate: '2026-12-16',
   endDate: '2027-01-01',
   allowCouponStacking: false,
-  freeChargesEnabled: true,
+  freeChargesEnabled: false,
   freeChargesThreshold: 1000,
   bannerMessage: 'No coupon required. Automatic savings on every eligible order.',
   unlockedTopMessage: "Congratulations! You've unlocked maximum festive savings on your order.",
   tiers: [
-    { id: 'tier_1000', minSubtotal: 1000, discountPercent: 1, label: 'Unlock 1% OFF' },
     { id: 'tier_2000', minSubtotal: 2000, discountPercent: 5, label: 'Unlock 5% OFF' },
   ],
 };
@@ -613,15 +612,8 @@ export function normalizeAutomaticOffer(
     typeof src.allowCouponStacking === 'boolean'
       ? src.allowCouponStacking
       : DEFAULT_AUTOMATIC_OFFER.allowCouponStacking;
-  const freeChargesEnabled =
-    typeof src.freeChargesEnabled === 'boolean'
-      ? src.freeChargesEnabled
-      : DEFAULT_AUTOMATIC_OFFER.freeChargesEnabled;
-  const rawFreeThreshold = Number(src.freeChargesThreshold);
-  const freeChargesThreshold =
-    Number.isFinite(rawFreeThreshold) && rawFreeThreshold >= 1 && rawFreeThreshold <= 100000
-      ? Math.round(rawFreeThreshold)
-      : DEFAULT_AUTOMATIC_OFFER.freeChargesThreshold;
+  const freeChargesEnabled = false;
+  const freeChargesThreshold = DEFAULT_AUTOMATIC_OFFER.freeChargesThreshold;
   const bannerMessage =
     typeof src.bannerMessage === 'string' && src.bannerMessage.trim()
       ? src.bannerMessage.trim().slice(0, 240)
@@ -652,6 +644,9 @@ export function normalizeAutomaticOffer(
         typeof t.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(t.id.trim())
           ? t.id.trim()
           : `tier_${minSubtotal}_${i}`;
+      if (tierId === 'tier_1000' && minSubtotal === 1000 && discountPercent === 1) {
+        continue;
+      }
       const label =
         typeof t.label === 'string' && t.label.trim()
           ? t.label.trim().slice(0, 60)

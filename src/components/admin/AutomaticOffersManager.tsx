@@ -152,7 +152,7 @@ export function AutomaticOffersManager({
         startDate: form.startDate,
         endDate: form.endDate,
         allowCouponStacking: Boolean(form.allowCouponStacking),
-        freeChargesEnabled: Boolean(form.freeChargesEnabled),
+        freeChargesEnabled: false,
         freeChargesThreshold: freeThreshold,
         bannerMessage: form.bannerMessage.trim().slice(0, 240),
         unlockedTopMessage: form.unlockedTopMessage.trim().slice(0, 240),
@@ -219,7 +219,7 @@ export function AutomaticOffersManager({
                 Automatic Offers Management
               </h2>
               <p className="text-xs text-[#7A6151]">
-                Configure Festive Savings tiers, validity dates (IST), and free delivery/charges threshold.
+                Configure Festive Savings tiers and validity dates (IST).
               </p>
             </div>
           </div>
@@ -286,32 +286,8 @@ export function AutomaticOffersManager({
           </div>
         </div>
 
-        {/* Free Delivery & All Charges Free Settings */}
-        <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold text-emerald-950">
-              <input
-                type="checkbox"
-                checked={form.freeChargesEnabled}
-                onChange={(e) => setForm((p) => ({ ...p, freeChargesEnabled: e.target.checked }))}
-                className="h-4 w-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
-              />
-              Make Delivery &amp; All Charges FREE Above Order Threshold
-            </label>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-emerald-900">Threshold (₹):</span>
-              <input
-                type="number"
-                min={1}
-                max={100000}
-                value={form.freeChargesThreshold}
-                onChange={(e) =>
-                  setForm((p) => ({ ...p, freeChargesThreshold: Number(e.target.value) }))
-                }
-                className="w-28 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-[#2D1A12] outline-none"
-              />
-            </div>
-          </div>
+        {/* Coupon Stacking Setting */}
+        <div className="rounded-xl border border-[#EADBC8] bg-[#FFFBF5] p-4">
           <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium text-stone-700">
             <input
               type="checkbox"

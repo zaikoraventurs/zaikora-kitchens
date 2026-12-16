@@ -220,13 +220,10 @@ export function evaluateAutomaticOffer(
     .filter((t) => t.minSubtotal > 0 && t.discountPercent > 0)
     .sort((a, b) => a.minSubtotal - b.minSubtotal);
 
-  const freeChargesEnabled = Boolean(offer.freeChargesEnabled);
+  const freeChargesEnabled = false;
   const freeChargesThreshold = Math.max(1, Math.round(offer.freeChargesThreshold || 1000));
-  const freeChargesUnlocked =
-    freeChargesEnabled && safeSubtotal >= freeChargesThreshold && safeSubtotal > 0;
-  const remainingForFreeCharges = freeChargesEnabled
-    ? Math.max(0, freeChargesThreshold - safeSubtotal)
-    : 0;
+  const freeChargesUnlocked = false;
+  const remainingForFreeCharges = 0;
 
   if (!isActive || sortedTiers.length === 0) {
     return {
@@ -238,17 +235,13 @@ export function evaluateAutomaticOffer(
       activeTier: null,
       nextTier: null,
       remainingToNextTier: 0,
-      freeChargesEnabled,
+      freeChargesEnabled: false,
       freeChargesThreshold,
-      freeChargesUnlocked,
-      remainingForFreeCharges,
+      freeChargesUnlocked: false,
+      remainingForFreeCharges: 0,
       allowCouponStacking: true,
       sortedTiers,
-      message: freeChargesEnabled
-        ? freeChargesUnlocked
-          ? 'FREE delivery & zero extra charges unlocked on your order!'
-          : `Add items worth ${formatRupees(remainingForFreeCharges)} more to unlock FREE delivery & zero charges!`
-        : '',
+      message: '',
     };
   }
 

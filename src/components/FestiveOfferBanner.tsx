@@ -1,4 +1,4 @@
-import { Sparkles, Truck } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import { formatDeliveryDateDisplay, formatRupees, isOfferActiveInIST } from '../lib/pricing';
 import type { AutomaticOfferConfig } from '../types';
 
@@ -50,12 +50,6 @@ export function FestiveOfferBanner({
                 </span>
               ))}
             </div>
-            {offer.freeChargesEnabled && (
-              <p className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
-                <Truck className="h-3.5 w-3.5 shrink-0" />
-                Orders above {formatRupees(offer.freeChargesThreshold)} also get FREE delivery &amp; ₹0 packaging charges.
-              </p>
-            )}
             <p className="mt-1 text-[11px] text-amber-100/80">
               {offer.bannerMessage || 'No coupon required. Automatic savings on every eligible order.'}
               {validUntilText ? ` Valid until ${validUntilText}.` : ''}
