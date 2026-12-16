@@ -30,7 +30,7 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliverySettingsRecord = {
   otherNearbyMinOrderAmount: 0,
   otherNearbyAllowDoorstep: false,
   otherNearbyAllowMainGate: true,
-  otherNearbyEstimatedTime: '40–55 mins',
+  otherNearbyEstimatedTime: '60 mins',
   otherNearbyInstructions:
     'Enter your apartment or residential area near Brigade Eldorado, Bagalur, Bengaluru. Delivery is subject to location availability and society access rules.',
   otherNearbySuspended: false,
@@ -58,7 +58,7 @@ export const DEFAULT_DELIVERY_LOCATIONS: DeliveryLocationRecord[] = [
     allowDoorstep: true,
     allowMainGate: true,
     allowSelfCollection: true,
-    estimatedDeliveryTime: '25–35 mins',
+    estimatedDeliveryTime: '60 mins',
     deliveryInstructions:
       'Doorstep delivery and main-gate collection supported across all towers in Brigade Eldorado.',
     displayOrder: 1,
@@ -80,7 +80,7 @@ export const DEFAULT_DELIVERY_LOCATIONS: DeliveryLocationRecord[] = [
     allowDoorstep: true,
     allowMainGate: true,
     allowSelfCollection: true,
-    estimatedDeliveryTime: '35–45 mins',
+    estimatedDeliveryTime: '60 mins',
     deliveryInstructions:
       'Delivery across all towers of Prestige Finsbury Park. Doorstep or main-gate handoff applies based on society entry permission.',
     displayOrder: 2,
@@ -102,7 +102,7 @@ export const DEFAULT_DELIVERY_LOCATIONS: DeliveryLocationRecord[] = [
     allowDoorstep: true,
     allowMainGate: true,
     allowSelfCollection: true,
-    estimatedDeliveryTime: '35–45 mins',
+    estimatedDeliveryTime: '60 mins',
     deliveryInstructions:
       'Delivery across all towers of Godrej Ananda. Doorstep or main-gate handoff applies based on society entry permission.',
     displayOrder: 3,
@@ -124,7 +124,7 @@ export const DEFAULT_DELIVERY_LOCATIONS: DeliveryLocationRecord[] = [
     allowDoorstep: false,
     allowMainGate: true,
     allowSelfCollection: true,
-    estimatedDeliveryTime: '35–50 mins',
+    estimatedDeliveryTime: '60 mins',
     deliveryInstructions:
       'Enter your exact apartment or gated community name, tower/block, and flat number. Main-gate handoff applies where society entry is restricted.',
     displayOrder: 4,
@@ -200,7 +200,7 @@ export function normalizeDeliveryLocation(
     estimatedDeliveryTime:
       typeof raw.estimatedDeliveryTime === 'string' && raw.estimatedDeliveryTime.trim()
         ? raw.estimatedDeliveryTime.trim().slice(0, 60)
-        : '30–45 mins',
+        : '60 mins',
     deliveryInstructions:
       typeof raw.deliveryInstructions === 'string' && raw.deliveryInstructions.trim()
         ? raw.deliveryInstructions.trim().slice(0, 300)

@@ -798,6 +798,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ['chicken-hariyali-strips', 2.5],
       ['chicken-biryani', 3],
       ['chicken-tikka-biryani', 3.5],
+      ['veg-biryani', 3.7],
       ['chicken-tandoori-masala', 4],
       ['chapati', 5],
       ['white-rice-main', 6],

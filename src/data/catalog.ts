@@ -16,6 +16,7 @@ export const OFFICIAL_LOGO_URL = '/assets/aistudio/zarik_3ef177e8.jpeg';
 export const HERO_IMAGE_URL = '/src/assets/images/hero_zaikora_spread_1795258915804.jpg';
 export const BIRYANI_TANDOORI_IMAGE_URL = '/src/assets/images/chicken_jeera_samba_biryani_1795700222756.jpg';
 export const CHICKEN_TIKKA_BIRYANI_IMAGE_URL = '/src/assets/images/chicken_tikka_biryani_boneless_1797144141921.jpg';
+export const VEG_BIRYANI_IMAGE_URL = '/src/assets/images/veg_biryani_no_paneer_1797403267638.jpg';
 export const TANDOORI_STRIPS_IMAGE_URL = '/src/assets/images/food_tandoori_strips_1795631353640.jpg';
 export const PERI_PERI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_periperi_strips_1795667455294.jpg';
 export const CHICKEN_HARIYALI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_hariyali_strips_1797144926914.jpg';
@@ -78,6 +79,7 @@ const NO_THUMB_IMAGES = new Set([
   'choco_lava_cake_1797165199282',
   'rice_roti_akki_roti_1797318533761',
   'plain_white_rice_roti_1797318689968',
+  'veg_biryani_no_paneer_1797403267638',
 ]);
 
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
@@ -125,6 +127,9 @@ export function getDishAuthenticDefaultImage(
   }
 
   // Main Course
+  if (lowerId === 'veg-biryani' || lowerName.includes('veg biryani')) {
+    return VEG_BIRYANI_IMAGE_URL;
+  }
   if (lowerId === 'chicken-tikka-biryani' || lowerName.includes('tikka biryani')) {
     return CHICKEN_TIKKA_BIRYANI_IMAGE_URL;
   }
@@ -711,6 +716,19 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     imageUrl: CHICKEN_TIKKA_BIRYANI_IMAGE_URL,
     available: true,
     sortOrder: 4,
+  },
+  {
+    id: 'veg-biryani',
+    name: 'Veg Biryani',
+    category: 'Main Course – Lunch & Dinner',
+    quantityLabel: '1 plate',
+    originalPrice: 130,
+    prepTimeMinutes: 45,
+    description:
+      'Fragrant spiced biryani rice layered with fresh seasonal vegetables, caramelized onions, and aromatic herbs.',
+    imageUrl: VEG_BIRYANI_IMAGE_URL,
+    available: true,
+    sortOrder: 4.5,
   },
   {
     id: 'chicken-tandoori-masala',

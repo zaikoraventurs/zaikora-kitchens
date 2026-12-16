@@ -88,7 +88,7 @@ function emptyLocationForm(nextOrder = 10): LocationFormState {
     allowDoorstep: true,
     allowMainGate: true,
     allowSelfCollection: true,
-    estimatedDeliveryTime: '35–45 mins',
+    estimatedDeliveryTime: '60 mins',
     deliveryInstructions: '',
     displayOrder: nextOrder,
   };
@@ -152,7 +152,7 @@ function buildLocationFirestorePayload(
     allowMainGate: Boolean(loc.allowMainGate),
     allowSelfCollection: Boolean(loc.allowSelfCollection),
     estimatedDeliveryTime:
-      (loc.estimatedDeliveryTime || '30–45 mins').trim().slice(0, 60) || '30–45 mins',
+      (loc.estimatedDeliveryTime || '60 mins').trim().slice(0, 60) || '60 mins',
     ...(loc.deliveryInstructions?.trim()
       ? { deliveryInstructions: loc.deliveryInstructions.trim().slice(0, 300) }
       : {}),
@@ -284,7 +284,7 @@ export function DeliveryManagementTab({
         allowDoorstep: addForm.allowDoorstep,
         allowMainGate: addForm.allowMainGate,
         allowSelfCollection: addForm.allowSelfCollection,
-        estimatedDeliveryTime: addForm.estimatedDeliveryTime.trim() || '35–45 mins',
+        estimatedDeliveryTime: addForm.estimatedDeliveryTime.trim() || '60 mins',
         deliveryInstructions: addForm.deliveryInstructions.trim() || undefined,
         displayOrder: Math.max(0, Math.min(1000, Math.round(Number(addForm.displayOrder) || 10))),
       };
@@ -337,7 +337,7 @@ export function DeliveryManagementTab({
         allowDoorstep: editForm.allowDoorstep,
         allowMainGate: editForm.allowMainGate,
         allowSelfCollection: editForm.allowSelfCollection,
-        estimatedDeliveryTime: editForm.estimatedDeliveryTime.trim() || '35–45 mins',
+        estimatedDeliveryTime: editForm.estimatedDeliveryTime.trim() || '60 mins',
         deliveryInstructions: editForm.deliveryInstructions.trim() || undefined,
         displayOrder: Math.max(0, Math.min(1000, Math.round(Number(editForm.displayOrder) || 1))),
       };
@@ -427,7 +427,7 @@ export function DeliveryManagementTab({
         otherNearbyAllowDoorstep: Boolean(settingsForm.otherNearbyAllowDoorstep),
         otherNearbyAllowMainGate: Boolean(settingsForm.otherNearbyAllowMainGate),
         otherNearbyEstimatedTime:
-          settingsForm.otherNearbyEstimatedTime.trim().slice(0, 60) || '40–55 mins',
+          settingsForm.otherNearbyEstimatedTime.trim().slice(0, 60) || '60 mins',
         otherNearbyInstructions:
           settingsForm.otherNearbyInstructions.trim().slice(0, 300) || '',
         otherNearbySuspended: Boolean(settingsForm.otherNearbySuspended),
@@ -628,7 +628,7 @@ export function DeliveryManagementTab({
                 onChange={(e) =>
                   setAddForm((f) => ({ ...f, estimatedDeliveryTime: e.target.value }))
                 }
-                placeholder="35–45 mins"
+                placeholder="60 mins"
                 className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
               />
             </div>

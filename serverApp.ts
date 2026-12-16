@@ -5599,7 +5599,7 @@ export function createApiApp(): express.Express {
     const prepMinutes =
       Number.isInteger(Number(estimatedPrepMinutes)) && Number(estimatedPrepMinutes) >= 1 && Number(estimatedPrepMinutes) <= 1440
         ? Number(estimatedPrepMinutes)
-        : Number(order.estimatedPrepMinutes || 30);
+        : Number(order.estimatedPrepMinutes || 60);
     const acceptNote =
       typeof note === 'string' && note.trim()
         ? note.trim().slice(0, 240)
@@ -5923,7 +5923,7 @@ export function createApiApp(): express.Express {
     const writeToken = serviceToken || auth.fbToken;
     const { docRoot } = getFirestorePaths();
 
-    const clampPrepMinutes = (val: unknown, fallback = 30): number => {
+    const clampPrepMinutes = (val: unknown, fallback = 60): number => {
       const n = Number(val);
       if (Number.isFinite(n) && n >= 1) {
         return Math.min(1440, Math.max(1, Math.round(n)));
@@ -5932,7 +5932,7 @@ export function createApiApp(): express.Express {
       if (Number.isFinite(fb) && fb >= 1) {
         return Math.min(1440, Math.max(1, Math.round(fb)));
       }
-      return 30;
+      return 60;
     };
 
     let commitOk = false;
