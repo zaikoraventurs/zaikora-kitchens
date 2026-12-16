@@ -511,6 +511,7 @@ service cloud.firestore {
           'completeAddress', 'deliveryInstructions', 'estimatedDeliveryTimeText',
           'deliveryAddressSummary', 'deliveryRuleAcknowledged',
           'displayedSubtotal', 'autoDiscountTotal', 'couponCode', 'couponDiscount',
+          'festiveOfferId', 'festiveOfferName', 'festiveDiscountPercent', 'festiveDiscountAmount',
           'deliveryCharge', 'handlingCharge', 'additionalChargesTotal', 'appliedCharges',
           'finalAmount', 'totalItemCount',
           'itemsPreview', 'hasPreOrderItems', 'preOrderDatesSummary',
@@ -551,6 +552,10 @@ service cloud.firestore {
         && data.autoDiscountTotal is int && data.autoDiscountTotal >= 0 && data.autoDiscountTotal <= 50000
         && (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 40))
         && data.couponDiscount is int && data.couponDiscount >= 0 && data.couponDiscount <= 500000
+        && (!('festiveOfferId' in data) || (data.festiveOfferId is string && data.festiveOfferId.size() <= 64))
+        && (!('festiveOfferName' in data) || (data.festiveOfferName is string && data.festiveOfferName.size() <= 80))
+        && (!('festiveDiscountPercent' in data) || ((data.festiveDiscountPercent is int || data.festiveDiscountPercent is float) && data.festiveDiscountPercent >= 0 && data.festiveDiscountPercent <= 50))
+        && (!('festiveDiscountAmount' in data) || (data.festiveDiscountAmount is int && data.festiveDiscountAmount >= 0 && data.festiveDiscountAmount <= 500000))
         && data.deliveryCharge is int && data.deliveryCharge >= 0 && data.deliveryCharge <= 100000
         && data.handlingCharge is int && data.handlingCharge >= 0 && data.handlingCharge <= 100000
         && (!('additionalChargesTotal' in data) || (data.additionalChargesTotal is int && data.additionalChargesTotal >= 0 && data.additionalChargesTotal <= 200000))
@@ -710,7 +715,7 @@ service cloud.firestore {
 
     function isValidRestaurantSettings(data) {
       return data.keys().hasAll(['brandName', 'tagline', 'defaultPrepMinutes', 'deliveryCharge', 'handlingCharge', 'autoDiscountPerItem', 'isAcceptingOrders', 'updatedAt'])
-        && data.keys().hasOnly(['brandName', 'tagline', 'whatsappNumber', 'contactPhone', 'contactEmail', 'defaultPrepMinutes', 'prepCalculationMethod', 'prepBufferMinutes', 'deliveryCharge', 'handlingCharge', 'autoDiscountPerItem', 'isAcceptingOrders', 'checkoutChargesConfigured', 'feldsparFreeDeliveryEnabled', 'collectionNotice', 'studioPhone', 'studioEmail', 'studioInstagram', 'deletedFoodIds', 'deletedCakeIds', 'updatedAt'])
+        && data.keys().hasOnly(['brandName', 'tagline', 'whatsappNumber', 'contactPhone', 'contactEmail', 'defaultPrepMinutes', 'prepCalculationMethod', 'prepBufferMinutes', 'deliveryCharge', 'handlingCharge', 'autoDiscountPerItem', 'isAcceptingOrders', 'checkoutChargesConfigured', 'feldsparFreeDeliveryEnabled', 'checkoutNoticeEnabled', 'checkoutNoticeHeading', 'checkoutNoticeBody', 'collectionNotice', 'studioPhone', 'studioEmail', 'studioInstagram', 'deletedFoodIds', 'deletedCakeIds', 'updatedAt'])
         && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 60
         && data.tagline is string && data.tagline.size() >= 1 && data.tagline.size() <= 80
         && (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 20))
@@ -725,6 +730,9 @@ service cloud.firestore {
         && data.isAcceptingOrders is bool
         && (!('checkoutChargesConfigured' in data) || data.checkoutChargesConfigured is bool)
         && (!('feldsparFreeDeliveryEnabled' in data) || data.feldsparFreeDeliveryEnabled is bool)
+        && (!('checkoutNoticeEnabled' in data) || data.checkoutNoticeEnabled is bool)
+        && (!('checkoutNoticeHeading' in data) || (data.checkoutNoticeHeading is string && data.checkoutNoticeHeading.size() <= 120))
+        && (!('checkoutNoticeBody' in data) || (data.checkoutNoticeBody is string && data.checkoutNoticeBody.size() <= 1500))
         && (!('collectionNotice' in data) || (data.collectionNotice is string && data.collectionNotice.size() <= 240))
         && (!('studioPhone' in data) || (data.studioPhone is string && data.studioPhone.size() <= 20))
         && (!('studioEmail' in data) || (data.studioEmail is string && data.studioEmail.size() <= 120))
@@ -1783,6 +1791,42 @@ service cloud.firestore {
         && isValidDeliverySettings(incoming())
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    function isValidAutomaticOffer(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'enabled', 'startDate', 'endDate',
+          'allowCouponStacking', 'freeChargesEnabled', 'freeChargesThreshold',
+          'tiers', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'enabled', 'startDate', 'endDate',
+          'allowCouponStacking', 'freeChargesEnabled', 'freeChargesThreshold',
+          'bannerMessage', 'unlockedTopMessage', 'tiers', 'updatedAt', 'updatedBy'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.enabled is bool
+        && data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.endDate is string && data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.allowCouponStacking is bool
+        && data.freeChargesEnabled is bool
+        && data.freeChargesThreshold is int && data.freeChargesThreshold >= 1 && data.freeChargesThreshold <= 100000
+        && (!('bannerMessage' in data) || (data.bannerMessage is string && data.bannerMessage.size() <= 240))
+        && (!('unlockedTopMessage' in data) || (data.unlockedTopMessage is string && data.unlockedTopMessage.size() <= 240))
+        && data.tiers is list && data.tiers.size() >= 1 && data.tiers.size() <= 10
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128))
+        && data.updatedAt is timestamp;
+    }
+
+    match /automatic_offers/{offerId} {
+      allow get: if isValidId(offerId);
+      allow list: if true;
+      allow create, update: if isValidId(offerId) && isAdmin()
+        && isValidAutomaticOffer(incoming())
+        && incoming().id == offerId
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(offerId) && isAdmin();
     }
   }
 }

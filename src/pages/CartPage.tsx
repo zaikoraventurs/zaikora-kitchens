@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { doc, getDoc, getDocFromServer } from 'firebase/firestore';
 import { ArrowRight, Minus, Plus, ShoppingBag, Tag, Trash2 } from 'lucide-react';
 import { BrandLogo, FoodImage } from '../components/BrandLogo';
+import { FestiveOfferProgressBar } from '../components/FestiveOfferProgressBar';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
 import { MobileCartView } from '../components/mobile/MobileCartView';
 import { useApp } from '../context/AppContext';
@@ -43,6 +44,7 @@ export function CartPage() {
     setAppliedCoupon,
     settings,
     checkoutCharges,
+    automaticOffer,
     isCustomerAuthenticated,
     customerName,
     verifiedPhone,
@@ -59,7 +61,9 @@ export function CartPage() {
     appliedCoupon,
     'delivery',
     settings,
-    checkoutCharges
+    checkoutCharges,
+    undefined,
+    automaticOffer
   );
 
   const prepEstimate = calculateCartPrepTime(
@@ -492,6 +496,11 @@ export function CartPage() {
               )}
             </div>
 
+            <FestiveOfferProgressBar
+              effectiveSubtotal={breakdown.effectiveSubtotal}
+              offer={automaticOffer}
+            />
+
             <div className="bg-white border border-zinc-200 rounded-xl p-6 space-y-5">
               <h2 className="text-lg font-bold text-zinc-900 border-b border-zinc-100 pb-3">
                 Price Summary
@@ -505,13 +514,26 @@ export function CartPage() {
                   </span>
                 </div>
 
+                {breakdown.festiveDiscountAmount > 0 && (
+                  <div className="flex justify-between items-center text-emerald-700 font-semibold">
+                    <span>
+                      {breakdown.festiveOfferName || 'Festive Savings Offer'} ({breakdown.festiveDiscountPercent}% OFF)
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      −{formatRupees(breakdown.festiveDiscountAmount)}
+                    </span>
+                  </div>
+                )}
+
                 {appliedCoupon && (
                   <div className="flex justify-between items-center text-emerald-700 font-medium">
                     <span>
                       Coupon ({appliedCoupon.code})
-                      {appliedCoupon.minOrderAmount > 0 && breakdown.couponDiscount === 0
-                        ? ` · Min ${formatRupees(appliedCoupon.minOrderAmount)}`
-                        : ''}
+                      {breakdown.couponBlockedByOffer
+                        ? ' · Not combinable with offer'
+                        : appliedCoupon.minOrderAmount > 0 && breakdown.couponDiscount === 0
+                          ? ` · Min ${formatRupees(appliedCoupon.minOrderAmount)}`
+                          : ''}
                     </span>
                     <span className="font-mono tabular-nums">
                       {breakdown.couponDiscount > 0

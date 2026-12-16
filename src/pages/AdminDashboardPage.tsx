@@ -31,6 +31,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Gift,
   Image as ImageIcon,
   KeyRound,
   Landmark,
@@ -57,6 +58,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo, FoodImage } from '../components/BrandLogo';
 import { AdvertisementManagementTab } from '../components/admin/AdvertisementManagementTab';
+import { AutomaticOffersManager } from '../components/admin/AutomaticOffersManager';
 import { CheckoutChargesManager } from '../components/admin/CheckoutChargesManager';
 import { DeliveryManagementTab } from '../components/admin/DeliveryManagementTab';
 import { InventoryManagerTab } from '../components/admin/InventoryManagerTab';
@@ -68,6 +70,8 @@ import {
   BRAND_NAME,
   BRAND_TAGLINE,
   COLLECTION_READY_MESSAGE,
+  DEFAULT_CHECKOUT_NOTICE_BODY,
+  DEFAULT_CHECKOUT_NOTICE_HEADING,
   DELIVERY_TRANSIT_MESSAGE,
   FOOD_CATEGORIES,
   INITIAL_CAKE_MENU,
@@ -120,6 +124,7 @@ type AdminTab =
   | 'cakes'
   | 'media'
   | 'advertisements'
+  | 'offers'
   | 'coupons'
   | 'charges'
   | 'delivery'
@@ -155,6 +160,7 @@ export function AdminDashboardPage() {
     rawFirestoreDeliveryLocations,
     deliveryLocationsSeeded,
     deliverySettings,
+    automaticOffer,
     serverConfig,
     getApiAuthHeaders,
     getAdminApiAuthHeaders,
@@ -459,6 +465,9 @@ export function AdminDashboardPage() {
     handlingCharge: settings.handlingCharge,
     autoDiscountPerItem: settings.autoDiscountPerItem,
     isAcceptingOrders: settings.isAcceptingOrders,
+    checkoutNoticeEnabled: settings.checkoutNoticeEnabled !== false,
+    checkoutNoticeHeading: settings.checkoutNoticeHeading || DEFAULT_CHECKOUT_NOTICE_HEADING,
+    checkoutNoticeBody: settings.checkoutNoticeBody || DEFAULT_CHECKOUT_NOTICE_BODY,
     collectionNotice: settings.collectionNotice,
     studioPhone: settings.studioPhone || '+91 7483000209',
     studioEmail: settings.studioEmail || 'pixelcraftstudio039@gmail.com',
@@ -506,6 +515,9 @@ export function AdminDashboardPage() {
       handlingCharge: settings.handlingCharge,
       autoDiscountPerItem: settings.autoDiscountPerItem,
       isAcceptingOrders: settings.isAcceptingOrders,
+      checkoutNoticeEnabled: settings.checkoutNoticeEnabled !== false,
+      checkoutNoticeHeading: settings.checkoutNoticeHeading || DEFAULT_CHECKOUT_NOTICE_HEADING,
+      checkoutNoticeBody: settings.checkoutNoticeBody || DEFAULT_CHECKOUT_NOTICE_BODY,
       collectionNotice: settings.collectionNotice || '',
       studioPhone: settings.studioPhone || '+91 7483000209',
       studioEmail: settings.studioEmail || 'pixelcraftstudio039@gmail.com',
@@ -1062,6 +1074,9 @@ export function AdminDashboardPage() {
     handlingCharge?: number;
     autoDiscountPerItem?: number;
     isAcceptingOrders?: boolean;
+    checkoutNoticeEnabled?: boolean;
+    checkoutNoticeHeading?: string;
+    checkoutNoticeBody?: string;
     collectionNotice?: string;
     studioPhone?: string;
     studioEmail?: string;
@@ -1118,6 +1133,22 @@ export function AdminDashboardPage() {
         ...(typeof settings.feldsparFreeDeliveryEnabled === 'boolean'
           ? { feldsparFreeDeliveryEnabled: settings.feldsparFreeDeliveryEnabled }
           : {}),
+        checkoutNoticeEnabled:
+          patch.checkoutNoticeEnabled ?? settings.checkoutNoticeEnabled !== false,
+        checkoutNoticeHeading: (
+          patch.checkoutNoticeHeading ??
+          settings.checkoutNoticeHeading ??
+          DEFAULT_CHECKOUT_NOTICE_HEADING
+        )
+          .trim()
+          .slice(0, 120),
+        checkoutNoticeBody: (
+          patch.checkoutNoticeBody ??
+          settings.checkoutNoticeBody ??
+          DEFAULT_CHECKOUT_NOTICE_BODY
+        )
+          .trim()
+          .slice(0, 1500),
         collectionNotice: (patch.collectionNotice ?? settings.collectionNotice ?? '')
           .trim()
           .slice(0, 240),
@@ -2108,6 +2139,9 @@ export function AdminDashboardPage() {
         handlingCharge: settingsForm.handlingCharge,
         autoDiscountPerItem: settingsForm.autoDiscountPerItem,
         isAcceptingOrders: settingsForm.isAcceptingOrders,
+        checkoutNoticeEnabled: settingsForm.checkoutNoticeEnabled,
+        checkoutNoticeHeading: settingsForm.checkoutNoticeHeading,
+        checkoutNoticeBody: settingsForm.checkoutNoticeBody,
         collectionNotice: settingsForm.collectionNotice,
         studioPhone: settingsForm.studioPhone,
         studioEmail: settingsForm.studioEmail,
@@ -2923,6 +2957,7 @@ export function AdminDashboardPage() {
             { id: 'cakes', label: 'Cakes', icon: Cake, badge: 0 },
             { id: 'media', label: `Media Library (${mediaLibrary.length})`, icon: ImageIcon, badge: 0 },
             { id: 'advertisements', label: 'Advertisement Management', icon: Megaphone, badge: 0 },
+            { id: 'offers', label: 'Automatic Offers', icon: Gift, badge: 0 },
             { id: 'coupons', label: 'Coupons', icon: Tag, badge: 0 },
             { id: 'charges', label: 'Charges & Fees', icon: Receipt, badge: 0 },
             { id: 'delivery', label: 'Delivery Management', icon: Truck, badge: 0 },
@@ -3383,6 +3418,9 @@ export function AdminDashboardPage() {
                                 )
                                 .join(' · ')
                             : `Delivery: ${formatRupees(order.deliveryCharge)} · Packaging: ${formatRupees(order.handlingCharge)}`}
+                          {(order.festiveDiscountAmount || 0) > 0
+                            ? ` · ${order.festiveOfferName || 'Festive Offer'} (${order.festiveDiscountPercent || 0}%): −${formatRupees(order.festiveDiscountAmount || 0)}`
+                            : ''}
                           {order.couponCode
                             ? ` · Coupon ${order.couponCode}: −${formatRupees(order.couponDiscount)}`
                             : ''}
@@ -4869,6 +4907,15 @@ export function AdminDashboardPage() {
         </div>
       )}
 
+      {/* TAB 5A: AUTOMATIC OFFERS MANAGEMENT */}
+      {activeTab === 'offers' && (
+        <AutomaticOffersManager
+          currentOffer={automaticOffer}
+          allOrders={allOrders}
+          actorUid={user?.uid}
+        />
+      )}
+
       {/* TAB 5B: CHECKOUT CHARGES & FEES MANAGEMENT */}
       {activeTab === 'charges' && (
         <CheckoutChargesManager
@@ -5324,6 +5371,71 @@ export function AdminDashboardPage() {
                 />
                 <span>Accepting New Online Orders (Synced with Master Switch above)</span>
               </label>
+
+              <div className="pt-4 mt-2 border-t border-zinc-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-zinc-900 uppercase tracking-wider">
+                      Checkout Notice (Fresh Food Preparation)
+                    </p>
+                    <p className="text-[11px] text-zinc-500 mt-0.5">
+                      Displayed above the final payment button on desktop &amp; mobile checkout.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settingsForm.checkoutNoticeEnabled}
+                      onChange={(e) =>
+                        setSettingsForm((p) => ({
+                          ...p,
+                          checkoutNoticeEnabled: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>{settingsForm.checkoutNoticeEnabled ? 'Enabled' : 'Disabled'}</span>
+                  </label>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Notice Heading
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={settingsForm.checkoutNoticeHeading}
+                    onChange={(e) =>
+                      setSettingsForm((p) => ({
+                        ...p,
+                        checkoutNoticeHeading: e.target.value,
+                      }))
+                    }
+                    placeholder={DEFAULT_CHECKOUT_NOTICE_HEADING}
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                    Notice Description
+                  </label>
+                  <textarea
+                    rows={6}
+                    maxLength={1500}
+                    value={settingsForm.checkoutNoticeBody}
+                    onChange={(e) =>
+                      setSettingsForm((p) => ({
+                        ...p,
+                        checkoutNoticeBody: e.target.value,
+                      }))
+                    }
+                    placeholder={DEFAULT_CHECKOUT_NOTICE_BODY}
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-xs leading-relaxed"
+                  />
+                  <p className="text-[10px] text-zinc-500 mt-1">
+                    Leave a blank line between paragraphs. Saved changes appear immediately on checkout.
+                  </p>
+                </div>
+              </div>
 
               <div className="pt-4 mt-2 border-t border-zinc-200 space-y-3">
                 <p className="text-xs font-bold text-zinc-900 uppercase tracking-wider">

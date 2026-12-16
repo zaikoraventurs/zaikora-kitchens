@@ -368,6 +368,10 @@ export interface OrderRecord {
   autoDiscountTotal: number;
   couponCode?: string;
   couponDiscount: number;
+  festiveOfferId?: string;
+  festiveOfferName?: string;
+  festiveDiscountPercent?: number;
+  festiveDiscountAmount?: number;
   deliveryCharge: number;
   handlingCharge: number;
   additionalChargesTotal?: number;
@@ -518,6 +522,29 @@ export interface AppliedOrderCharge {
   isFree: boolean;
 }
 
+export interface AutomaticOfferTier {
+  id: string;
+  minSubtotal: number;
+  discountPercent: number;
+  label?: string;
+}
+
+export interface AutomaticOfferConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  startDate: string; // YYYY-MM-DD (IST)
+  endDate: string; // YYYY-MM-DD (IST)
+  allowCouponStacking: boolean;
+  freeChargesEnabled: boolean;
+  freeChargesThreshold: number;
+  bannerMessage: string;
+  unlockedTopMessage: string;
+  tiers: AutomaticOfferTier[];
+  updatedAt?: unknown;
+  updatedBy?: string;
+}
+
 export interface RestaurantSettings {
   brandName: string;
   tagline: string;
@@ -533,6 +560,9 @@ export interface RestaurantSettings {
   isAcceptingOrders: boolean;
   checkoutChargesConfigured?: boolean;
   feldsparFreeDeliveryEnabled?: boolean;
+  checkoutNoticeEnabled?: boolean;
+  checkoutNoticeHeading?: string;
+  checkoutNoticeBody?: string;
   collectionNotice: string;
   studioPhone?: string;
   studioEmail?: string;

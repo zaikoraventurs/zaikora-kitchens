@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Cake, Clock, Minus, Plus, Search, X } from 'lucide-react';
 import { FoodImage } from '../BrandLogo';
 import { ChocolateTruffleCakeCard } from '../ChocolateTruffleCakeCard';
+import { FestiveOfferBanner } from '../FestiveOfferBanner';
 import { FssaiLicenceSection } from '../FssaiLicenceSection';
 import { StockNoticeBanner } from '../StockNoticeBanner';
 import { useApp } from '../../context/AppContext';
@@ -29,7 +30,7 @@ export function MobileMenuView({
   onSearchTermChange,
   groupedByCategory,
 }: MobileMenuViewProps) {
-  const { cart, addToCart, updateCartQuantity, settings, resolveCategoryImage } = useApp();
+  const { cart, addToCart, updateCartQuantity, settings, automaticOffer, resolveCategoryImage } = useApp();
 
   const getCartQty = (productId: string) =>
     cart.find((c) => c.cartKey === `food:${productId}`)?.quantity ?? 0;
@@ -91,6 +92,8 @@ export function MobileMenuView({
         )}
 
         <StockNoticeBanner compact />
+
+        <FestiveOfferBanner offer={automaticOffer} compact />
 
         {groupEntries.length === 0 ? (
           <div className="bg-white border border-zinc-200 rounded-xl p-8 text-center space-y-3">

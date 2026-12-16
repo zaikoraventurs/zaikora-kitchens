@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { ArrowRight, Minus, Plus, ShoppingBag, Tag, Trash2 } from 'lucide-react';
 import { FoodImage } from '../BrandLogo';
+import { FestiveOfferProgressBar } from '../FestiveOfferProgressBar';
 import { StockNoticeBanner } from '../StockNoticeBanner';
 import { useApp } from '../../context/AppContext';
 import {
@@ -53,6 +54,7 @@ export function MobileCartView({
     removeFromCart,
     settings,
     checkoutCharges,
+    automaticOffer,
     isCustomerAuthenticated,
     customerName,
     verifiedPhone,
@@ -63,7 +65,9 @@ export function MobileCartView({
     appliedCoupon,
     'delivery',
     settings,
-    checkoutCharges
+    checkoutCharges,
+    undefined,
+    automaticOffer
   );
 
   const prepEstimate = calculateCartPrepTime(
@@ -416,6 +420,12 @@ export function MobileCartView({
             )}
           </div>
 
+          <FestiveOfferProgressBar
+            effectiveSubtotal={breakdown.effectiveSubtotal}
+            offer={automaticOffer}
+            compact
+          />
+
           {/* Price Summary */}
           <div className="bg-white border border-zinc-200 rounded-xl p-4 space-y-4">
             <h2 className="text-base font-bold text-zinc-900 border-b border-zinc-100 pb-2.5">
@@ -430,13 +440,26 @@ export function MobileCartView({
                 </span>
               </div>
 
+              {breakdown.festiveDiscountAmount > 0 && (
+                <div className="flex justify-between text-emerald-700 font-semibold">
+                  <span>
+                    {breakdown.festiveOfferName || 'Festive Savings Offer'} ({breakdown.festiveDiscountPercent}% OFF)
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    −{formatRupees(breakdown.festiveDiscountAmount)}
+                  </span>
+                </div>
+              )}
+
               {appliedCoupon && (
                 <div className="flex justify-between text-emerald-700 font-medium">
                   <span>
                     Coupon ({appliedCoupon.code})
-                    {appliedCoupon.minOrderAmount > 0 && breakdown.couponDiscount === 0
-                      ? ` · Min ${formatRupees(appliedCoupon.minOrderAmount)}`
-                      : ''}
+                    {breakdown.couponBlockedByOffer
+                      ? ' · Not combinable'
+                      : appliedCoupon.minOrderAmount > 0 && breakdown.couponDiscount === 0
+                        ? ` · Min ${formatRupees(appliedCoupon.minOrderAmount)}`
+                        : ''}
                   </span>
                   <span className="font-mono tabular-nums">
                     {breakdown.couponDiscount > 0

@@ -90,6 +90,15 @@ function buildSettingsSyncPayload(
     isAcceptingOrders: Boolean(settings.isAcceptingOrders),
     checkoutChargesConfigured: true,
     feldsparFreeDeliveryEnabled: settings.feldsparFreeDeliveryEnabled !== false,
+    ...(typeof settings.checkoutNoticeEnabled === 'boolean'
+      ? { checkoutNoticeEnabled: settings.checkoutNoticeEnabled }
+      : {}),
+    ...(typeof settings.checkoutNoticeHeading === 'string'
+      ? { checkoutNoticeHeading: settings.checkoutNoticeHeading.slice(0, 120) }
+      : {}),
+    ...(typeof settings.checkoutNoticeBody === 'string'
+      ? { checkoutNoticeBody: settings.checkoutNoticeBody.slice(0, 1500) }
+      : {}),
     collectionNotice: (settings.collectionNotice || DEFAULT_SETTINGS.collectionNotice).slice(0, 240),
     studioPhone: (settings.studioPhone || DEFAULT_SETTINGS.studioPhone || '').trim().slice(0, 20),
     studioEmail: (settings.studioEmail || DEFAULT_SETTINGS.studioEmail || '').trim().slice(0, 120),

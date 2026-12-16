@@ -6,6 +6,8 @@ import {
 } from '../data/catalog.ts';
 import type {
   AppliedOrderCharge,
+  AutomaticOfferConfig,
+  AutomaticOfferTier,
   CartItem,
   CheckoutChargeRecord,
   CouponRecord,
@@ -26,11 +28,35 @@ export interface CheckoutChargesSummary {
   chargesTotal: number;
 }
 
+export interface AutomaticOfferEvaluation {
+  isActive: boolean;
+  offerId: string;
+  offerName: string;
+  discountPercent: number;
+  discountAmount: number;
+  activeTier: AutomaticOfferTier | null;
+  nextTier: AutomaticOfferTier | null;
+  remainingToNextTier: number;
+  freeChargesEnabled: boolean;
+  freeChargesThreshold: number;
+  freeChargesUnlocked: boolean;
+  remainingForFreeCharges: number;
+  allowCouponStacking: boolean;
+  sortedTiers: AutomaticOfferTier[];
+  message: string;
+}
+
 export interface PriceBreakdown {
   displayedSubtotal: number;
   autoDiscountTotal: number;
   effectiveSubtotal: number;
   couponDiscount: number;
+  festiveOfferId?: string;
+  festiveOfferName?: string;
+  festiveDiscountPercent: number;
+  festiveDiscountAmount: number;
+  freeChargesUnlocked: boolean;
+  couponBlockedByOffer: boolean;
   deliveryCharge: number;
   handlingCharge: number;
   additionalChargesTotal: number;
@@ -147,6 +173,137 @@ export function computeCouponDiscount(
   return Math.max(0, Math.min(discount, effectiveSubtotal));
 }
 
+export function isOfferActiveInIST(
+  offer?: AutomaticOfferConfig | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!offer || !offer.enabled) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(offer.startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(offer.endDate)) {
+    return false;
+  }
+  const startMs = Date.parse(`${offer.startDate}T00:00:00.000+05:30`);
+  const endMs = Date.parse(`${offer.endDate}T23:59:59.999+05:30`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+    return false;
+  }
+  return nowMs >= startMs && nowMs <= endMs;
+}
+
+export function evaluateAutomaticOffer(
+  effectiveSubtotal: number,
+  offer?: AutomaticOfferConfig | null,
+  nowMs: number = Date.now()
+): AutomaticOfferEvaluation {
+  const safeSubtotal = Math.max(0, Math.round(Number(effectiveSubtotal) || 0));
+  if (!offer) {
+    return {
+      isActive: false,
+      offerId: '',
+      offerName: '',
+      discountPercent: 0,
+      discountAmount: 0,
+      activeTier: null,
+      nextTier: null,
+      remainingToNextTier: 0,
+      freeChargesEnabled: false,
+      freeChargesThreshold: 1000,
+      freeChargesUnlocked: false,
+      remainingForFreeCharges: 0,
+      allowCouponStacking: true,
+      sortedTiers: [],
+      message: '',
+    };
+  }
+
+  const isActive = isOfferActiveInIST(offer, nowMs);
+  const sortedTiers = [...(offer.tiers || [])]
+    .filter((t) => t.minSubtotal > 0 && t.discountPercent > 0)
+    .sort((a, b) => a.minSubtotal - b.minSubtotal);
+
+  const freeChargesEnabled = Boolean(offer.freeChargesEnabled);
+  const freeChargesThreshold = Math.max(1, Math.round(offer.freeChargesThreshold || 1000));
+  const freeChargesUnlocked =
+    freeChargesEnabled && safeSubtotal >= freeChargesThreshold && safeSubtotal > 0;
+  const remainingForFreeCharges = freeChargesEnabled
+    ? Math.max(0, freeChargesThreshold - safeSubtotal)
+    : 0;
+
+  if (!isActive || sortedTiers.length === 0) {
+    return {
+      isActive: false,
+      offerId: offer.id,
+      offerName: offer.name,
+      discountPercent: 0,
+      discountAmount: 0,
+      activeTier: null,
+      nextTier: null,
+      remainingToNextTier: 0,
+      freeChargesEnabled,
+      freeChargesThreshold,
+      freeChargesUnlocked,
+      remainingForFreeCharges,
+      allowCouponStacking: true,
+      sortedTiers,
+      message: freeChargesEnabled
+        ? freeChargesUnlocked
+          ? 'FREE delivery & zero extra charges unlocked on your order!'
+          : `Add items worth ${formatRupees(remainingForFreeCharges)} more to unlock FREE delivery & zero charges!`
+        : '',
+    };
+  }
+
+  let activeTier: AutomaticOfferTier | null = null;
+  let nextTier: AutomaticOfferTier | null = null;
+
+  for (const tier of sortedTiers) {
+    if (safeSubtotal >= tier.minSubtotal) {
+      activeTier = tier;
+    } else if (!nextTier) {
+      nextTier = tier;
+    }
+  }
+
+  const discountPercent = activeTier ? activeTier.discountPercent : 0;
+  const discountAmount =
+    activeTier && safeSubtotal > 0
+      ? Math.max(0, Math.min(safeSubtotal, Math.round((safeSubtotal * discountPercent) / 100)))
+      : 0;
+  const remainingToNextTier = nextTier ? Math.max(0, nextTier.minSubtotal - safeSubtotal) : 0;
+
+  let message = '';
+  if (!activeTier && nextTier) {
+    message = `Add items worth ${formatRupees(remainingToNextTier)} more to unlock ${nextTier.discountPercent}% OFF!`;
+  } else if (activeTier && nextTier) {
+    const just = remainingToNextTier <= 300 ? 'just ' : '';
+    message =
+      remainingToNextTier <= 300
+        ? `Add items worth ${just}${formatRupees(remainingToNextTier)} more to unlock ${nextTier.discountPercent}% OFF!`
+        : `You've unlocked ${activeTier.discountPercent}% OFF! Add ${formatRupees(remainingToNextTier)} more to unlock ${nextTier.discountPercent}% OFF.`;
+  } else if (activeTier && !nextTier) {
+    message =
+      offer.unlockedTopMessage ||
+      `Congratulations! You've unlocked ${activeTier.discountPercent}% OFF on your order.`;
+  }
+
+  return {
+    isActive: true,
+    offerId: offer.id,
+    offerName: offer.name,
+    discountPercent,
+    discountAmount,
+    activeTier,
+    nextTier,
+    remainingToNextTier,
+    freeChargesEnabled,
+    freeChargesThreshold,
+    freeChargesUnlocked,
+    remainingForFreeCharges,
+    allowCouponStacking: Boolean(offer.allowCouponStacking),
+    sortedTiers,
+    message,
+  };
+}
+
 export function computeCheckoutChargesSummary(params: {
   effectiveSubtotal: number;
   couponDiscount: number;
@@ -155,6 +312,7 @@ export function computeCheckoutChargesSummary(params: {
   settings?: Partial<RestaurantSettings>;
   chargesConfigured?: boolean;
   locationDeliveryFee?: number | null;
+  freeChargesUnlocked?: boolean;
 }): CheckoutChargesSummary {
   const {
     effectiveSubtotal,
@@ -164,6 +322,7 @@ export function computeCheckoutChargesSummary(params: {
     settings,
     chargesConfigured,
     locationDeliveryFee,
+    freeChargesUnlocked = false,
   } = params;
 
   const isConfigured =
@@ -212,7 +371,9 @@ export function computeCheckoutChargesSummary(params: {
 
     let calculatedAmount: number;
     let effectiveRate = charge.amount;
-    if (shouldOverrideDelivery) {
+    if (freeChargesUnlocked) {
+      calculatedAmount = 0;
+    } else if (shouldOverrideDelivery) {
       deliveryOverrideApplied = true;
       calculatedAmount = normalizedLocationFee as number;
       effectiveRate = normalizedLocationFee as number;
@@ -253,7 +414,12 @@ export function computeCheckoutChargesSummary(params: {
     }
   }
 
-  if (normalizedLocationFee !== null && !deliveryOverrideApplied && normalizedLocationFee > 0) {
+  if (
+    !freeChargesUnlocked &&
+    normalizedLocationFee !== null &&
+    !deliveryOverrideApplied &&
+    normalizedLocationFee > 0
+  ) {
     deliveryCharge += normalizedLocationFee;
     appliedCharges.unshift({
       id: 'delivery',
@@ -281,7 +447,8 @@ export function calculatePriceBreakdown(
   fulfillmentType: FulfillmentType,
   settings?: RestaurantSettings,
   checkoutCharges?: CheckoutChargeRecord[] | null,
-  locationDeliveryFee?: number | null
+  locationDeliveryFee?: number | null,
+  automaticOffer?: AutomaticOfferConfig | null
 ): PriceBreakdown {
   const autoDiscountUnit = settings?.autoDiscountPerItem ?? AUTO_DISCOUNT_PER_ITEM;
 
@@ -306,16 +473,25 @@ export function calculatePriceBreakdown(
     totalItemsCount += qty;
   }
 
-  const couponDiscount = computeCouponDiscount(effectiveSubtotal, coupon);
+  const offerEval = evaluateAutomaticOffer(effectiveSubtotal, automaticOffer);
+  const festiveDiscountAmount = offerEval.isActive ? offerEval.discountAmount : 0;
+  const festiveDiscountPercent = offerEval.isActive ? offerEval.discountPercent : 0;
+  const rawCouponDiscount = computeCouponDiscount(effectiveSubtotal, coupon);
+  const couponBlockedByOffer =
+    festiveDiscountAmount > 0 && !offerEval.allowCouponStacking && rawCouponDiscount > 0;
+  const couponDiscount = couponBlockedByOffer ? 0 : rawCouponDiscount;
+  const freeChargesUnlocked = items.length > 0 && offerEval.freeChargesUnlocked;
+
   const chargeSummary =
     items.length > 0
       ? computeCheckoutChargesSummary({
           effectiveSubtotal,
-          couponDiscount,
+          couponDiscount: couponDiscount + festiveDiscountAmount,
           fulfillmentType,
           checkoutCharges,
           settings,
           locationDeliveryFee,
+          freeChargesUnlocked,
         })
       : {
           appliedCharges: [],
@@ -327,7 +503,7 @@ export function calculatePriceBreakdown(
 
   const finalAmount = Math.max(
     items.length > 0 ? 1 : 0,
-    effectiveSubtotal - couponDiscount + chargeSummary.chargesTotal
+    effectiveSubtotal - couponDiscount - festiveDiscountAmount + chargeSummary.chargesTotal
   );
 
   return {
@@ -335,6 +511,16 @@ export function calculatePriceBreakdown(
     autoDiscountTotal,
     effectiveSubtotal,
     couponDiscount,
+    ...(offerEval.isActive && festiveDiscountAmount > 0
+      ? {
+          festiveOfferId: offerEval.offerId,
+          festiveOfferName: offerEval.offerName,
+        }
+      : {}),
+    festiveDiscountPercent,
+    festiveDiscountAmount,
+    freeChargesUnlocked,
+    couponBlockedByOffer,
     deliveryCharge: chargeSummary.deliveryCharge,
     handlingCharge: chargeSummary.handlingCharge,
     additionalChargesTotal: chargeSummary.additionalChargesTotal,

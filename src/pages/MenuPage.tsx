@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Clock, Minus, Plus, Search, ShoppingBag } from 'lucide-react';
 import { FoodImage } from '../components/BrandLogo';
 import { ChocolateTruffleCakeCard } from '../components/ChocolateTruffleCakeCard';
+import { FestiveOfferBanner } from '../components/FestiveOfferBanner';
 import { FssaiLicenceSection } from '../components/FssaiLicenceSection';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
 import { MobileMenuView } from '../components/mobile/MobileMenuView';
@@ -32,6 +33,7 @@ export function MenuPage() {
     addToCart,
     updateCartQuantity,
     settings,
+    automaticOffer,
     resolveCategoryImage,
   } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -202,6 +204,8 @@ export function MenuPage() {
       )}
 
       <StockNoticeBanner />
+
+      <FestiveOfferBanner offer={automaticOffer} />
 
       {/* Menu Sections */}
       {Object.keys(groupedByCategory).length === 0 ? (

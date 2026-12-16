@@ -20,6 +20,8 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
+import { FestiveOfferProgressBar } from '../FestiveOfferProgressBar';
+import { FreshPrepNotice } from '../FreshPrepNotice';
 import { StockNoticeBanner } from '../StockNoticeBanner';
 import { useApp } from '../../context/AppContext';
 import { COLLECTION_NOTICE } from '../../data/catalog';
@@ -155,6 +157,7 @@ export function MobileCheckoutView({
     removeFromCart,
     settings,
     checkoutCharges,
+    automaticOffer,
     deliveryLocations,
     deliverySettings,
     foodMenu,
@@ -1500,6 +1503,12 @@ export function MobileCheckoutView({
                 )}
               </section>
 
+              <FestiveOfferProgressBar
+                effectiveSubtotal={breakdown.effectiveSubtotal}
+                offer={automaticOffer}
+                compact
+              />
+
               {/* Step 5 & 6: Order Summary & Razorpay Pay Button */}
               <section className="bg-white border border-zinc-200 rounded-xl p-4 space-y-4">
                 <h2 className="text-sm font-bold text-zinc-900 border-b border-zinc-100 pb-2">
@@ -1513,9 +1522,22 @@ export function MobileCheckoutView({
                       {formatRupees(breakdown.effectiveSubtotal)}
                     </span>
                   </div>
+                  {breakdown.festiveDiscountAmount > 0 && (
+                    <div className="flex justify-between text-emerald-700 font-semibold">
+                      <span>
+                        {breakdown.festiveOfferName || 'Festive Savings Offer'} ({breakdown.festiveDiscountPercent}% OFF)
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        −{formatRupees(breakdown.festiveDiscountAmount)}
+                      </span>
+                    </div>
+                  )}
                   {appliedCoupon && (
                     <div className="flex justify-between text-emerald-700 font-medium">
-                      <span>Coupon ({appliedCoupon.code})</span>
+                      <span>
+                        Coupon ({appliedCoupon.code})
+                        {breakdown.couponBlockedByOffer ? ' · Not combinable' : ''}
+                      </span>
                       <span className="font-mono tabular-nums">
                         {breakdown.couponDiscount > 0
                           ? `−${formatRupees(breakdown.couponDiscount)}`
@@ -1602,6 +1624,8 @@ export function MobileCheckoutView({
                     {deliveryEvaluation.reason}
                   </div>
                 )}
+
+                <FreshPrepNotice settings={settings} compact />
 
                 <button
                   type="submit"

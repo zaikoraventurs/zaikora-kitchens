@@ -5,10 +5,12 @@ import path from 'node:path';
 import type express from 'express';
 import {
   AUTO_DISCOUNT_PER_ITEM,
+  DEFAULT_AUTOMATIC_OFFER,
   DEFAULT_DELIVERY_CHARGE,
   DEFAULT_HANDLING_CHARGE,
   INITIAL_CAKE_MENU,
   INITIAL_FOOD_MENU,
+  normalizeAutomaticOffer,
   normalizeCheckoutCharge,
 } from './src/data/catalog.ts';
 import { normalizeInventoryFields } from './src/lib/inventory.ts';
@@ -26,6 +28,7 @@ import {
 import {
   computeCakeWeightPrice,
   computeCheckoutChargesSummary,
+  evaluateAutomaticOffer,
   formatDeliveryDateDisplay,
   validatePreOrderDeliveryDate,
 } from './src/lib/pricing.ts';
@@ -2123,6 +2126,11 @@ export interface TrustedOrderPricingBreakdown {
   effectiveSubtotal: number;
   couponCode: string;
   couponDiscount: number;
+  festiveOfferId?: string;
+  festiveOfferName?: string;
+  festiveDiscountPercent: number;
+  festiveDiscountAmount: number;
+  freeChargesUnlocked: boolean;
   deliveryCharge: number;
   handlingCharge: number;
   additionalChargesTotal: number;
@@ -2226,13 +2234,24 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   const baseFs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
   const authHeaders = { Authorization: `Bearer ${bearerToken}` };
 
-  const [settingsRes, chargesQuery, foodQuery, cakeQuery, deliveryCoverage] = await Promise.all([
+  const [settingsRes, chargesQuery, foodQuery, cakeQuery, deliveryCoverage, autoOfferRes] = await Promise.all([
     fetch(`${baseFs}/restaurant_settings/config`, { cache: 'no-store' }),
     runFirestoreQuery({ projectId, databaseId, collectionId: 'checkout_charges', limit: 100 }),
     runFirestoreQuery({ projectId, databaseId, collectionId: 'food_menu', limit: 300 }),
     runFirestoreQuery({ projectId, databaseId, collectionId: 'cake_menu', limit: 300 }),
     loadDeliveryCoverageFromFirestore({ projectId, databaseId, bearerToken }),
+    fetch(`${baseFs}/automatic_offers/festive_savings`, { cache: 'no-store' }),
   ]);
+
+  let automaticOffer = DEFAULT_AUTOMATIC_OFFER;
+  if (autoOfferRes.ok) {
+    try {
+      const oJson = (await autoOfferRes.json()) as { fields?: Record<string, FsVal> };
+      automaticOffer = normalizeAutomaticOffer(unwrapFsFields(oJson.fields));
+    } catch {
+      automaticOffer = DEFAULT_AUTOMATIC_OFFER;
+    }
+  }
 
   if (!chargesQuery.ok) {
     return { ok: false, status: 502, error: 'Unable to verify checkout charges from Firestore.' };
@@ -2776,9 +2795,19 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
     }
   }
 
+  const offerEval = evaluateAutomaticOffer(effectiveSubtotal, automaticOffer);
+  const festiveDiscountAmount = offerEval.isActive ? offerEval.discountAmount : 0;
+  const festiveDiscountPercent = offerEval.isActive ? offerEval.discountPercent : 0;
+  const freeChargesUnlocked = offerEval.freeChargesUnlocked;
+
+  if (festiveDiscountAmount > 0 && !offerEval.allowCouponStacking && verifiedCouponDiscount > 0) {
+    verifiedCouponDiscount = 0;
+    verifiedCouponCode = '';
+  }
+
   const chargesSummary = computeCheckoutChargesSummary({
     effectiveSubtotal,
-    couponDiscount: verifiedCouponDiscount,
+    couponDiscount: verifiedCouponDiscount + festiveDiscountAmount,
     fulfillmentType,
     checkoutCharges,
     settings: {
@@ -2794,9 +2823,11 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
         : deliveryEvaluation
           ? deliveryEvaluation.deliveryCharge
           : undefined,
+    freeChargesUnlocked,
   });
 
-  const rawPayable = effectiveSubtotal - verifiedCouponDiscount + chargesSummary.chargesTotal;
+  const rawPayable =
+    effectiveSubtotal - verifiedCouponDiscount - festiveDiscountAmount + chargesSummary.chargesTotal;
   if (rawPayable < 1) {
     return {
       ok: false,
@@ -2833,6 +2864,15 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
       effectiveSubtotal,
       couponCode: verifiedCouponCode,
       couponDiscount: verifiedCouponDiscount,
+      ...(offerEval.isActive && festiveDiscountAmount > 0
+        ? {
+            festiveOfferId: offerEval.offerId,
+            festiveOfferName: offerEval.offerName,
+          }
+        : {}),
+      festiveDiscountPercent,
+      festiveDiscountAmount,
+      freeChargesUnlocked,
       deliveryCharge: chargesSummary.deliveryCharge,
       handlingCharge: chargesSummary.handlingCharge,
       additionalChargesTotal: chargesSummary.additionalChargesTotal,

@@ -1,4 +1,6 @@
 import type {
+  AutomaticOfferConfig,
+  AutomaticOfferTier,
   CakeMenuItem,
   CheckoutChargeRecord,
   FoodCategory,
@@ -20,6 +22,8 @@ export const VEG_BIRYANI_IMAGE_URL = '/src/assets/images/veg_biryani_no_paneer_1
 export const TANDOORI_STRIPS_IMAGE_URL = '/src/assets/images/food_tandoori_strips_1795631353640.jpg';
 export const PERI_PERI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_periperi_strips_1795667455294.jpg';
 export const CHICKEN_HARIYALI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_hariyali_strips_1797144926914.jpg';
+export const CHICKEN_SHAMI_KEBAB_IMAGE_URL = '/src/assets/images/chicken_shami_kebab_onion_only_1797421515698.jpg';
+export const CHICKEN_POPCORN_IMAGE_URL = '/src/assets/images/chicken_popcorn_no_mayo_1797421515715.jpg';
 export const WHITE_RICE_IMAGE_URL = '/src/assets/images/plain_white_rice_1795667454574.jpg';
 export const CHICKEN_TANDOORI_MASALA_IMAGE_URL = '/src/assets/images/chicken_tandoori_masala_1795667456366.jpg';
 export const CHAPATI_IMAGE_URL = '/src/assets/images/plain_wheat_chapati_1795667456286.jpg';
@@ -80,6 +84,8 @@ const NO_THUMB_IMAGES = new Set([
   'rice_roti_akki_roti_1797318533761',
   'plain_white_rice_roti_1797318689968',
   'veg_biryani_no_paneer_1797403267638',
+  'chicken_shami_kebab_onion_only_1797421515698',
+  'chicken_popcorn_no_mayo_1797421515715',
 ]);
 
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
@@ -121,6 +127,12 @@ export function getDishAuthenticDefaultImage(
   }
   if (lowerId === 'chicken-peri-peri-strips' || lowerName.includes('peri peri strip')) {
     return PERI_PERI_STRIPS_IMAGE_URL;
+  }
+  if (lowerId === 'chicken-shami-kebab' || lowerName.includes('shami kebab')) {
+    return CHICKEN_SHAMI_KEBAB_IMAGE_URL;
+  }
+  if (lowerId === 'chicken-popcorn' || lowerName.includes('chicken popcorn')) {
+    return CHICKEN_POPCORN_IMAGE_URL;
   }
   if (lowerId === 'chicken-hariyali-strips' || lowerName.includes('hariyali strip')) {
     return CHICKEN_HARIYALI_STRIPS_IMAGE_URL;
@@ -519,6 +531,17 @@ export function productBelongsToCategory(
   return getProductCategories(item).includes(targetCategory);
 }
 
+export const DEFAULT_CHECKOUT_NOTICE_HEADING = 'Freshly Prepared, Worth the Wait!';
+
+export const DEFAULT_CHECKOUT_NOTICE_BODY = [
+  'At ZAIKORA KITCHENS, we do not keep food pre-cooked or ready for dispatch. Every dish is freshly prepared only after receiving your order to ensure exceptional taste, freshness and quality.',
+  'Approximately 90% of our orders are delivered ahead of the estimated delivery time. However, during periods of exceptionally high demand, some orders may take slightly longer than expected.',
+  'We sincerely apologise for any inconvenience and kindly request your patience and understanding. We never compromise on quality, quantity, freshness or taste simply to speed up delivery.',
+  'Our commitment is to deliver hot, delicious and freshly prepared food that makes every minute of your wait worthwhile.',
+  'Thank you for your patience, trust and continued support.',
+  'Freshly Made. Never Pre-Cooked. Worth the Wait.',
+].join('\n\n');
+
 export const DEFAULT_SETTINGS: RestaurantSettings = {
   brandName: BRAND_NAME,
   tagline: BRAND_TAGLINE,
@@ -533,11 +556,130 @@ export const DEFAULT_SETTINGS: RestaurantSettings = {
   autoDiscountPerItem: AUTO_DISCOUNT_PER_ITEM,
   isAcceptingOrders: true,
   feldsparFreeDeliveryEnabled: true,
+  checkoutNoticeEnabled: true,
+  checkoutNoticeHeading: DEFAULT_CHECKOUT_NOTICE_HEADING,
+  checkoutNoticeBody: DEFAULT_CHECKOUT_NOTICE_BODY,
   collectionNotice: COLLECTION_NOTICE,
   studioPhone: '+91 7483000209',
   studioEmail: 'pixelcraftstudio039@gmail.com',
   studioInstagram: 'https://www.instagram.com/pixel_craft1studio/',
 };
+
+export const DEFAULT_AUTOMATIC_OFFER: AutomaticOfferConfig = {
+  id: 'festive_savings',
+  name: 'Festive Savings Offer',
+  enabled: true,
+  startDate: '2026-12-16',
+  endDate: '2027-01-01',
+  allowCouponStacking: false,
+  freeChargesEnabled: true,
+  freeChargesThreshold: 1000,
+  bannerMessage: 'No coupon required. Automatic savings on every eligible order.',
+  unlockedTopMessage: "Congratulations! You've unlocked maximum festive savings on your order.",
+  tiers: [
+    { id: 'tier_1000', minSubtotal: 1000, discountPercent: 1, label: 'Unlock 1% OFF' },
+    { id: 'tier_2000', minSubtotal: 2000, discountPercent: 5, label: 'Unlock 5% OFF' },
+  ],
+};
+
+export function normalizeAutomaticOffer(
+  raw?: Partial<AutomaticOfferConfig> | Record<string, unknown> | null
+): AutomaticOfferConfig {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...DEFAULT_AUTOMATIC_OFFER,
+      tiers: DEFAULT_AUTOMATIC_OFFER.tiers.map((t) => ({ ...t })),
+    };
+  }
+  const src = raw as Partial<AutomaticOfferConfig>;
+  const id =
+    typeof src.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(src.id.trim())
+      ? src.id.trim()
+      : DEFAULT_AUTOMATIC_OFFER.id;
+  const name =
+    typeof src.name === 'string' && src.name.trim()
+      ? src.name.trim().slice(0, 80)
+      : DEFAULT_AUTOMATIC_OFFER.name;
+  const enabled = typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_AUTOMATIC_OFFER.enabled;
+  const startDate =
+    typeof src.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(src.startDate.trim())
+      ? src.startDate.trim()
+      : DEFAULT_AUTOMATIC_OFFER.startDate;
+  const endDate =
+    typeof src.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(src.endDate.trim())
+      ? src.endDate.trim()
+      : DEFAULT_AUTOMATIC_OFFER.endDate;
+  const allowCouponStacking =
+    typeof src.allowCouponStacking === 'boolean'
+      ? src.allowCouponStacking
+      : DEFAULT_AUTOMATIC_OFFER.allowCouponStacking;
+  const freeChargesEnabled =
+    typeof src.freeChargesEnabled === 'boolean'
+      ? src.freeChargesEnabled
+      : DEFAULT_AUTOMATIC_OFFER.freeChargesEnabled;
+  const rawFreeThreshold = Number(src.freeChargesThreshold);
+  const freeChargesThreshold =
+    Number.isFinite(rawFreeThreshold) && rawFreeThreshold >= 1 && rawFreeThreshold <= 100000
+      ? Math.round(rawFreeThreshold)
+      : DEFAULT_AUTOMATIC_OFFER.freeChargesThreshold;
+  const bannerMessage =
+    typeof src.bannerMessage === 'string' && src.bannerMessage.trim()
+      ? src.bannerMessage.trim().slice(0, 240)
+      : DEFAULT_AUTOMATIC_OFFER.bannerMessage;
+  const unlockedTopMessage =
+    typeof src.unlockedTopMessage === 'string' && src.unlockedTopMessage.trim()
+      ? src.unlockedTopMessage.trim().slice(0, 240)
+      : DEFAULT_AUTOMATIC_OFFER.unlockedTopMessage;
+
+  let tiers: AutomaticOfferTier[] = [];
+  if (Array.isArray(src.tiers)) {
+    for (let i = 0; i < src.tiers.length; i++) {
+      const t = src.tiers[i] as Partial<AutomaticOfferTier> | undefined;
+      if (!t || typeof t !== 'object') continue;
+      const minSubtotal = Math.round(Number(t.minSubtotal));
+      const discountPercent = Math.round(Number(t.discountPercent) * 100) / 100;
+      if (
+        !Number.isFinite(minSubtotal) ||
+        minSubtotal <= 0 ||
+        minSubtotal > 500000 ||
+        !Number.isFinite(discountPercent) ||
+        discountPercent <= 0 ||
+        discountPercent > 50
+      ) {
+        continue;
+      }
+      const tierId =
+        typeof t.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(t.id.trim())
+          ? t.id.trim()
+          : `tier_${minSubtotal}_${i}`;
+      const label =
+        typeof t.label === 'string' && t.label.trim()
+          ? t.label.trim().slice(0, 60)
+          : `Unlock ${discountPercent}% OFF`;
+      tiers.push({ id: tierId, minSubtotal, discountPercent, label });
+    }
+  }
+  tiers.sort((a, b) => a.minSubtotal - b.minSubtotal);
+  if (tiers.length === 0) {
+    tiers = DEFAULT_AUTOMATIC_OFFER.tiers.map((t) => ({ ...t }));
+  }
+
+  return {
+    id,
+    name,
+    enabled,
+    startDate,
+    endDate,
+    allowCouponStacking,
+    freeChargesEnabled,
+    freeChargesThreshold,
+    bannerMessage,
+    unlockedTopMessage,
+    tiers,
+    ...(src.updatedAt !== undefined ? { updatedAt: src.updatedAt } : {}),
+    ...(typeof src.updatedBy === 'string' ? { updatedBy: src.updatedBy } : {}),
+  };
+}
 
 export const DEFAULT_CHECKOUT_CHARGES: CheckoutChargeRecord[] = [
   {
@@ -695,6 +837,32 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     imageUrl: CHICKEN_HARIYALI_STRIPS_IMAGE_URL,
     available: true,
     sortOrder: 3,
+  },
+  {
+    id: 'chicken-shami-kebab',
+    name: 'Chicken Shami Kebab',
+    category: 'Starters',
+    quantityLabel: '2 pieces',
+    originalPrice: 120,
+    prepTimeMinutes: 25,
+    description:
+      'Tender pan-seared minced chicken and spiced lentil kebabs, crisp on the outside and juicy inside. One plate includes 2 pieces.',
+    imageUrl: CHICKEN_SHAMI_KEBAB_IMAGE_URL,
+    available: true,
+    sortOrder: 3.1,
+  },
+  {
+    id: 'chicken-popcorn',
+    name: 'Chicken Popcorn',
+    category: 'Starters',
+    quantityLabel: '12–13 medium pieces',
+    originalPrice: 100,
+    prepTimeMinutes: 20,
+    description:
+      'Crispy golden fried medium-sized boneless chicken bites seasoned with house spices. Hearty medium pieces — 12 to 13 pieces per plate.',
+    imageUrl: CHICKEN_POPCORN_IMAGE_URL,
+    available: true,
+    sortOrder: 3.2,
   },
 
   // Main Course – Lunch & Dinner

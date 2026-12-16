@@ -23,6 +23,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
+import { FestiveOfferProgressBar } from '../components/FestiveOfferProgressBar';
+import { FreshPrepNotice } from '../components/FreshPrepNotice';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
 import { MobileCheckoutView } from '../components/mobile/MobileCheckoutView';
 import { useApp } from '../context/AppContext';
@@ -235,6 +237,7 @@ export function CheckoutPage() {
     clearCart,
     settings,
     checkoutCharges,
+    automaticOffer,
     deliveryLocations,
     deliverySettings,
     foodMenu,
@@ -458,7 +461,9 @@ export function CheckoutPage() {
     appliedCoupon,
     fulfillmentType,
     settings,
-    checkoutCharges
+    checkoutCharges,
+    undefined,
+    automaticOffer
   );
 
   const activeBlockOrTower = activeSavedAddress ? activeSavedAddress.blockOrTower || '' : blockOrTower;
@@ -481,7 +486,8 @@ export function CheckoutPage() {
     fulfillmentType,
     settings,
     checkoutCharges,
-    fulfillmentType === 'collection' ? 0 : deliveryEvaluation.deliveryCharge
+    fulfillmentType === 'collection' ? 0 : deliveryEvaluation.deliveryCharge,
+    automaticOffer
   );
 
   const prepEstimate = calculateCartPrepTime(
@@ -882,7 +888,8 @@ export function CheckoutPage() {
         fulfillmentType,
         latestSettings,
         latestCharges,
-        fulfillmentType === 'collection' ? 0 : freshDeliveryEval.deliveryCharge
+        fulfillmentType === 'collection' ? 0 : freshDeliveryEval.deliveryCharge,
+        automaticOffer
       );
 
       let activeAuthHeaders = await getApiAuthHeaders();
@@ -2430,6 +2437,11 @@ export function CheckoutPage() {
               )}
             </section>
 
+            <FestiveOfferProgressBar
+              effectiveSubtotal={breakdown.effectiveSubtotal}
+              offer={automaticOffer}
+            />
+
             {/* Full Price Breakdown & Pay */}
             <section className="bg-white border border-zinc-200 rounded-xl p-6 space-y-5">
               <h2 className="text-lg font-bold text-zinc-900 border-b border-zinc-100 pb-3">
@@ -2443,13 +2455,25 @@ export function CheckoutPage() {
                     {formatRupees(breakdown.effectiveSubtotal)}
                   </span>
                 </div>
+                {breakdown.festiveDiscountAmount > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-semibold">
+                    <span>
+                      {breakdown.festiveOfferName || 'Festive Savings Offer'} ({breakdown.festiveDiscountPercent}% OFF)
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      −{formatRupees(breakdown.festiveDiscountAmount)}
+                    </span>
+                  </div>
+                )}
                 {appliedCoupon && (
                   <div className="flex justify-between text-emerald-700 font-medium">
                     <span>
                       Coupon Discount ({appliedCoupon.code})
-                      {appliedCoupon.minOrderAmount > 0 && breakdown.couponDiscount === 0
-                        ? ` · Min ${formatRupees(appliedCoupon.minOrderAmount)}`
-                        : ''}
+                      {breakdown.couponBlockedByOffer
+                        ? ' · Not combinable with offer'
+                        : appliedCoupon.minOrderAmount > 0 && breakdown.couponDiscount === 0
+                          ? ` · Min ${formatRupees(appliedCoupon.minOrderAmount)}`
+                          : ''}
                     </span>
                     <span className="font-mono tabular-nums">
                       {breakdown.couponDiscount > 0
@@ -2537,6 +2561,8 @@ export function CheckoutPage() {
                   {deliveryEvaluation.reason}
                 </div>
               )}
+
+              <FreshPrepNotice settings={settings} />
 
               <button
                 type="submit"

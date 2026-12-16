@@ -4133,6 +4133,21 @@ export function createApiApp(): express.Express {
         inventoryDeducted: { booleanValue: false },
       };
 
+      if (pricing.festiveDiscountAmount > 0) {
+        if (pricing.festiveOfferId) {
+          orderFields.festiveOfferId = { stringValue: pricing.festiveOfferId.slice(0, 64) };
+        }
+        if (pricing.festiveOfferName) {
+          orderFields.festiveOfferName = { stringValue: pricing.festiveOfferName.slice(0, 80) };
+        }
+        orderFields.festiveDiscountPercent = Number.isInteger(pricing.festiveDiscountPercent)
+          ? { integerValue: String(pricing.festiveDiscountPercent) }
+          : { doubleValue: Number(pricing.festiveDiscountPercent) };
+        orderFields.festiveDiscountAmount = {
+          integerValue: String(Math.max(0, Math.round(pricing.festiveDiscountAmount))),
+        };
+      }
+
       if (pricing.deliveryEvaluation) {
         orderFields.deliveryLocationId = {
           stringValue: pricing.deliveryEvaluation.locationId.slice(0, 128),

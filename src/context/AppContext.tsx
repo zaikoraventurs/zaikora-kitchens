@@ -13,11 +13,13 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  DEFAULT_AUTOMATIC_OFFER,
   DEFAULT_SETTINGS,
   INITIAL_CAKE_MENU,
   INITIAL_FOOD_MENU,
   buildFallbackCheckoutCharges,
   getCategoryImage,
+  normalizeAutomaticOffer,
   normalizeCheckoutCharge,
   resolveCakeItemImage,
   resolveFoodItemImage,
@@ -40,6 +42,7 @@ import { normalizePrepCalculationMethod } from '../lib/prepTime';
 import type {
   AdminRole,
   AdminUserRecord,
+  AutomaticOfferConfig,
   CakeMenuItem,
   CartItem,
   CheckoutChargeRecord,
@@ -121,6 +124,7 @@ interface AppContextValue {
   rawFirestoreDeliveryLocations: DeliveryLocationRecord[];
   deliveryLocationsSeeded: boolean;
   deliverySettings: DeliverySettingsRecord;
+  automaticOffer: AutomaticOfferConfig;
   serverConfig: ServerConfigStatus;
   cart: CartItem[];
   totalCartItems: number;
@@ -240,6 +244,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [firestoreCheckoutCharges, setFirestoreCheckoutCharges] = useState<CheckoutChargeRecord[]>([]);
   const [rawFirestoreDeliveryLocations, setRawFirestoreDeliveryLocations] = useState<DeliveryLocationRecord[]>([]);
   const [deliverySettings, setDeliverySettings] = useState<DeliverySettingsRecord>(DEFAULT_DELIVERY_SETTINGS);
+  const [automaticOffer, setAutomaticOffer] = useState<AutomaticOfferConfig>(DEFAULT_AUTOMATIC_OFFER);
 
   const [cart, setCart] = useState<CartItem[]>(loadInitialCart);
   const [stockNotice, setStockNotice] = useState<string | null>(null);
@@ -523,6 +528,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
+    const unsubAutomaticOffer = onSnapshot(
+      doc(db, 'automatic_offers', 'festive_savings'),
+      (snap) => {
+        if (snap.exists()) {
+          setAutomaticOffer(normalizeAutomaticOffer(snap.data() as Record<string, unknown>));
+        } else {
+          setAutomaticOffer(DEFAULT_AUTOMATIC_OFFER);
+        }
+      },
+      () => {
+        setAutomaticOffer(DEFAULT_AUTOMATIC_OFFER);
+      }
+    );
+
     return () => {
       window.clearTimeout(catalogFallbackTimer);
       unsubFood();
@@ -532,6 +551,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unsubCharges();
       unsubDeliveryLocs();
       unsubDeliverySettings();
+      unsubAutomaticOffer();
     };
   }, []);
 
@@ -796,6 +816,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ['chicken-tandoori-strips', 1],
       ['chicken-peri-peri-strips', 2],
       ['chicken-hariyali-strips', 2.5],
+      ['chicken-shami-kebab', 2.7],
+      ['chicken-popcorn', 2.8],
       ['chicken-biryani', 3],
       ['chicken-tikka-biryani', 3.5],
       ['veg-biryani', 3.7],
@@ -1274,6 +1296,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     rawFirestoreDeliveryLocations,
     deliveryLocationsSeeded,
     deliverySettings,
+    automaticOffer,
     serverConfig,
     cart,
     totalCartItems,

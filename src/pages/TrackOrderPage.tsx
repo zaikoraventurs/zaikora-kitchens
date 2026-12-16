@@ -1223,6 +1223,16 @@ export function TrackOrderPage() {
                     )}
                   </span>
                 </div>
+                {(trackedOrder.festiveDiscountAmount || 0) > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-semibold">
+                    <span>
+                      {trackedOrder.festiveOfferName || 'Festive Savings Offer'} ({trackedOrder.festiveDiscountPercent || 0}% OFF)
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      −{formatRupees(trackedOrder.festiveDiscountAmount || 0)}
+                    </span>
+                  </div>
+                )}
                 {trackedOrder.couponDiscount > 0 && (
                   <div className="flex justify-between text-emerald-700">
                     <span>Coupon ({trackedOrder.couponCode})</span>
