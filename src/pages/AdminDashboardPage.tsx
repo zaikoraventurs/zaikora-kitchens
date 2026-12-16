@@ -1115,6 +1115,9 @@ export function AdminDashboardPage() {
         ),
         isAcceptingOrders: patch.isAcceptingOrders ?? settings.isAcceptingOrders,
         ...(settings.checkoutChargesConfigured ? { checkoutChargesConfigured: true } : {}),
+        ...(typeof settings.feldsparFreeDeliveryEnabled === 'boolean'
+          ? { feldsparFreeDeliveryEnabled: settings.feldsparFreeDeliveryEnabled }
+          : {}),
         collectionNotice: (patch.collectionNotice ?? settings.collectionNotice ?? '')
           .trim()
           .slice(0, 240),
@@ -2778,7 +2781,7 @@ export function AdminDashboardPage() {
                                   `${c.name}: ${c.isFree ? 'FREE' : formatRupees(c.calculatedAmount)}`
                                 )
                                 .join(', ')})`
-                            : `(Delivery ${formatRupees(order.deliveryCharge)}, Handling ${formatRupees(order.handlingCharge)})`}
+                            : `(Delivery ${formatRupees(order.deliveryCharge)}, Packaging ${formatRupees(order.handlingCharge)})`}
                         </span>
                         <span>
                           <strong>
@@ -3379,7 +3382,7 @@ export function AdminDashboardPage() {
                                   `${c.name}: ${c.isFree ? 'FREE (₹0)' : formatRupees(c.calculatedAmount)}`
                                 )
                                 .join(' · ')
-                            : `Delivery: ${formatRupees(order.deliveryCharge)} · Handling: ${formatRupees(order.handlingCharge)}`}
+                            : `Delivery: ${formatRupees(order.deliveryCharge)} · Packaging: ${formatRupees(order.handlingCharge)}`}
                           {order.couponCode
                             ? ` · Coupon ${order.couponCode}: −${formatRupees(order.couponDiscount)}`
                             : ''}

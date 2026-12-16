@@ -1138,9 +1138,16 @@ export function MobileCheckoutView({
                               maxLength={60}
                               value={blockOrTower}
                               onChange={(e) => setBlockOrTower(e.target.value)}
-                              placeholder="Jasper"
+                              placeholder="Feldspar"
                               className="w-full min-h-[44px] px-2.5 py-2 border border-zinc-300 rounded-lg text-base"
                             />
+                            {deliveryEvaluation.isFreeDelivery &&
+                              settings.feldsparFreeDeliveryEnabled !== false &&
+                              blockOrTower.toLowerCase().includes('feldspar') && (
+                                <p className="mt-1 text-[10px] font-semibold text-emerald-700">
+                                  FREE delivery!
+                                </p>
+                              )}
                           </div>
                           <div>
                             <label className="block text-xs font-semibold text-zinc-700 mb-1">

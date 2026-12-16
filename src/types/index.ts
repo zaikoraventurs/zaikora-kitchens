@@ -532,6 +532,7 @@ export interface RestaurantSettings {
   autoDiscountPerItem: number;
   isAcceptingOrders: boolean;
   checkoutChargesConfigured?: boolean;
+  feldsparFreeDeliveryEnabled?: boolean;
   collectionNotice: string;
   studioPhone?: string;
   studioEmail?: string;

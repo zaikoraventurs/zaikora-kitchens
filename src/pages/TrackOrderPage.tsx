@@ -741,7 +741,7 @@ export function TrackOrderPage() {
                   ))
                 ) : (
                   <div className="flex justify-between text-zinc-600">
-                    <span>Delivery + Handling</span>
+                    <span>Delivery + Packaging</span>
                     <span className="font-mono tabular-nums text-zinc-900">
                       {formatRupees(trackedOrder.deliveryCharge + trackedOrder.handlingCharge)}
                     </span>
@@ -1249,7 +1249,7 @@ export function TrackOrderPage() {
                   ))
                 ) : (
                   <div className="flex justify-between text-zinc-600">
-                    <span>Delivery + Handling</span>
+                    <span>Delivery + Packaging</span>
                     <span className="font-mono tabular-nums">
                       {formatRupees(trackedOrder.deliveryCharge + trackedOrder.handlingCharge)}
                     </span>

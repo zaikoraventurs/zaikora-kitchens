@@ -16,7 +16,7 @@ export const EXPANDED_DELIVERY_AREAS_SUMMARY =
 export const UPDATED_DELIVERY_POLICY_PARAGRAPHS = [
   'ZAIKORA KITCHENS provides food delivery services across Brigade Eldorado, Prestige Finsbury Park, Godrej Ananda, and nearby residential communities and surrounding serviceable areas.',
   "Delivery availability depends on the customer's location, operational conditions and residential society access regulations.",
-  'Customers must provide accurate apartment names, tower numbers, flat numbers and contact details. Delivery charges, applicable handling charges and available delivery options will be displayed before payment confirmation.',
+  'Customers must provide accurate apartment names, tower numbers, flat numbers and contact details. Delivery charges, applicable packaging charges and available delivery options will be displayed before payment confirmation.',
   'Doorstep delivery or main-gate collection will depend on the delivery location, society access restrictions and applicable delivery settings.',
   'ZAIKORA KITCHENS reserves the right to expand, modify or temporarily restrict delivery areas based on kitchen capacity and operational feasibility.',
 ] as const;
@@ -289,6 +289,20 @@ export interface DeliverySelectionEvaluation {
   allTowersSupported: boolean;
 }
 
+export function isFeldsparTowerForBrigadeEldorado(
+  locationId?: string,
+  locationName?: string,
+  blockOrTower?: string
+): boolean {
+  const locIdNorm = (locationId || '').trim().toLowerCase();
+  const locNameNorm = (locationName || '').trim().toLowerCase();
+  const isBrigade =
+    locIdNorm === 'brigade_eldorado' || locNameNorm.includes('brigade eldorado');
+  if (!isBrigade) return false;
+  const towerNorm = (blockOrTower || '').trim().toLowerCase();
+  return towerNorm.includes('feldspar');
+}
+
 export function evaluateDeliverySelection(params: {
   fulfillmentType: FulfillmentType;
   requestedLocationId?: string;
@@ -297,6 +311,8 @@ export function evaluateDeliverySelection(params: {
   effectiveSubtotal: number;
   locations: DeliveryLocationRecord[];
   deliverySettings: DeliverySettingsRecord;
+  blockOrTower?: string;
+  feldsparFreeDeliveryEnabled?: boolean;
 }): DeliverySelectionEvaluation {
   const {
     fulfillmentType,
@@ -306,6 +322,8 @@ export function evaluateDeliverySelection(params: {
     effectiveSubtotal,
     locations,
     deliverySettings,
+    blockOrTower,
+    feldsparFreeDeliveryEnabled = true,
   } = params;
 
   const effectiveLocations = resolveEffectiveDeliveryLocations(locations);
@@ -554,7 +572,11 @@ export function evaluateDeliverySelection(params: {
     };
   }
 
-  const fee = matched.freeDelivery ? 0 : matched.deliveryCharge;
+  const feldsparFreeApplied =
+    fulfillmentType === 'delivery' &&
+    feldsparFreeDeliveryEnabled !== false &&
+    isFeldsparTowerForBrigadeEldorado(matched.id, matched.name, blockOrTower);
+  const fee = feldsparFreeApplied || matched.freeDelivery ? 0 : matched.deliveryCharge;
   const resolvedMode: DeliveryMode =
     requestedMode === 'doorstep' || requestedMode === 'main_gate'
       ? requestedMode

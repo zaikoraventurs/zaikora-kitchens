@@ -206,7 +206,7 @@ export function RefundPolicyPage() {
                 gateway deduction is charged to the customer.
               </li>
               <li>
-                The full paid amount (including food total, delivery charge, and ₹20 handling charge)
+                The full paid amount (including food total, delivery charge, and ₹20 packaging charge)
                 is refunded via Razorpay to the original payment method.
               </li>
               <li>
@@ -225,7 +225,7 @@ export function RefundPolicyPage() {
               kitchen:
             </p>
             <ul className="list-disc pl-5 space-y-1">
-              <li>Self-collection carries ₹0 delivery fee and the standard ₹20 handling charge.</li>
+              <li>Self-collection carries ₹0 delivery fee and the standard ₹20 packaging charge.</li>
               <li>
                 Once the order status becomes <strong className="text-zinc-900">READY FOR COLLECTION</strong>,
                 our kitchen contacts you via call/WhatsApp with pickup details.
@@ -370,11 +370,11 @@ export function RefundPolicyPage() {
 
           <section className="space-y-2.5 pt-6 border-t border-zinc-100">
             <h2 className="text-base sm:text-lg font-bold text-zinc-900">
-              16. Delivery Charge &amp; ₹20 Handling Charge Treatment
+              16. Delivery Charge &amp; ₹20 Packaging Charge Treatment
             </h2>
             <p>
               For full kitchen rejections/cancellations (100% refund), both the ₹10 delivery charge (if
-              applicable) and the ₹20 handling charge are refunded in full. For partial item
+              applicable) and the ₹20 packaging charge are refunded in full. For partial item
               refunds, refunds are calculated proportionally for the affected item(s). For voluntary
               customer cancellations, percentages (10% pre-prep / 45% post-prep) apply on the total
               amount paid.

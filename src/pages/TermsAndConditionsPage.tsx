@@ -321,7 +321,7 @@ export function TermsAndConditionsPage() {
             <p>The following rules apply:</p>
             <ul className="list-disc pl-5 space-y-1">
               <li>Self-collection has ₹0 delivery charge.</li>
-              <li>Standard order handling charges (if enabled) still apply.</li>
+              <li>Standard order packaging charges (if enabled) still apply.</li>
               <li>
                 Once the order is ready, ZAIKORA KITCHENS will contact the customer by phone call
                 and/or WhatsApp.
@@ -341,7 +341,7 @@ export function TermsAndConditionsPage() {
 
           <section className="space-y-3 pt-6 border-t border-zinc-100">
             <h2 className="text-base sm:text-lg font-bold text-zinc-900">
-              10. Delivery and Handling Charges
+              10. Delivery and Packaging Charges
             </h2>
             <p>
               Delivery charges vary by serviceable residential community/area and are always shown
@@ -377,14 +377,14 @@ export function TermsAndConditionsPage() {
                     <td className="py-2.5 px-4 text-right font-mono font-semibold">₹0</td>
                   </tr>
                   <tr>
-                    <td className="py-2.5 px-4">Handling charge per order</td>
+                    <td className="py-2.5 px-4">Packaging charge per order</td>
                     <td className="py-2.5 px-4 text-right font-mono font-semibold">₹20</td>
                   </tr>
                 </tbody>
               </table>
             </div>
             <p>
-              Applicable handling and location-specific delivery charges are calculated and
+              Applicable packaging and location-specific delivery charges are calculated and
               displayed clearly during checkout before Razorpay payment.
             </p>
           </section>
@@ -498,7 +498,7 @@ export function TermsAndConditionsPage() {
               capacity or operational circumstances.
             </p>
             <p>
-              Applicable delivery charges, handling charges and other disclosed charges will be
+              Applicable delivery charges, packaging charges and other disclosed charges will be
               shown before payment.
             </p>
             <p>

@@ -710,7 +710,7 @@ service cloud.firestore {
 
     function isValidRestaurantSettings(data) {
       return data.keys().hasAll(['brandName', 'tagline', 'defaultPrepMinutes', 'deliveryCharge', 'handlingCharge', 'autoDiscountPerItem', 'isAcceptingOrders', 'updatedAt'])
-        && data.keys().hasOnly(['brandName', 'tagline', 'whatsappNumber', 'contactPhone', 'contactEmail', 'defaultPrepMinutes', 'prepCalculationMethod', 'prepBufferMinutes', 'deliveryCharge', 'handlingCharge', 'autoDiscountPerItem', 'isAcceptingOrders', 'checkoutChargesConfigured', 'collectionNotice', 'studioPhone', 'studioEmail', 'studioInstagram', 'deletedFoodIds', 'deletedCakeIds', 'updatedAt'])
+        && data.keys().hasOnly(['brandName', 'tagline', 'whatsappNumber', 'contactPhone', 'contactEmail', 'defaultPrepMinutes', 'prepCalculationMethod', 'prepBufferMinutes', 'deliveryCharge', 'handlingCharge', 'autoDiscountPerItem', 'isAcceptingOrders', 'checkoutChargesConfigured', 'feldsparFreeDeliveryEnabled', 'collectionNotice', 'studioPhone', 'studioEmail', 'studioInstagram', 'deletedFoodIds', 'deletedCakeIds', 'updatedAt'])
         && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 60
         && data.tagline is string && data.tagline.size() >= 1 && data.tagline.size() <= 80
         && (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 20))
@@ -724,6 +724,7 @@ service cloud.firestore {
         && data.autoDiscountPerItem is int && data.autoDiscountPerItem >= 0 && data.autoDiscountPerItem <= 100
         && data.isAcceptingOrders is bool
         && (!('checkoutChargesConfigured' in data) || data.checkoutChargesConfigured is bool)
+        && (!('feldsparFreeDeliveryEnabled' in data) || data.feldsparFreeDeliveryEnabled is bool)
         && (!('collectionNotice' in data) || (data.collectionNotice is string && data.collectionNotice.size() <= 240))
         && (!('studioPhone' in data) || (data.studioPhone is string && data.studioPhone.size() <= 20))
         && (!('studioEmail' in data) || (data.studioEmail is string && data.studioEmail.size() <= 120))

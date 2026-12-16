@@ -370,7 +370,7 @@ export const DELIVERY_RULES = [
   'Delivery is available across Brigade Eldorado, Prestige Finsbury Park, Godrej Ananda, and nearby residential communities and surrounding serviceable areas near Bagalur, Bengaluru.',
   'Doorstep delivery or main-gate collection depends on the selected location, residential society access regulations, and active delivery settings displayed before payment.',
   'Customers must provide accurate apartment names, tower numbers, flat numbers, and contact details before payment confirmation.',
-  'Self-collection orders carry ₹0 delivery fee (standard handling charges apply).',
+  'Self-collection orders carry ₹0 delivery fee (standard packaging charges apply).',
 ];
 
 export const PENDING_APPROVAL_CUSTOMER_MESSAGE =
@@ -532,6 +532,7 @@ export const DEFAULT_SETTINGS: RestaurantSettings = {
   handlingCharge: DEFAULT_HANDLING_CHARGE,
   autoDiscountPerItem: AUTO_DISCOUNT_PER_ITEM,
   isAcceptingOrders: true,
+  feldsparFreeDeliveryEnabled: true,
   collectionNotice: COLLECTION_NOTICE,
   studioPhone: '+91 7483000209',
   studioEmail: 'pixelcraftstudio039@gmail.com',
@@ -542,7 +543,7 @@ export const DEFAULT_CHECKOUT_CHARGES: CheckoutChargeRecord[] = [
   {
     id: 'delivery',
     name: 'Delivery Charge',
-    description: 'Doorstep / Main Gate delivery fee (₹0 on self-collection)',
+    description: 'Doorstep / Main Gate delivery fee (₹0 on self-collection & eligible free delivery)',
     amount: DEFAULT_DELIVERY_CHARGE,
     type: 'fixed',
     appliesOn: 'delivery_only',
@@ -551,8 +552,8 @@ export const DEFAULT_CHECKOUT_CHARGES: CheckoutChargeRecord[] = [
   },
   {
     id: 'handling',
-    name: 'Handling Charge',
-    description: 'Packaging & hygienic order handling fee',
+    name: 'Packaging Charges',
+    description: 'Hygienic food packaging fee',
     amount: DEFAULT_HANDLING_CHARGE,
     type: 'fixed',
     appliesOn: 'all',
@@ -589,7 +590,11 @@ export function normalizeCheckoutCharge(
   fallbackOrder = 10
 ): CheckoutChargeRecord | null {
   const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 64) : '';
-  const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 80) : '';
+  const rawName = typeof raw.name === 'string' ? raw.name.trim().slice(0, 80) : '';
+  const name =
+    id === 'handling' && /^handling\s+charges?$/i.test(rawName)
+      ? 'Packaging Charges'
+      : rawName;
   if (!id || !/^[a-zA-Z0-9_-]+$/.test(id) || !name) {
     return null;
   }

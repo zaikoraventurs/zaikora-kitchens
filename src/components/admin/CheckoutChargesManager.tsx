@@ -89,6 +89,7 @@ function buildSettingsSyncPayload(
     ),
     isAcceptingOrders: Boolean(settings.isAcceptingOrders),
     checkoutChargesConfigured: true,
+    feldsparFreeDeliveryEnabled: settings.feldsparFreeDeliveryEnabled !== false,
     collectionNotice: (settings.collectionNotice || DEFAULT_SETTINGS.collectionNotice).slice(0, 240),
     studioPhone: (settings.studioPhone || DEFAULT_SETTINGS.studioPhone || '').trim().slice(0, 20),
     studioEmail: (settings.studioEmail || DEFAULT_SETTINGS.studioEmail || '').trim().slice(0, 120),
@@ -105,6 +106,9 @@ export function CheckoutChargesManager({
   onAudit,
 }: CheckoutChargesManagerProps) {
   const [draftCharges, setDraftCharges] = useState<CheckoutChargeRecord[]>(checkoutCharges);
+  const [feldsparFreeEnabled, setFeldsparFreeEnabled] = useState<boolean>(
+    settings.feldsparFreeDeliveryEnabled !== false
+  );
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -127,8 +131,9 @@ export function CheckoutChargesManager({
   useEffect(() => {
     if (!dirty) {
       setDraftCharges(checkoutCharges);
+      setFeldsparFreeEnabled(settings.feldsparFreeDeliveryEnabled !== false);
     }
-  }, [checkoutCharges, dirty]);
+  }, [checkoutCharges, settings.feldsparFreeDeliveryEnabled, dirty]);
 
   const updateDraftRow = (id: string, patch: Partial<CheckoutChargeRecord>) => {
     setErrorMsg('');
@@ -245,7 +250,10 @@ export function CheckoutChargesManager({
       // Keep restaurant_settings/config in sync & mark checkoutChargesConfigured = true
       batch.set(
         doc(db, 'restaurant_settings', 'config'),
-        buildSettingsSyncPayload(settings, nextCharges)
+        buildSettingsSyncPayload(
+          { ...settings, feldsparFreeDeliveryEnabled: feldsparFreeEnabled },
+          nextCharges
+        )
       );
 
       await batch.commit();
@@ -278,7 +286,7 @@ export function CheckoutChargesManager({
     await persistChargesBatch(
       DEFAULT_CHECKOUT_CHARGES,
       'INITIALIZE_CHECKOUT_CHARGES',
-      'Initialized default Delivery (₹10) and Handling (₹20) checkout charges',
+      'Initialized default Delivery (₹10) and Packaging (₹20) checkout charges',
       'Default checkout charges initialized in Firestore.'
     );
   };
@@ -473,11 +481,37 @@ export function CheckoutChargesManager({
       {!checkoutChargesSynced && (
         <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <span>
-            Showing default Delivery (₹10) and Handling (₹20) charges. Click{' '}
+            Showing default Delivery (₹10) and Packaging (₹20) charges. Click{' '}
             <strong>Initialize Defaults in DB</strong> or edit and hit <strong>Save Changes</strong> to persist your configuration in Firestore.
           </span>
         </div>
       )}
+
+      {/* Location-Based Free Delivery Offer: Brigade Eldorado – Feldspar Tower */}
+      <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <p className="text-xs font-bold text-emerald-950">
+            Free Delivery Offer · Brigade Eldorado – Feldspar Tower
+          </p>
+          <p className="text-[11px] text-emerald-800">
+            Automatically applies <strong>₹0 (FREE)</strong> delivery charges exclusively when Feldspar Tower in Brigade Eldorado is selected at checkout. All other towers and locations pay the standard delivery charge.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setDirty(true);
+            setFeldsparFreeEnabled((prev) => !prev);
+          }}
+          className={`shrink-0 px-3.5 py-2 rounded-lg text-xs font-bold border transition-colors ${
+            feldsparFreeEnabled
+              ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+              : 'bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-50'
+          }`}
+        >
+          {feldsparFreeEnabled ? 'Offer Enabled (FREE)' : 'Offer Disabled'}
+        </button>
+      </div>
 
       {dirty && (
         <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-center justify-between gap-3">
@@ -730,7 +764,7 @@ export function CheckoutChargesManager({
           <Receipt className="w-9 h-9 text-zinc-400 mx-auto" />
           <h3 className="text-base font-bold text-zinc-900">No Checkout Charges Configured</h3>
           <p className="text-xs text-zinc-600 max-w-md mx-auto">
-            Customers currently pay ₹0 in extra fees. You can add custom charges above or restore the default Delivery (₹10) and Handling (₹20) charges.
+            Customers currently pay ₹0 in extra fees. You can add custom charges above or restore the default Delivery (₹10) and Packaging (₹20) charges.
           </p>
           <div className="pt-1 flex justify-center gap-3">
             <button

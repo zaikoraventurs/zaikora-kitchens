@@ -225,9 +225,14 @@ export function computeCheckoutChargesSummary(params: {
           : Math.max(0, Math.round(charge.amount));
     }
 
+    const displayChargeName =
+      charge.id === 'handling' && /^handling\s+charges?$/i.test(charge.name.trim())
+        ? 'Packaging Charges'
+        : charge.name;
+
     const entry: AppliedOrderCharge = {
       id: charge.id,
-      name: charge.name,
+      name: displayChargeName,
       type: charge.type,
       appliesOn: charge.appliesOn,
       rate: effectiveRate,

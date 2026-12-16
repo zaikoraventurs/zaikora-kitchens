@@ -461,6 +461,8 @@ export function CheckoutPage() {
     checkoutCharges
   );
 
+  const activeBlockOrTower = activeSavedAddress ? activeSavedAddress.blockOrTower || '' : blockOrTower;
+
   const deliveryEvaluation = evaluateDeliverySelection({
     fulfillmentType,
     requestedLocationId: deliveryLocationId,
@@ -469,6 +471,8 @@ export function CheckoutPage() {
     effectiveSubtotal: baseCartBreakdown.effectiveSubtotal,
     locations: deliveryLocations,
     deliverySettings,
+    blockOrTower: activeBlockOrTower,
+    feldsparFreeDeliveryEnabled: settings.feldsparFreeDeliveryEnabled !== false,
   });
 
   const breakdown = calculatePriceBreakdown(
@@ -855,6 +859,8 @@ export function CheckoutPage() {
         effectiveSubtotal: breakdown.effectiveSubtotal,
         locations: latestDeliveryLocations,
         deliverySettings: latestDeliverySettings,
+        blockOrTower: snapBlockOrTower,
+        feldsparFreeDeliveryEnabled: latestSettings.feldsparFreeDeliveryEnabled !== false,
       });
 
       if (!freshDeliveryEval.eligible) {
@@ -1108,6 +1114,7 @@ export function CheckoutPage() {
                   suspiciousScore: Math.min(100, Math.max(0, Math.round(reviewMeta.suspiciousScore))),
                 }
               : {}),
+            ...(snapBlockOrTower ? { blockOrTower: snapBlockOrTower.slice(0, 60) } : {}),
             amountInRupees: finalBreakdown.finalAmount,
             items: cart.map((c) => {
               const live =
@@ -2153,9 +2160,16 @@ export function CheckoutPage() {
                             maxLength={60}
                             value={blockOrTower}
                             onChange={(e) => setBlockOrTower(e.target.value)}
-                            placeholder="e.g. Jasper Tower / Block B"
+                            placeholder="e.g. Feldspar Tower / Jasper Tower"
                             className="w-full px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm"
                           />
+                          {deliveryEvaluation.isFreeDelivery &&
+                            settings.feldsparFreeDeliveryEnabled !== false &&
+                            blockOrTower.toLowerCase().includes('feldspar') && (
+                              <p className="mt-1.5 text-[11px] font-semibold text-emerald-700">
+                                FREE delivery applied for Brigade Eldorado – Feldspar Tower!
+                              </p>
+                            )}
                           {deliveryEvaluation.towers.length > 0 &&
                             !deliveryEvaluation.towers.every((t) =>
                               t.toLowerCase().includes('all towers')

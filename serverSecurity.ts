@@ -2187,6 +2187,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   deliveryLocationId?: string;
   deliveryCommunity?: OrderDeliveryCommunity;
   deliveryMode?: DeliveryMode;
+  blockOrTower?: string;
   skipDeliveryLocationCheck?: boolean;
   couponCode?: string;
   projectId: string | undefined;
@@ -2206,6 +2207,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
     deliveryLocationId,
     deliveryCommunity,
     deliveryMode,
+    blockOrTower,
     skipDeliveryLocationCheck = false,
     couponCode: rawCouponCode,
     projectId,
@@ -2239,6 +2241,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   let deliveryFeeSetting = DEFAULT_DELIVERY_CHARGE;
   let handlingFeeSetting = DEFAULT_HANDLING_CHARGE;
   let checkoutChargesConfigured = false;
+  let feldsparFreeDeliveryEnabled = true;
   let defaultPrepMinutes = 30;
   let prepCalculationMethod: PrepCalculationMethod = 'max';
   let prepBufferMinutes = 10;
@@ -2277,6 +2280,9 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
     }
     if (s.checkoutChargesConfigured === true) {
       checkoutChargesConfigured = true;
+    }
+    if (typeof s.feldsparFreeDeliveryEnabled === 'boolean') {
+      feldsparFreeDeliveryEnabled = s.feldsparFreeDeliveryEnabled;
     }
     if (Array.isArray(s.deletedFoodIds)) {
       deletedFoodIds = s.deletedFoodIds.filter((x): x is string => typeof x === 'string' && x.length > 0);
@@ -2745,6 +2751,8 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
       effectiveSubtotal,
       locations: deliveryCoverage.locations,
       deliverySettings: deliveryCoverage.settings,
+      blockOrTower,
+      feldsparFreeDeliveryEnabled,
     });
     if (!deliveryEvaluation.eligible) {
       logSecurityEvent({
@@ -2777,6 +2785,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
       deliveryCharge: deliveryFeeSetting,
       handlingCharge: handlingFeeSetting,
       checkoutChargesConfigured,
+      feldsparFreeDeliveryEnabled,
     },
     chargesConfigured: checkoutChargesConfigured,
     locationDeliveryFee:
@@ -3012,6 +3021,7 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
     deliveryLocationId,
     deliveryCommunity,
     deliveryMode,
+    blockOrTower: typeof order.blockOrTower === 'string' ? order.blockOrTower : undefined,
     skipDeliveryLocationCheck: !deliveryLocationId,
     couponCode,
     projectId,

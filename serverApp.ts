@@ -4034,6 +4034,11 @@ export function createApiApp(): express.Express {
             ? body.deliveryMode
             : undefined;
 
+      const cleanBlockOrTower =
+        typeof body.blockOrTower === 'string' && body.blockOrTower.trim()
+          ? body.blockOrTower.trim().slice(0, 60)
+          : undefined;
+
       const pricingRes = await computeTrustedOrderPricingFromFirestore({
         req,
         bearerToken: fsToken,
@@ -4043,6 +4048,7 @@ export function createApiApp(): express.Express {
         deliveryLocationId: cleanDeliveryLocationId,
         deliveryCommunity,
         deliveryMode: cleanDeliveryMode,
+        blockOrTower: cleanBlockOrTower,
         couponCode: couponCodeStr,
         projectId,
         databaseId,
