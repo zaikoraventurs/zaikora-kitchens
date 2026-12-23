@@ -5,7 +5,12 @@ import { BRAND_NAME } from '../../data/catalog';
 import { BrandLogo } from '../BrandLogo';
 
 export function MobileHeader() {
-  const { totalCartItems, isCustomerAuthenticated, notifications, customerName } = useApp();
+  const {
+    totalCartItems,
+    isCustomerAuthenticated,
+    notifications,
+    customerName,
+  } = useApp();
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 

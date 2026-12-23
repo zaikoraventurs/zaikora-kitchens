@@ -22,8 +22,15 @@ import { formatPrepTimeLabel } from '../lib/prepTime';
 import { buildPartyCakeWhatsAppUrl, formatRupees } from '../lib/pricing';
 
 export function CakesPage() {
-  const { foodMenu, cakeMenu, cart, addToCart, updateCartQuantity, settings, resolveSectionMedia } =
-    useApp();
+  const {
+    foodMenu,
+    cakeMenu,
+    cart,
+    addToCart,
+    updateCartQuantity,
+    settings,
+    resolveSectionMedia,
+  } = useApp();
   const [selectedFlavours, setSelectedFlavours] = useState<Record<string, string>>({
     'bento-cake': 'Chocolate',
   });

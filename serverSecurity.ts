@@ -1210,6 +1210,197 @@ export function getRazorpayRuntimeConfig(): {
   };
 }
 
+export async function fetchWithServerTimeout(
+  input: string | URL,
+  init: RequestInit = {},
+  timeoutMs: number = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Upstream request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  try {
+    return await fetch(input, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function createRazorpayOrderViaApi(params: {
+  amountPaise: number;
+  currency?: string;
+  receipt: string;
+  notes?: Record<string, string>;
+}): Promise<
+  | {
+      ok: true;
+      order: { id: string; amount: number; currency: string; status?: string; receipt?: string };
+    }
+  | { ok: false; configured: boolean; status: number; error: string }
+> {
+  const { keyId, keySecret, razorpayConfigured, blockedTestInProd } = getRazorpayRuntimeConfig();
+  if (!razorpayConfigured) {
+    return {
+      ok: false,
+      configured: false,
+      status: 503,
+      error:
+        'Razorpay credentials (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) are not configured on the server.',
+    };
+  }
+  if (blockedTestInProd) {
+    return {
+      ok: false,
+      configured: false,
+      status: 503,
+      error:
+        'Razorpay test keys (rzp_test_*) are blocked in production. Configure live Razorpay keys before accepting live payments.',
+    };
+  }
+
+  const amountPaise = Math.round(params.amountPaise);
+  if (!Number.isFinite(amountPaise) || amountPaise < 100) {
+    return {
+      ok: false,
+      configured: true,
+      status: 400,
+      error: 'Minimum payable amount for Razorpay is ₹1 (100 paise).',
+    };
+  }
+
+  const authToken = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+  try {
+    const res = await fetchWithServerTimeout(
+      'https://api.razorpay.com/v1/orders',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${authToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: amountPaise,
+          currency: params.currency || 'INR',
+          receipt: params.receipt,
+          notes: params.notes || {},
+        }),
+      },
+      8500
+    );
+
+    const data = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      amount?: number;
+      currency?: string;
+      status?: string;
+      receipt?: string;
+      error?: { description?: string; reason?: string; code?: string };
+    };
+
+    if (!res.ok || !data.id) {
+      const upstreamAuthFailed = res.status === 401;
+      const status = upstreamAuthFailed
+        ? 502
+        : res.status >= 400 && res.status < 500
+          ? res.status
+          : 502;
+      return {
+        ok: false,
+        configured: !upstreamAuthFailed,
+        status,
+        error: upstreamAuthFailed
+          ? 'Razorpay gateway authentication failed on the server.'
+          : data.error?.description || `Razorpay order creation failed (HTTP ${res.status}).`,
+      };
+    }
+
+    return {
+      ok: true,
+      order: {
+        id: data.id,
+        amount: typeof data.amount === 'number' ? data.amount : amountPaise,
+        currency: data.currency || 'INR',
+        status: data.status,
+        receipt: data.receipt,
+      },
+    };
+  } catch (err) {
+    const isTimeout = err instanceof Error && /timed out|abort/i.test(err.message);
+    return {
+      ok: false,
+      configured: true,
+      status: isTimeout ? 504 : 502,
+      error: isTimeout
+        ? 'Razorpay payment gateway timed out while creating order. Please try again.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to reach Razorpay API.',
+    };
+  }
+}
+
+export async function fetchRazorpayOrderByIdViaApi(razorpayOrderId: string): Promise<
+  | { ok: true; order: { id: string; amount: number; currency: string; status: string; receipt?: string } }
+  | { ok: false; configured: boolean; status: number; error: string }
+> {
+  const { keyId, keySecret, razorpayConfigured, blockedTestInProd } = getRazorpayRuntimeConfig();
+  if (!razorpayConfigured || blockedTestInProd) {
+    return {
+      ok: false,
+      configured: false,
+      status: 503,
+      error: 'Razorpay credentials are not configured on the server.',
+    };
+  }
+  const authToken = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+  try {
+    const res = await fetchWithServerTimeout(
+      `https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpayOrderId)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Basic ${authToken}` },
+      },
+      6000
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      amount?: number;
+      currency?: string;
+      status?: string;
+      receipt?: string;
+      error?: { description?: string };
+    };
+    if (!res.ok || !data.id) {
+      return {
+        ok: false,
+        configured: true,
+        status: res.status === 404 ? 404 : 502,
+        error: data.error?.description || 'Unable to fetch Razorpay order details.',
+      };
+    }
+    return {
+      ok: true,
+      order: {
+        id: data.id,
+        amount: typeof data.amount === 'number' ? data.amount : 0,
+        currency: data.currency || 'INR',
+        status: data.status || 'created',
+        receipt: data.receipt,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      status: 504,
+      error: err instanceof Error ? err.message : 'Timed out querying Razorpay order.',
+    };
+  }
+}
+
 export async function verifyRazorpayPaymentViaApi(params: {
   razorpayPaymentId: string;
   expectedRazorpayOrderId?: string;
@@ -1241,12 +1432,13 @@ export async function verifyRazorpayPaymentViaApi(params: {
 
   const authToken = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
   try {
-    const res = await fetch(
+    const res = await fetchWithServerTimeout(
       `https://api.razorpay.com/v1/payments/${encodeURIComponent(params.razorpayPaymentId)}`,
       {
         method: 'GET',
         headers: { Authorization: `Basic ${authToken}` },
-      }
+      },
+      8000
     );
 
     const data = (await res.json()) as {
@@ -1304,12 +1496,13 @@ export async function verifyRazorpayPaymentViaApi(params: {
     }
 
     if (params.expectedZaikoraOrderId && data.order_id) {
-      const rzpOrderRes = await fetch(
+      const rzpOrderRes = await fetchWithServerTimeout(
         `https://api.razorpay.com/v1/orders/${encodeURIComponent(data.order_id)}`,
         {
           method: 'GET',
           headers: { Authorization: `Basic ${authToken}` },
-        }
+        },
+        6500
       );
       if (rzpOrderRes.ok) {
         const rzpOrderData = (await rzpOrderRes.json()) as { receipt?: string };
@@ -1326,7 +1519,7 @@ export async function verifyRazorpayPaymentViaApi(params: {
 
     let finalStatus = data.status || '';
     if (finalStatus === 'authorized' && typeof data.amount === 'number') {
-      const capRes = await fetch(
+      const capRes = await fetchWithServerTimeout(
         `https://api.razorpay.com/v1/payments/${encodeURIComponent(params.razorpayPaymentId)}/capture`,
         {
           method: 'POST',
@@ -1335,7 +1528,8 @@ export async function verifyRazorpayPaymentViaApi(params: {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ amount: data.amount, currency: 'INR' }),
-        }
+        },
+        8000
       );
       if (capRes.ok) {
         const capData = (await capRes.json()) as { status?: string };
@@ -1564,12 +1758,13 @@ export async function fetchRazorpayOrderPaymentsViaApi(params: {
 
   try {
     if (!targetRzpOrderId && params.zaikoraOrderId) {
-      const ordersRes = await fetch(
+      const ordersRes = await fetchWithServerTimeout(
         `https://api.razorpay.com/v1/orders?receipt=${encodeURIComponent(params.zaikoraOrderId)}&count=5`,
         {
           method: 'GET',
           headers: { Authorization: `Basic ${authToken}` },
-        }
+        },
+        7000
       );
       if (ordersRes.ok) {
         const ordersData = (await ordersRes.json()) as {
@@ -1596,12 +1791,13 @@ export async function fetchRazorpayOrderPaymentsViaApi(params: {
       };
     }
 
-    const res = await fetch(
+    const res = await fetchWithServerTimeout(
       `https://api.razorpay.com/v1/orders/${encodeURIComponent(targetRzpOrderId)}/payments`,
       {
         method: 'GET',
         headers: { Authorization: `Basic ${authToken}` },
-      }
+      },
+      7500
     );
 
     const data = (await res.json()) as {
@@ -1954,37 +2150,45 @@ export async function runFirestoreQuery(params: {
     headers.Authorization = `Bearer ${bearerToken}`;
   }
 
-  const res = await fetch(runQueryUrl, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId }],
-        ...(fieldFilter
-          ? {
-              where: {
-                fieldFilter: {
-                  field: { fieldPath: fieldFilter.fieldPath },
-                  op: 'EQUAL',
-                  value: { stringValue: fieldFilter.value },
-                },
-              },
-            }
-          : {}),
-        limit,
+  try {
+    const res = await fetchWithServerTimeout(
+      runQueryUrl,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId }],
+            ...(fieldFilter
+              ? {
+                  where: {
+                    fieldFilter: {
+                      field: { fieldPath: fieldFilter.fieldPath },
+                      op: 'EQUAL',
+                      value: { stringValue: fieldFilter.value },
+                    },
+                  },
+                }
+              : {}),
+            limit,
+          },
+        }),
       },
-    }),
-  });
+      5500
+    );
 
-  if (!res.ok) {
-    return { ok: false, status: res.status, docs: [] };
+    if (!res.ok) {
+      return { ok: false, status: res.status, docs: [] };
+    }
+
+    const rows = (await res.json()) as Array<{ document?: { fields?: Record<string, FsVal> } }>;
+    const docs = (Array.isArray(rows) ? rows : [])
+      .filter((r) => Boolean(r.document?.fields))
+      .map((r) => unwrapFsFields(r.document?.fields));
+    return { ok: true, status: res.status, docs };
+  } catch {
+    return { ok: false, status: 504, docs: [] };
   }
-
-  const rows = (await res.json()) as Array<{ document?: { fields?: Record<string, FsVal> } }>;
-  const docs = (Array.isArray(rows) ? rows : [])
-    .filter((r) => Boolean(r.document?.fields))
-    .map((r) => unwrapFsFields(r.document?.fields));
-  return { ok: true, status: res.status, docs };
 }
 
 export async function checkRestaurantOpenFromFirestore(params: {
@@ -2013,10 +2217,14 @@ export async function checkRestaurantOpenFromFirestore(params: {
 
   let settingsRes: Response;
   try {
-    settingsRes = await fetch(`${baseFs}/restaurant_settings/config`, {
-      headers,
-      cache: 'no-store',
-    });
+    settingsRes = await fetchWithServerTimeout(
+      `${baseFs}/restaurant_settings/config`,
+      {
+        headers,
+        cache: 'no-store',
+      },
+      4500
+    );
   } catch {
     return {
       ok: false,
@@ -2094,7 +2302,7 @@ export async function loadDeliveryCoverageFromFirestore(params: {
         limit: 200,
         bearerToken,
       }),
-      fetch(`${baseFs}/delivery_settings/config`, { headers, cache: 'no-store' }),
+      fetchWithServerTimeout(`${baseFs}/delivery_settings/config`, { headers, cache: 'no-store' }, 4500),
     ]);
 
     const locations = locQuery.ok
@@ -2234,17 +2442,40 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   const baseFs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
   const authHeaders = { Authorization: `Bearer ${bearerToken}` };
 
-  const [settingsRes, chargesQuery, foodQuery, cakeQuery, deliveryCoverage, autoOfferRes] = await Promise.all([
-    fetch(`${baseFs}/restaurant_settings/config`, { cache: 'no-store' }),
-    runFirestoreQuery({ projectId, databaseId, collectionId: 'checkout_charges', limit: 100 }),
-    runFirestoreQuery({ projectId, databaseId, collectionId: 'food_menu', limit: 300 }),
-    runFirestoreQuery({ projectId, databaseId, collectionId: 'cake_menu', limit: 300 }),
-    loadDeliveryCoverageFromFirestore({ projectId, databaseId, bearerToken }),
-    fetch(`${baseFs}/automatic_offers/festive_savings`, { cache: 'no-store' }),
-  ]);
+  let settingsRes: Response;
+  let chargesQuery: Awaited<ReturnType<typeof runFirestoreQuery>>;
+  let foodQuery: Awaited<ReturnType<typeof runFirestoreQuery>>;
+  let cakeQuery: Awaited<ReturnType<typeof runFirestoreQuery>>;
+  let deliveryCoverage: Awaited<ReturnType<typeof loadDeliveryCoverageFromFirestore>>;
+  let autoOfferRes: Response | null = null;
+
+  try {
+    const [sRes, cQuery, fQuery, ckQuery, dlCov, aoRes] = await Promise.all([
+      fetchWithServerTimeout(`${baseFs}/restaurant_settings/config`, { cache: 'no-store' }, 5000),
+      runFirestoreQuery({ projectId, databaseId, collectionId: 'checkout_charges', limit: 100 }),
+      runFirestoreQuery({ projectId, databaseId, collectionId: 'food_menu', limit: 300 }),
+      runFirestoreQuery({ projectId, databaseId, collectionId: 'cake_menu', limit: 300 }),
+      loadDeliveryCoverageFromFirestore({ projectId, databaseId, bearerToken }),
+      fetchWithServerTimeout(`${baseFs}/automatic_offers/festive_savings`, { cache: 'no-store' }, 4500).catch(
+        () => null
+      ),
+    ]);
+    settingsRes = sRes;
+    chargesQuery = cQuery;
+    foodQuery = fQuery;
+    cakeQuery = ckQuery;
+    deliveryCoverage = dlCov;
+    autoOfferRes = aoRes;
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Unable to reach pricing database right now. Please try again shortly.',
+    };
+  }
 
   let automaticOffer = DEFAULT_AUTOMATIC_OFFER;
-  if (autoOfferRes.ok) {
+  if (autoOfferRes && autoOfferRes.ok) {
     try {
       const oJson = (await autoOfferRes.json()) as { fields?: Record<string, FsVal> };
       automaticOffer = normalizeAutomaticOffer(unwrapFsFields(oJson.fields));
@@ -2682,9 +2913,16 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   const cleanCouponCode =
     typeof rawCouponCode === 'string' ? rawCouponCode.trim().toUpperCase() : '';
   if (cleanCouponCode) {
-    const couponRes = await fetch(`${baseFs}/coupons/${encodeURIComponent(cleanCouponCode)}`, {
-      headers: authHeaders,
-    });
+    let couponRes: Response;
+    try {
+      couponRes = await fetchWithServerTimeout(
+        `${baseFs}/coupons/${encodeURIComponent(cleanCouponCode)}`,
+        { headers: authHeaders },
+        4500
+      );
+    } catch {
+      return { ok: false, status: 503, error: 'Unable to verify coupon right now. Please try again.' };
+    }
     if (!couponRes.ok) {
       logSecurityEvent({
         req,
@@ -2915,9 +3153,11 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
   // 1. Fetch order document
   let orderRes: Response;
   try {
-    orderRes = await fetch(`${baseFs}/orders/${encodeURIComponent(orderId)}`, {
-      headers: authHeaders,
-    });
+    orderRes = await fetchWithServerTimeout(
+      `${baseFs}/orders/${encodeURIComponent(orderId)}`,
+      { headers: authHeaders },
+      5000
+    );
   } catch {
     return { ok: false, status: 502, error: 'Unable to verify order in Firestore.' };
   }
@@ -3609,14 +3849,18 @@ export async function getFirebaseServiceAccountAccessToken(): Promise<string | n
     const signatureB64 = signer.sign(creds.privateKey).toString('base64url');
     const assertion = `${unsigned}.${signatureB64}`;
 
-    const tokenRes = await fetch(creds.tokenUri, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-        assertion,
-      }).toString(),
-    });
+    const tokenRes = await fetchWithServerTimeout(
+      creds.tokenUri,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion,
+        }).toString(),
+      },
+      5000
+    );
     if (!tokenRes.ok) {
       return null;
     }

@@ -9,12 +9,26 @@ import { MobileBottomNav } from './mobile/MobileBottomNav';
 import { MobileHeader } from './mobile/MobileHeader';
 import { MobileStickyCartBar } from './mobile/MobileStickyCartBar';
 
-export function LoadingScreen() {
+export function LoadingScreen({
+  progressPercent = 55,
+  fadingOut = false,
+}: {
+  progressPercent?: number;
+  fadingOut?: boolean;
+}) {
   return (
-    <div className="min-h-screen bg-[#0A0A0B] text-white flex flex-col items-center justify-center p-6">
+    <div
+      data-testid="plain-loading-screen"
+      className={`fixed inset-0 z-50 min-h-screen bg-[#0A0A0B] text-white flex flex-col items-center justify-center p-6 transition-opacity duration-300 ${
+        fadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      }`}
+    >
       <BrandLogo className="h-28 w-auto mb-6" />
       <div className="w-40 h-1 bg-zinc-800 rounded-full overflow-hidden">
-        <div className="w-1/2 h-full bg-[#E88D14] animate-pulse rounded-full" />
+        <div
+          className="h-full bg-[#E88D14] rounded-full transition-all duration-300"
+          style={{ width: `${Math.max(15, Math.min(100, progressPercent))}%` }}
+        />
       </div>
       <p className="mt-4 text-xs tracking-widest text-zinc-400">{BRAND_TAGLINE}</p>
     </div>
@@ -22,7 +36,12 @@ export function LoadingScreen() {
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  const { totalCartItems, isCustomerAuthenticated, notifications, customerName } = useApp();
+  const {
+    totalCartItems,
+    isCustomerAuthenticated,
+    notifications,
+    customerName,
+  } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { pathname } = useLocation();
   const navigate = useNavigate();
@@ -65,11 +84,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
     }`;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-[#111113]">
+    <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-[#111113] relative">
       {/* Compact Mobile App Header (< 768px) */}
       <MobileHeader />
 
-      {/* 3-Zone Top Navigation Bar (Tablet & Desktop >= 768px — untouched) */}
+      {/* 3-Zone Top Navigation Bar (Tablet & Desktop >= 768px — untouched links & actions) */}
       <header className="hidden md:block sticky top-0 z-40 bg-[#0A0A0B] border-b border-zinc-800/90 text-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3 lg:gap-8">
           {/* Zone 1: Official Brand Logo */}
@@ -171,14 +190,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1">
+      <main className="flex-1 relative z-20">
         {!isAdminRoute && <RestaurantClosedBanner />}
         {children}
       </main>
 
       {/* Footer */}
       <footer
-        className={`bg-[#0A0A0B] text-zinc-300 border-t border-zinc-800 mt-8 md:mt-16 ${
+        className={`relative z-20 bg-[#0A0A0B] text-zinc-300 border-t border-zinc-800 mt-8 md:mt-16 ${
           isAdminRoute ? '' : 'pb-32 md:pb-0'
         }`}
       >

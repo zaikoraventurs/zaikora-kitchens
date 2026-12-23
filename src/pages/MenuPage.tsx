@@ -267,7 +267,7 @@ export function MenuPage() {
                   return (
                     <div
                       key={item.id}
-                      className="bg-white border border-zinc-200 rounded-xl overflow-hidden flex flex-col justify-between"
+                      className="relative bg-white border border-zinc-200 rounded-xl overflow-hidden flex flex-col justify-between"
                     >
                       <div>
                         <div className="aspect-[4/3] bg-zinc-100 overflow-hidden relative">

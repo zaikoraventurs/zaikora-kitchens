@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout, LoadingScreen } from './components/Layout';
@@ -22,37 +23,55 @@ import { TermsAndConditionsPage } from './pages/TermsAndConditionsPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
 
 function AppRoutes() {
-  const { initialLoading } = useApp();
+  const { initialLoading, authReady } = useApp();
+  const [welcomeDismissed, setWelcomeDismissed] = useState(false);
 
-  if (initialLoading) {
-    return <LoadingScreen />;
-  }
+  useEffect(() => {
+    if (initialLoading) {
+      setWelcomeDismissed(false);
+      return;
+    }
+    // Brief smooth CSS fade transition without blocking startup
+    const timer = window.setTimeout(() => {
+      setWelcomeDismissed(true);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [initialLoading]);
+
+  const progressPercent = initialLoading ? (authReady ? 78 : 44) : 100;
 
   return (
-    <Layout>
-      <Routes>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/menu" element={<MenuPage />} />
-        <Route path="/cakes" element={<CakesPage />} />
-        <Route path="/cart" element={<CartPage />} />
-        <Route path="/checkout" element={<CheckoutPage />} />
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/account" element={<AccountPage />} />
-        <Route path="/orders" element={<OrdersPage />} />
-        <Route path="/track" element={<TrackOrderPage />} />
-        <Route path="/track/:orderId" element={<TrackOrderPage />} />
-        <Route path="/contact" element={<ContactPage />} />
-        <Route path="/terms" element={<TermsAndConditionsPage />} />
-        <Route path="/terms-and-conditions" element={<TermsAndConditionsPage />} />
-        <Route path="/refund-policy" element={<RefundPolicyPage />} />
-        <Route path="/cancellation-policy" element={<RefundPolicyPage />} />
-        <Route path="/food-licence" element={<FoodLicencePage />} />
-        <Route path="/crafted-by-pixel-craft-studio" element={<PixelCraftStudioPage />} />
-        <Route path="/admin" element={<AdminDashboardPage />} />
-        <Route path="/admin/security" element={<SecurityCentrePage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </Layout>
+    <>
+      {!welcomeDismissed && (
+        <LoadingScreen progressPercent={progressPercent} fadingOut={!initialLoading} />
+      )}
+      {!initialLoading && (
+        <Layout>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/menu" element={<MenuPage />} />
+            <Route path="/cakes" element={<CakesPage />} />
+            <Route path="/cart" element={<CartPage />} />
+            <Route path="/checkout" element={<CheckoutPage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/account" element={<AccountPage />} />
+            <Route path="/orders" element={<OrdersPage />} />
+            <Route path="/track" element={<TrackOrderPage />} />
+            <Route path="/track/:orderId" element={<TrackOrderPage />} />
+            <Route path="/contact" element={<ContactPage />} />
+            <Route path="/terms" element={<TermsAndConditionsPage />} />
+            <Route path="/terms-and-conditions" element={<TermsAndConditionsPage />} />
+            <Route path="/refund-policy" element={<RefundPolicyPage />} />
+            <Route path="/cancellation-policy" element={<RefundPolicyPage />} />
+            <Route path="/food-licence" element={<FoodLicencePage />} />
+            <Route path="/crafted-by-pixel-craft-studio" element={<PixelCraftStudioPage />} />
+            <Route path="/admin" element={<AdminDashboardPage />} />
+            <Route path="/admin/security" element={<SecurityCentrePage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Layout>
+      )}
+    </>
   );
 }
 

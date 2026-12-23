@@ -30,7 +30,14 @@ export function MobileMenuView({
   onSearchTermChange,
   groupedByCategory,
 }: MobileMenuViewProps) {
-  const { cart, addToCart, updateCartQuantity, settings, automaticOffer, resolveCategoryImage } = useApp();
+  const {
+    cart,
+    addToCart,
+    updateCartQuantity,
+    settings,
+    automaticOffer,
+    resolveCategoryImage,
+  } = useApp();
 
   const getCartQty = (productId: string) =>
     cart.find((c) => c.cartKey === `food:${productId}`)?.quantity ?? 0;
@@ -154,7 +161,7 @@ export function MobileMenuView({
                     return (
                       <div
                         key={item.id}
-                        className="bg-white border border-zinc-200 rounded-xl p-3 flex items-center gap-3"
+                        className="relative bg-white border border-zinc-200 rounded-xl p-3 flex items-center gap-3 overflow-hidden"
                       >
                         <div className="w-24 h-24 rounded-lg overflow-hidden bg-zinc-100 shrink-0">
                           <FoodImage

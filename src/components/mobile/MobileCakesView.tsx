@@ -42,7 +42,13 @@ export function MobileCakesView({
   copiedPrompt,
   onCopyMessage,
 }: MobileCakesViewProps) {
-  const { cart, addToCart, updateCartQuantity, settings, resolveSectionMedia } = useApp();
+  const {
+    cart,
+    addToCart,
+    updateCartQuantity,
+    settings,
+    resolveSectionMedia,
+  } = useApp();
   const cakesHeroMedia = resolveSectionMedia('cakes_hero', CAKES_CELEBRATION_IMAGE_URL);
 
   const getCartQty = (cartKey: string) =>

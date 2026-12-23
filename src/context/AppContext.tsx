@@ -366,20 +366,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, []);
 
+  const isPermissionError = (err: unknown): boolean => {
+    const code = (err as { code?: string } | null)?.code;
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    return (
+      code === 'permission-denied' ||
+      msg.toLowerCase().includes('missing or insufficient permissions')
+    );
+  };
+
   // Public catalog & settings listeners
   useEffect(() => {
     const catalogFallbackTimer = window.setTimeout(() => {
       setCatalogLoaded(true);
     }, 2500);
-
-    const isPermissionError = (err: unknown): boolean => {
-      const code = (err as { code?: string } | null)?.code;
-      const msg = err instanceof Error ? err.message : String(err ?? '');
-      return (
-        code === 'permission-denied' ||
-        msg.toLowerCase().includes('missing or insufficient permissions')
-      );
-    };
 
     const foodQuery = query(collection(db, 'food_menu'), orderBy('sortOrder', 'asc'));
     const unsubFood = onSnapshot(
@@ -575,7 +575,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         setCustomerProfile(snap.exists() ? (snap.data() as CustomerProfile) : null);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `customers/${uid}`)
+      (err) => {
+        if (isPermissionError(err)) {
+          handleFirestoreError(err, OperationType.GET, `customers/${uid}`);
+        }
+      }
     );
 
     const unsubAddresses = onSnapshot(
@@ -583,7 +587,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         setAddresses(snap.docs.map((d) => d.data() as CustomerAddress));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `customers/${uid}/addresses`)
+      (err) => {
+        if (isPermissionError(err)) {
+          handleFirestoreError(err, OperationType.LIST, `customers/${uid}/addresses`);
+        }
+      }
     );
 
     const notifQuery = query(
@@ -595,7 +603,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         setNotifications(snap.docs.map((d) => d.data() as CustomerNotification));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `customers/${uid}/notifications`)
+      (err) => {
+        if (isPermissionError(err)) {
+          handleFirestoreError(err, OperationType.LIST, `customers/${uid}/notifications`);
+        }
+      }
     );
 
     const ordersQuery = query(
@@ -612,7 +624,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             .filter((o) => o.isDeleted !== true)
         );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+      (err) => {
+        if (isPermissionError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'orders');
+        }
+      }
     );
 
     const archivedOrdersQuery = query(
@@ -641,7 +657,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         setPayments(snap.docs.map((d) => d.data() as PaymentRecord));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+      (err) => {
+        if (isPermissionError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'payments');
+        }
+      }
     );
 
     const unsubAdmin = onSnapshot(

@@ -14,9 +14,12 @@ import {
   checkRestaurantOpenFromFirestore,
   computeCheckoutFingerprint,
   computeTrustedOrderPricingFromFirestore,
+  createRazorpayOrderViaApi,
   evaluateOrderReviewFlags,
+  fetchRazorpayOrderByIdViaApi,
   fetchRazorpayOrderPaymentsViaApi,
   fetchRazorpayRefundStatus,
+  fetchWithServerTimeout,
   getExpectedOrderPayment,
   getFirebaseServiceAccountAccessToken,
   getIdempotentOrder,
@@ -115,16 +118,7 @@ if (process.env.NODE_ENV !== 'production') {
 
 
 
-type RazorpayCtor = typeof import('razorpay');
-let razorpayCtorPromise: Promise<RazorpayCtor> | null = null;
-async function getRazorpayCtor(): Promise<RazorpayCtor> {
-  if (!razorpayCtorPromise) {
-    razorpayCtorPromise = import('razorpay').then(
-      (mod) => ((mod as unknown as { default?: RazorpayCtor }).default ?? mod) as RazorpayCtor
-    );
-  }
-  return razorpayCtorPromise;
-}
+
 
 let genAiCtorPromise: Promise<typeof import('@google/genai').GoogleGenAI> | null = null;
 async function getGoogleGenAI(): Promise<typeof import('@google/genai').GoogleGenAI> {
@@ -487,13 +481,14 @@ async function verifyFirebaseBearerToken(idToken: string): Promise<Authenticated
     return null;
   }
   try {
-    const response = await fetch(
+    const response = await fetchWithServerTimeout(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken }),
-      }
+      },
+      4500
     );
     if (!response.ok) {
       return null;
@@ -707,24 +702,37 @@ async function fsGetDocument(bearerToken: string, relativePath: string): Promise
     return { ok: false, status: 500, data: {}, error: 'Firebase project configuration missing.' };
   }
   const cleanRel = relativePath.replace(/^\/+/, '');
-  const res = await fetch(`${baseUrl}/${cleanRel}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${bearerToken}` },
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    return { ok: false, status: res.status, data: {}, error: errText.slice(0, 200) };
+  try {
+    const res = await fetchWithServerTimeout(
+      `${baseUrl}/${cleanRel}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${bearerToken}` },
+      },
+      5500
+    );
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { ok: false, status: res.status, data: {}, error: errText.slice(0, 200) };
+    }
+    const json = (await res.json()) as {
+      fields?: Record<string, RestFsVal>;
+      updateTime?: string;
+    };
+    return {
+      ok: true,
+      status: 200,
+      data: unwrapRestFsFields(json.fields),
+      updateTime: typeof json.updateTime === 'string' ? json.updateTime : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 504,
+      data: {},
+      error: err instanceof Error ? err.message.slice(0, 200) : 'Firestore read timed out.',
+    };
   }
-  const json = (await res.json()) as {
-    fields?: Record<string, RestFsVal>;
-    updateTime?: string;
-  };
-  return {
-    ok: true,
-    status: 200,
-    data: unwrapRestFsFields(json.fields),
-    updateTime: typeof json.updateTime === 'string' ? json.updateTime : undefined,
-  };
 }
 
 async function fsCommitWrites(
@@ -735,19 +743,31 @@ async function fsCommitWrites(
   if (!projectId) {
     return { ok: false, status: 500, error: 'Firebase project configuration missing.' };
   }
-  const res = await fetch(commitUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${bearerToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ writes }),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    return { ok: false, status: res.status, error: errText.slice(0, 220) };
+  try {
+    const res = await fetchWithServerTimeout(
+      commitUrl,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ writes }),
+      },
+      6000
+    );
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { ok: false, status: res.status, error: errText.slice(0, 220) };
+    }
+    return { ok: true, status: 200 };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 504,
+      error: err instanceof Error ? err.message.slice(0, 220) : 'Firestore write timed out.',
+    };
   }
-  return { ok: true, status: 200 };
 }
 
 export function createApiApp(): express.Express {
@@ -2477,6 +2497,7 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/orders/prepare', async (req, res) => {
+    try {
     const user = await verifyRequestAuth(req);
     if (!user?.firebaseUid) {
       res.status(401).json({ error: 'Please sign in to submit an order.' });
@@ -2749,6 +2770,17 @@ export function createApiApp(): express.Express {
       reviewFlagReason: review.reviewFlagReason,
       suspiciousScore: review.suspiciousScore,
     });
+    } catch (err) {
+      console.error('[OrdersPrepare Unhandled]', {
+        message: err instanceof Error ? err.message : 'Unknown error',
+      });
+      if (!res.headersSent) {
+        res.status(502).json({
+          ok: false,
+          error: 'Unable to prepare your order right now. Please try again shortly.',
+        });
+      }
+    }
   });
 
   // --- Razorpay Order & Payment Verification (Server-Calculated Pricing) ---
@@ -2976,6 +3008,28 @@ export function createApiApp(): express.Express {
       return false;
     }
 
+    const storedRzpOrderId =
+      typeof orderData.razorpayOrderId === 'string' ? orderData.razorpayOrderId.trim() : '';
+    if (storedRzpOrderId && razorpayOrderId && storedRzpOrderId !== razorpayOrderId) {
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'PAYMENT_ORDER_MISMATCH_BLOCKED',
+        severity: 'critical',
+        endpoint: req.originalUrl,
+        accountIdentifier: actorUid,
+        actionTaken: `Blocked mismatched Razorpay order ${razorpayOrderId} against Firestore order ${orderId} (expected ${storedRzpOrderId})`,
+        result: 'Rejected (HTTP 403)',
+        suspicious: true,
+        notifyAdmin: true,
+      });
+      res.status(403).json({
+        verified: false,
+        error: 'Razorpay order ID does not match this order record.',
+      });
+      return false;
+    }
+
     if (
       orderData.adminRejected === true ||
       orderData.status === 'REJECTED' ||
@@ -3032,15 +3086,21 @@ export function createApiApp(): express.Express {
     }
 
     const orderFinalRupees = Number(orderData.finalAmount || expectedOrder?.amountRupees || 0);
+    if (!Number.isFinite(orderFinalRupees) || orderFinalRupees < 1) {
+      res.status(400).json({
+        verified: false,
+        error: 'Order payable amount could not be validated.',
+      });
+      return false;
+    }
     const effectiveRzpOrderId =
-      razorpayOrderId ||
-      (typeof orderData.razorpayOrderId === 'string' ? orderData.razorpayOrderId : '');
+      razorpayOrderId || storedRzpOrderId;
 
     const apiVerification = await verifyRazorpayPaymentViaApi({
       razorpayPaymentId,
       expectedRazorpayOrderId: effectiveRzpOrderId || undefined,
       expectedZaikoraOrderId: orderId,
-      expectedAmountPaise: orderFinalRupees > 0 ? Math.round(orderFinalRupees * 100) : undefined,
+      expectedAmountPaise: Math.round(orderFinalRupees * 100),
     });
 
     if (apiVerification.ok === false) {
@@ -3781,6 +3841,7 @@ export function createApiApp(): express.Express {
   }
 
   const handleCreateOrder = async (req: express.Request, res: express.Response) => {
+    try {
     const user = await verifyRequestAuth(req);
     if (!user) {
       logSecurityEvent({
@@ -3892,7 +3953,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const { keyId, keySecret } = rzpConfig;
+    const { keyId } = rzpConfig;
     const projectId = firebaseConfig.projectId;
     const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
 
@@ -4418,135 +4479,116 @@ export function createApiApp(): express.Express {
       updateIdempotentStatus(finalOrderId, { status: 'PAYMENT PENDING' });
 
       // Step 2: Only after the draft is safely persisted in Firestore, create the Razorpay order.
-      try {
-        const Razorpay = await getRazorpayCtor();
-        const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
-        const rzpData = (await razorpay.orders.create({
-          amount: amountPaise,
-          currency: 'INR',
-          receipt: finalOrderId,
-          notes: {
-            zaikoraOrderId: finalOrderId,
-            customerUid: user.firebaseUid,
-            ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
-          },
-        })) as { id?: string; amount?: number; currency?: string };
-
-        if (!rzpData?.id) {
-          res.status(500).json({
-            configured: true,
-            draftSaved: true,
-            zaikoraOrderId: finalOrderId,
-            error: 'Failed to create Razorpay order.',
-          });
-          return;
-        }
-
-        // Persist linked razorpayOrderId back onto orders & payments draft
-        const linkRes = await fsCommitWrites(fsToken, [
-          {
-            currentDocument: { exists: true },
-            updateMask: { fieldPaths: ['razorpayOrderId', 'paymentStatus', 'status'] },
-            update: {
-              name: `${docRoot}/orders/${finalOrderId}`,
-              fields: {
-                razorpayOrderId: { stringValue: rzpData.id },
-                paymentStatus: { stringValue: 'pending' },
-                status: { stringValue: 'PAYMENT PENDING' },
-              },
-            },
-            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-          },
-          {
-            currentDocument: { exists: true },
-            updateMask: { fieldPaths: ['razorpayOrderId', 'status'] },
-            update: {
-              name: `${docRoot}/payments/${finalPaymentId}`,
-              fields: {
-                razorpayOrderId: { stringValue: rzpData.id },
-                status: { stringValue: 'pending' },
-              },
-            },
-            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-          },
-        ]);
-        if (!linkRes.ok) {
-          console.warn('[CreateOrder LinkRazorpayId]', {
-            orderId: finalOrderId,
-            razorpayOrderId: rzpData.id,
-            status: linkRes.status,
-            error: linkRes.error,
-          });
-        }
-
-        setExpectedOrderPayment({
-          orderId: finalOrderId,
-          customerUid: user.firebaseUid,
-          amountRupees: pricing.finalAmount,
-          razorpayOrderId: rzpData.id,
-        });
-        updateIdempotentStatus(finalOrderId, {
-          status: 'PAYMENT PENDING',
-          razorpayOrderId: rzpData.id,
-        });
-
-        logSecurityEvent({
-          req,
-          category: 'payment',
-          eventType: 'RAZORPAY_ORDER_CREATED',
-          severity: 'info',
-          endpoint: req.originalUrl,
-          accountIdentifier: user.firebaseUid,
-          actionTaken: `Saved draft order ${finalOrderId} (₹${pricing.finalAmount}) and created Razorpay order ${rzpData.id}`,
-          result: 'Success',
-          suspicious: false,
-        });
-
-        res.json({
-          ok: true,
-          configured: true,
-          draftSaved: true,
-          id: rzpData.id,
-          order_id: rzpData.id,
-          razorpayOrderId: rzpData.id,
+      const rzpCreateRes = await createRazorpayOrderViaApi({
+        amountPaise,
+        currency: 'INR',
+        receipt: finalOrderId,
+        notes: {
           zaikoraOrderId: finalOrderId,
-          paymentId: finalPaymentId,
-          receipt: finalOrderId,
-          amount: rzpData.amount ?? amountPaise,
-          amountInRupees: pricing.finalAmount,
-          currency: rzpData.currency || 'INR',
-          keyId,
-        });
-        return;
-      } catch (err) {
-        const rzpErr = err as {
-          statusCode?: number;
-          error?: { description?: string };
-          message?: string;
-        };
-        const statusCode = rzpErr?.statusCode === 401 ? 401 : 500;
-        const errMessage =
-          rzpErr?.error?.description ||
-          (err instanceof Error ? err.message : 'Unable to reach Razorpay API.');
+          customerUid: user.firebaseUid,
+          ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
+        },
+      });
+
+      if (rzpCreateRes.ok === false) {
         logSecurityEvent({
           req,
           category: 'payment',
           eventType: 'RAZORPAY_ORDER_CREATION_FAILED',
-          severity: statusCode === 401 ? 'critical' : 'warning',
+          severity: !rzpCreateRes.configured ? 'critical' : 'warning',
           endpoint: req.originalUrl,
           accountIdentifier: user.firebaseUid,
           actionTaken: `Razorpay order creation failed for draft ${finalOrderId}`,
-          result: `${statusCode}: ${errMessage}`.slice(0, 200),
+          result: `${rzpCreateRes.status}: ${rzpCreateRes.error}`.slice(0, 200),
           suspicious: false,
         });
-        res.status(statusCode).json({
-          configured: statusCode !== 401,
+        res.status(rzpCreateRes.status).json({
+          configured: rzpCreateRes.configured,
           draftSaved: true,
           zaikoraOrderId: finalOrderId,
-          error: errMessage,
+          error: rzpCreateRes.error,
         });
         return;
       }
+
+      const rzpData = rzpCreateRes.order;
+
+      // Persist linked razorpayOrderId back onto orders & payments draft
+      const linkRes = await fsCommitWrites(fsToken, [
+        {
+          currentDocument: { exists: true },
+          updateMask: { fieldPaths: ['razorpayOrderId', 'paymentStatus', 'status'] },
+          update: {
+            name: `${docRoot}/orders/${finalOrderId}`,
+            fields: {
+              razorpayOrderId: { stringValue: rzpData.id },
+              paymentStatus: { stringValue: 'pending' },
+              status: { stringValue: 'PAYMENT PENDING' },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+        {
+          currentDocument: { exists: true },
+          updateMask: { fieldPaths: ['razorpayOrderId', 'status'] },
+          update: {
+            name: `${docRoot}/payments/${finalPaymentId}`,
+            fields: {
+              razorpayOrderId: { stringValue: rzpData.id },
+              status: { stringValue: 'pending' },
+            },
+          },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+      ]);
+      if (!linkRes.ok) {
+        console.warn('[CreateOrder LinkRazorpayId]', {
+          orderId: finalOrderId,
+          razorpayOrderId: rzpData.id,
+          status: linkRes.status,
+          error: linkRes.error,
+        });
+      }
+
+      setExpectedOrderPayment({
+        orderId: finalOrderId,
+        customerUid: user.firebaseUid,
+        amountRupees: pricing.finalAmount,
+        razorpayOrderId: rzpData.id,
+      });
+      updateIdempotentStatus(finalOrderId, {
+        status: 'PAYMENT PENDING',
+        razorpayOrderId: rzpData.id,
+      });
+
+      logSecurityEvent({
+        req,
+        category: 'payment',
+        eventType: 'RAZORPAY_ORDER_CREATED',
+        severity: 'info',
+        endpoint: req.originalUrl,
+        accountIdentifier: user.firebaseUid,
+        actionTaken: `Saved draft order ${finalOrderId} (₹${pricing.finalAmount}) and created Razorpay order ${rzpData.id}`,
+        result: 'Success',
+        suspicious: false,
+      });
+
+      res.json({
+        ok: true,
+        configured: true,
+        draftSaved: true,
+        id: rzpData.id,
+        order_id: rzpData.id,
+        razorpayOrderId: rzpData.id,
+        zaikoraOrderId: finalOrderId,
+        paymentId: finalPaymentId,
+        receipt: finalOrderId,
+        amount: rzpData.amount,
+        amountInRupees: pricing.finalAmount,
+        currency: rzpData.currency || 'INR',
+        keyId,
+      });
+      return;
     }
 
     // Existing Firestore draft or retry path
@@ -4594,187 +4636,184 @@ export function createApiApp(): express.Express {
           : ''));
 
     if (reusableRzpId) {
-      setExpectedOrderPayment({
-        orderId: effectiveOrderId,
-        customerUid: user.firebaseUid,
-        amountRupees: amount,
-        razorpayOrderId: reusableRzpId,
-      });
-      res.json({
-        ok: true,
-        configured: true,
-        draftSaved: true,
-        id: reusableRzpId,
-        order_id: reusableRzpId,
-        razorpayOrderId: reusableRzpId,
-        zaikoraOrderId: effectiveOrderId,
-        paymentId:
-          typeof existingOrderData.paymentId === 'string' ? existingOrderData.paymentId : undefined,
-        receipt: effectiveOrderId,
-        amount: amountPaise,
-        amountInRupees: amount,
-        currency: 'INR',
-        keyId,
-        reusedExisting: true,
-      });
-      return;
+      const existingRzpStatus = await fetchRazorpayOrderByIdViaApi(reusableRzpId);
+      if (existingRzpStatus.ok) {
+        if (existingRzpStatus.order.status === 'paid') {
+          res.status(409).json({
+            ok: false,
+            alreadyPaid: true,
+            configured: true,
+            draftSaved: true,
+            zaikoraOrderId: effectiveOrderId,
+            razorpayOrderId: reusableRzpId,
+            error:
+              'Payment has already been completed for this order. Checking and confirming your order status...',
+          });
+          return;
+        }
+        if (
+          existingRzpStatus.order.amount === amountPaise &&
+          existingRzpStatus.order.currency === 'INR'
+        ) {
+          setExpectedOrderPayment({
+            orderId: effectiveOrderId,
+            customerUid: user.firebaseUid,
+            amountRupees: amount,
+            razorpayOrderId: reusableRzpId,
+          });
+          res.json({
+            ok: true,
+            configured: true,
+            draftSaved: true,
+            id: reusableRzpId,
+            order_id: reusableRzpId,
+            razorpayOrderId: reusableRzpId,
+            zaikoraOrderId: effectiveOrderId,
+            paymentId:
+              typeof existingOrderData.paymentId === 'string'
+                ? existingOrderData.paymentId
+                : undefined,
+            receipt: effectiveOrderId,
+            amount: amountPaise,
+            amountInRupees: amount,
+            currency: 'INR',
+            keyId,
+            reusedExisting: true,
+          });
+          return;
+        }
+      }
     }
 
-    try {
-      const Razorpay = await getRazorpayCtor();
-      const razorpay = new Razorpay({
-        key_id: keyId,
-        key_secret: keySecret,
-      });
-
-      const rzpData = (await razorpay.orders.create({
-        amount: amountPaise,
-        currency: 'INR',
-        receipt: effectiveOrderId,
-        notes: {
-          zaikoraOrderId: effectiveOrderId,
-          customerUid: user.firebaseUid,
-          ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
-        },
-      })) as {
-        id?: string;
-        amount?: number;
-        currency?: string;
-      };
-
-      if (!rzpData || !rzpData.id) {
-        logSecurityEvent({
-          req,
-          category: 'payment',
-          eventType: 'RAZORPAY_ORDER_CREATION_FAILED',
-          severity: 'warning',
-          endpoint: req.originalUrl,
-          accountIdentifier: user.firebaseUid,
-          actionTaken: `Razorpay rejected order creation for ${effectiveOrderId}`,
-          result: 'Missing order ID',
-          suspicious: false,
-        });
-        res.status(500).json({
-          configured: true,
-          draftSaved: true,
-          zaikoraOrderId: effectiveOrderId,
-          error: 'Failed to create Razorpay order.',
-        });
-        return;
-      }
-
-      // Persist new razorpayOrderId into Firestore orders & payments documents cleanly
-      const { docRoot } = getFirestorePaths();
-      const persistWrites: Array<Record<string, unknown>> = [
-        {
-          currentDocument: { exists: true },
-          updateMask: { fieldPaths: ['razorpayOrderId', 'paymentStatus', 'status'] },
-          update: {
-            name: `${docRoot}/orders/${effectiveOrderId}`,
-            fields: {
-              razorpayOrderId: { stringValue: rzpData.id },
-              paymentStatus: { stringValue: 'pending' },
-              status: { stringValue: 'PAYMENT PENDING' },
-            },
-          },
-          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-      ];
-      if (
-        typeof existingOrderData.paymentId === 'string' &&
-        SAFE_ID_REGEX.test(existingOrderData.paymentId)
-      ) {
-        persistWrites.push({
-          currentDocument: { exists: true },
-          updateMask: { fieldPaths: ['razorpayOrderId', 'status'] },
-          update: {
-            name: `${docRoot}/payments/${existingOrderData.paymentId}`,
-            fields: {
-              razorpayOrderId: { stringValue: rzpData.id },
-              status: { stringValue: 'pending' },
-            },
-          },
-          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-        });
-      }
-      const persistRes = await fsCommitWrites(fsToken, persistWrites);
-      if (!persistRes.ok) {
-        console.warn('[CreateOrder RetryLinkRazorpayId]', {
-          orderId: effectiveOrderId,
-          razorpayOrderId: rzpData.id,
-          status: persistRes.status,
-          error: persistRes.error,
-        });
-      }
-
-      setExpectedOrderPayment({
-        orderId: effectiveOrderId,
-        customerUid: user.firebaseUid,
-        amountRupees: amount,
-        razorpayOrderId: rzpData.id,
-      });
-      updateIdempotentStatus(effectiveOrderId, {
-        status: 'PAYMENT PENDING',
-        razorpayOrderId: rzpData.id,
-      });
-
-      logSecurityEvent({
-        req,
-        category: 'payment',
-        eventType: 'RAZORPAY_ORDER_CREATED',
-        severity: 'info',
-        endpoint: req.originalUrl,
-        accountIdentifier: user.firebaseUid,
-        actionTaken: `Verified order ${effectiveOrderId} pricing (₹${amount}) and created Razorpay order ${rzpData.id}`,
-        result: 'Success',
-        suspicious: false,
-      });
-
-      res.json({
-        ok: true,
-        configured: true,
-        draftSaved: true,
-        id: rzpData.id,
-        order_id: rzpData.id,
-        razorpayOrderId: rzpData.id,
+    const rzpRetryCreate = await createRazorpayOrderViaApi({
+      amountPaise,
+      currency: 'INR',
+      receipt: effectiveOrderId,
+      notes: {
         zaikoraOrderId: effectiveOrderId,
-        paymentId:
-          typeof existingOrderData.paymentId === 'string' ? existingOrderData.paymentId : undefined,
-        receipt: effectiveOrderId,
-        amount: rzpData.amount ?? amountPaise,
-        amountInRupees: amount,
-        currency: rzpData.currency || 'INR',
-        keyId,
-      });
-    } catch (err) {
-      const rzpErr = err as {
-        statusCode?: number;
-        error?: { description?: string };
-        message?: string;
-      };
-      const statusCode = rzpErr?.statusCode === 401 ? 401 : 500;
-      const errMessage =
-        rzpErr?.error?.description ||
-        (err instanceof Error ? err.message : 'Unable to reach Razorpay API.');
+        customerUid: user.firebaseUid,
+        ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
+      },
+    });
 
+    if (rzpRetryCreate.ok === false) {
       logSecurityEvent({
         req,
         category: 'payment',
         eventType: 'RAZORPAY_ORDER_CREATION_FAILED',
-        severity: statusCode === 401 ? 'critical' : 'warning',
+        severity: !rzpRetryCreate.configured ? 'critical' : 'warning',
         endpoint: req.originalUrl,
         accountIdentifier: user.firebaseUid,
         actionTaken: `Razorpay order creation failed for ${effectiveOrderId}`,
-        result: `${statusCode}: ${errMessage}`.slice(0, 200),
+        result: `${rzpRetryCreate.status}: ${rzpRetryCreate.error}`.slice(0, 200),
         suspicious: false,
       });
 
-      res.status(statusCode).json({
-        configured: statusCode !== 401,
+      res.status(rzpRetryCreate.status).json({
+        configured: rzpRetryCreate.configured,
         draftSaved: true,
         zaikoraOrderId: effectiveOrderId,
-        error: errMessage,
+        error: rzpRetryCreate.error,
       });
+      return;
+    }
+
+    const rzpData = rzpRetryCreate.order;
+
+    // Persist new razorpayOrderId into Firestore orders & payments documents cleanly
+    const { docRoot } = getFirestorePaths();
+    const persistWrites: Array<Record<string, unknown>> = [
+      {
+        currentDocument: { exists: true },
+        updateMask: { fieldPaths: ['razorpayOrderId', 'paymentStatus', 'status'] },
+        update: {
+          name: `${docRoot}/orders/${effectiveOrderId}`,
+          fields: {
+            razorpayOrderId: { stringValue: rzpData.id },
+            paymentStatus: { stringValue: 'pending' },
+            status: { stringValue: 'PAYMENT PENDING' },
+          },
+        },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+    ];
+    if (
+      typeof existingOrderData.paymentId === 'string' &&
+      SAFE_ID_REGEX.test(existingOrderData.paymentId)
+    ) {
+      persistWrites.push({
+        currentDocument: { exists: true },
+        updateMask: { fieldPaths: ['razorpayOrderId', 'status'] },
+        update: {
+          name: `${docRoot}/payments/${existingOrderData.paymentId}`,
+          fields: {
+            razorpayOrderId: { stringValue: rzpData.id },
+            status: { stringValue: 'pending' },
+          },
+        },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      });
+    }
+    const persistRes = await fsCommitWrites(fsToken, persistWrites);
+    if (!persistRes.ok) {
+      console.warn('[CreateOrder RetryLinkRazorpayId]', {
+        orderId: effectiveOrderId,
+        razorpayOrderId: rzpData.id,
+        status: persistRes.status,
+        error: persistRes.error,
+      });
+    }
+
+    setExpectedOrderPayment({
+      orderId: effectiveOrderId,
+      customerUid: user.firebaseUid,
+      amountRupees: amount,
+      razorpayOrderId: rzpData.id,
+    });
+    updateIdempotentStatus(effectiveOrderId, {
+      status: 'PAYMENT PENDING',
+      razorpayOrderId: rzpData.id,
+    });
+
+    logSecurityEvent({
+      req,
+      category: 'payment',
+      eventType: 'RAZORPAY_ORDER_CREATED',
+      severity: 'info',
+      endpoint: req.originalUrl,
+      accountIdentifier: user.firebaseUid,
+      actionTaken: `Verified order ${effectiveOrderId} pricing (₹${amount}) and created Razorpay order ${rzpData.id}`,
+      result: 'Success',
+      suspicious: false,
+    });
+
+    res.json({
+      ok: true,
+      configured: true,
+      draftSaved: true,
+      id: rzpData.id,
+      order_id: rzpData.id,
+      razorpayOrderId: rzpData.id,
+      zaikoraOrderId: effectiveOrderId,
+      paymentId:
+        typeof existingOrderData.paymentId === 'string' ? existingOrderData.paymentId : undefined,
+      receipt: effectiveOrderId,
+      amount: rzpData.amount,
+      amountInRupees: amount,
+      currency: rzpData.currency || 'INR',
+      keyId,
+    });
+    } catch (err) {
+      console.error('[CreateOrder Unhandled]', {
+        message: err instanceof Error ? err.message : 'Unknown error',
+      });
+      if (!res.headersSent) {
+        res.status(502).json({
+          ok: false,
+          configured: true,
+          error: 'Temporary payment gateway error while initializing Razorpay order. Please try again.',
+        });
+      }
     }
   };
 
@@ -4782,6 +4821,7 @@ export function createApiApp(): express.Express {
   app.post('/api/create-order', handleCreateOrder);
 
   const handleVerifyPayment = async (req: express.Request, res: express.Response) => {
+    try {
     const user = await verifyRequestAuth(req);
     if (!user || !user.firebaseUid || !user.firebaseIdToken) {
       res.status(401).json({ error: 'Authenticated Firebase session is required to verify payment.' });
@@ -4815,26 +4855,11 @@ export function createApiApp(): express.Express {
       if (webhookMatch?.zaikoraOrderId && SAFE_ID_REGEX.test(webhookMatch.zaikoraOrderId)) {
         resolvedOrderId = webhookMatch.zaikoraOrderId;
       } else {
-        const rzpCfg = getRazorpayRuntimeConfig();
-        if (rzpCfg.razorpayConfigured && !rzpCfg.blockedTestInProd) {
-          try {
-            const authToken = Buffer.from(`${rzpCfg.keyId}:${rzpCfg.keySecret}`).toString('base64');
-            const rzpOrderRes = await fetch(
-              `https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpay_order_id)}`,
-              { headers: { Authorization: `Basic ${authToken}` } }
-            );
-            if (rzpOrderRes.ok) {
-              const rzpOrderJson = (await rzpOrderRes.json()) as {
-                receipt?: string;
-                notes?: { zaikoraOrderId?: string };
-              };
-              const candidate = rzpOrderJson.notes?.zaikoraOrderId || rzpOrderJson.receipt || '';
-              if (SAFE_ID_REGEX.test(candidate)) {
-                resolvedOrderId = candidate;
-              }
-            }
-          } catch {
-            // Fall through to 400 below if unresolvable
+        const rzpOrderLookup = await fetchRazorpayOrderByIdViaApi(razorpay_order_id);
+        if (rzpOrderLookup.ok) {
+          const candidate = rzpOrderLookup.order.receipt || '';
+          if (SAFE_ID_REGEX.test(candidate)) {
+            resolvedOrderId = candidate;
           }
         }
       }
@@ -4858,12 +4883,24 @@ export function createApiApp(): express.Express {
       skipSignatureCheck: false,
       via: 'verify',
     });
+    } catch (err) {
+      console.error('[VerifyPayment Unhandled]', {
+        message: err instanceof Error ? err.message : 'Unknown error',
+      });
+      if (!res.headersSent) {
+        res.status(502).json({
+          verified: false,
+          error: 'Unable to verify payment right now. Please check Track Order to reconcile status.',
+        });
+      }
+    }
   };
 
   app.post('/api/payments/verify', handleVerifyPayment);
   app.post('/api/verify-payment', handleVerifyPayment);
 
   app.post('/api/payments/reconcile', async (req, res) => {
+    try {
     // Allow either dual-auth Admin (with Firestore active admin continuity fallback) OR authenticated customer owning the order
     let fbToken = '';
     let actorUid = '';
@@ -5135,9 +5172,22 @@ export function createApiApp(): express.Express {
       razorpayOrderId: lookup.razorpayOrderId || rzpOrderIdCandidate,
       message: 'No completed payment found on Razorpay yet.',
     });
+    } catch (err) {
+      console.error('[ReconcilePayment Unhandled]', {
+        message: err instanceof Error ? err.message : 'Unknown error',
+      });
+      if (!res.headersSent) {
+        res.status(502).json({
+          ok: false,
+          reconciled: false,
+          error: 'Unable to reconcile payment status right now. Please try again.',
+        });
+      }
+    }
   });
 
   app.post('/api/payments/mark-failed', async (req, res) => {
+    try {
     const user = await verifyRequestAuth(req);
     if (!user?.firebaseUid || !user.firebaseIdToken) {
       res.status(401).json({ ok: false, error: 'Authentication required.' });
@@ -5287,6 +5337,17 @@ export function createApiApp(): express.Express {
     });
 
     res.json({ ok: true, orderId, status: 'PAYMENT FAILED' });
+    } catch (err) {
+      console.error('[MarkPaymentFailed Unhandled]', {
+        message: err instanceof Error ? err.message : 'Unknown error',
+      });
+      if (!res.headersSent) {
+        res.status(502).json({
+          ok: false,
+          error: 'Unable to record failed payment right now.',
+        });
+      }
+    }
   });
 
   const handleRazorpayWebhook = (req: express.Request, res: express.Response) => {

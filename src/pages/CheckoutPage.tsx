@@ -15,9 +15,12 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  Copy,
   CreditCard,
+  ExternalLink,
   Minus,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Tag,
   Trash2,
@@ -61,6 +64,20 @@ import {
   validatePreOrderDeliveryDate,
 } from '../lib/pricing';
 import { calculateCartPrepTime, formatPrepTimeLabel } from '../lib/prepTime';
+import {
+  buildChromeIntentUrl,
+  copyCheckoutUrlToClipboard,
+  detectBrowserEnvironment,
+  fetchWithTimeout,
+  GATEWAY_TEMPORARY_ERROR_MESSAGE,
+  isRazorpayDomMounted,
+  loadRazorpayScript,
+  logPaymentDiagnostic,
+  PAYMENT_INIT_TIMEOUT_MS,
+  RAZORPAY_MODAL_MOUNT_TIMEOUT_MS,
+  RAZORPAY_SCRIPT_LOAD_TIMEOUT_MS,
+  type BrowserEnvironmentInfo,
+} from '../lib/razorpay';
 import type {
   CheckoutChargeRecord,
   CommunityType,
@@ -87,29 +104,21 @@ declare global {
   }
 }
 
-function loadRazorpayScript(): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (window.Razorpay) {
-      resolve(true);
-      return;
-    }
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
+function withShortTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`Timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
     );
-    if (existing) {
-      const onLoad = () => resolve(Boolean(window.Razorpay));
-      const onError = () => resolve(false);
-      existing.addEventListener('load', onLoad, { once: true });
-      existing.addEventListener('error', onError, { once: true });
-      setTimeout(() => resolve(Boolean(window.Razorpay)), 3500);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
   });
 }
 
@@ -281,11 +290,51 @@ export function CheckoutPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [gatewayFailureMeta, setGatewayFailureMeta] = useState<{
+    isGatewayIssue: boolean;
+    canRetry: boolean;
+    pendingOrderId?: string;
+    showBrowserFallback?: boolean;
+  } | null>(null);
   const [paymentWarning, setPaymentWarning] = useState<{
     orderId: string;
     message: string;
     orderUpdatePending?: boolean;
   } | null>(null);
+
+  const browserEnv: BrowserEnvironmentInfo = React.useMemo(() => detectBrowserEnvironment(), []);
+  const paymentInFlightRef = useRef(false);
+  const initAbortControllerRef = useRef<AbortController | null>(null);
+  const initTimeoutTimerRef = useRef<number | null>(null);
+  const modalWatchIntervalRef = useRef<number | null>(null);
+  const modalWatchTimeoutRef = useRef<number | null>(null);
+
+  const clearPaymentTimers = React.useCallback(() => {
+    if (initTimeoutTimerRef.current !== null) {
+      window.clearTimeout(initTimeoutTimerRef.current);
+      initTimeoutTimerRef.current = null;
+    }
+    if (modalWatchIntervalRef.current !== null) {
+      window.clearInterval(modalWatchIntervalRef.current);
+      modalWatchIntervalRef.current = null;
+    }
+    if (modalWatchTimeoutRef.current !== null) {
+      window.clearTimeout(modalWatchTimeoutRef.current);
+      modalWatchTimeoutRef.current = null;
+    }
+    if (initAbortControllerRef.current) {
+      initAbortControllerRef.current.abort();
+      initAbortControllerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearPaymentTimers();
+      paymentInFlightRef.current = false;
+    };
+  }, [clearPaymentTimers]);
 
   const lastSyncedNameRef = useRef('');
   const lastSyncedPhoneRef = useRef('');
@@ -611,10 +660,10 @@ export function CheckoutPage() {
 
   const hasStockConflict = stockConflicts.length > 0;
 
-  const handlePlaceAndPay = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitting) return;
+  const startCheckoutPayment = async () => {
+    if (paymentInFlightRef.current || submitting) return;
     setCheckoutError('');
+    setGatewayFailureMeta(null);
     setPaymentWarning(null);
 
     const activeUser = auth.currentUser || user;
@@ -727,131 +776,306 @@ export function CheckoutPage() {
       }
     }
 
+    clearPaymentTimers();
+    paymentInFlightRef.current = true;
     setSubmitting(true);
 
+    const initController = new AbortController();
+    initAbortControllerRef.current = initController;
+    const initTimeoutState = { timedOut: false, modalAttempted: false };
+    let trackedOrderId: string | undefined = readPendingPaymentRecovery()?.orderId;
+
+    const releaseSubmitting = () => {
+      paymentInFlightRef.current = false;
+      setSubmitting(false);
+    };
+
+    const stopInitTimerOnly = () => {
+      if (initTimeoutTimerRef.current !== null) {
+        window.clearTimeout(initTimeoutTimerRef.current);
+        initTimeoutTimerRef.current = null;
+      }
+    };
+
+    const clearModalWatchdogs = () => {
+      if (modalWatchIntervalRef.current !== null) {
+        window.clearInterval(modalWatchIntervalRef.current);
+        modalWatchIntervalRef.current = null;
+      }
+      if (modalWatchTimeoutRef.current !== null) {
+        window.clearTimeout(modalWatchTimeoutRef.current);
+        modalWatchTimeoutRef.current = null;
+      }
+    };
+
+    const failWithGatewayError = (
+      stage: string,
+      detail?: string,
+      opts?: {
+        message?: string;
+        canRetry?: boolean;
+        pendingOrderId?: string;
+        showBrowserFallback?: boolean;
+      }
+    ) => {
+      stopInitTimerOnly();
+      clearModalWatchdogs();
+      logPaymentDiagnostic(stage, {
+        detail,
+        orderId: opts?.pendingOrderId || trackedOrderId,
+        browser: browserEnv.browserLabel,
+        inAppBrowser: browserEnv.isInAppBrowser,
+      });
+      setGatewayFailureMeta({
+        isGatewayIssue: true,
+        canRetry: opts?.canRetry ?? true,
+        pendingOrderId: opts?.pendingOrderId || trackedOrderId,
+        showBrowserFallback: opts?.showBrowserFallback ?? browserEnv.isInAppBrowser,
+      });
+      setCheckoutError(opts?.message || GATEWAY_TEMPORARY_ERROR_MESSAGE);
+      releaseSubmitting();
+    };
+
+    initTimeoutTimerRef.current = window.setTimeout(() => {
+      if (initTimeoutState.modalAttempted) return;
+      initTimeoutState.timedOut = true;
+      initController.abort(new Error('PAYMENT_INIT_TIMEOUT'));
+      failWithGatewayError('init_timeout_20s', 'Payment initialization exceeded 20 seconds', {
+        canRetry: true,
+        pendingOrderId: trackedOrderId,
+        showBrowserFallback: true,
+      });
+    }, PAYMENT_INIT_TIMEOUT_MS);
+
+    logPaymentDiagnostic('init_started', {
+      browser: browserEnv.browserLabel,
+      isIOS: browserEnv.isIOS,
+      isAndroid: browserEnv.isAndroid,
+      inAppBrowser: browserEnv.isInAppBrowser,
+      itemCount: cart.length,
+    });
+
     try {
-      // Re-verify applied coupon right before creating order (active, dates, usageLimit, minOrderAmount, latest discount value)
-      let verifiedCoupon: CouponRecord | null = null;
-      if (appliedCoupon) {
-        const couponRef = doc(db, 'coupons', appliedCoupon.code);
-        let freshSnap;
+      let activeAuthHeaders = await withShortTimeout(getApiAuthHeaders(), 4000);
+
+      // 0. Before creating a new payment attempt, reconcile any recent pending recovery record
+      const existingRecovery = readPendingPaymentRecovery();
+      if (existingRecovery && Date.now() - existingRecovery.createdAt <= 30 * 60 * 1000) {
+        trackedOrderId = existingRecovery.orderId;
         try {
-          freshSnap = await getDocFromServer(couponRef);
+          let recRes = await fetchWithTimeout(
+            '/api/payments/reconcile',
+            {
+              method: 'POST',
+              credentials: 'include',
+              headers: activeAuthHeaders,
+              body: JSON.stringify({
+                orderId: existingRecovery.orderId,
+                razorpayOrderId: existingRecovery.razorpayOrderId,
+              }),
+            },
+            5000,
+            initController.signal
+          );
+          if (recRes.status === 401) {
+            activeAuthHeaders = await getApiAuthHeaders(true);
+            recRes = await fetchWithTimeout(
+              '/api/payments/reconcile',
+              {
+                method: 'POST',
+                credentials: 'include',
+                headers: activeAuthHeaders,
+                body: JSON.stringify({
+                  orderId: existingRecovery.orderId,
+                  razorpayOrderId: existingRecovery.razorpayOrderId,
+                }),
+              },
+              5000,
+              initController.signal
+            );
+          }
+          const recParsed = await parseApiResponse<{
+            reconciled?: boolean;
+            verified?: boolean;
+            status?: string;
+          }>(recRes);
+          if (initTimeoutState.timedOut) return;
+          if (recRes.ok && recParsed.isJson && recParsed.data?.reconciled && recParsed.data?.verified) {
+            stopInitTimerOnly();
+            clearPendingPaymentRecovery();
+            clearStoredCheckoutIdempotencyKey();
+            clearCart();
+            releaseSubmitting();
+            navigate(`/track/${existingRecovery.orderId}`);
+            return;
+          }
+          if (
+            recParsed.isJson &&
+            (recParsed.data?.status === 'PAYMENT FAILED' ||
+              recParsed.data?.status === 'REJECTED' ||
+              recParsed.data?.status === 'Cancelled' ||
+              recParsed.data?.status === 'REFUNDED')
+          ) {
+            clearPendingPaymentRecovery();
+            trackedOrderId = undefined;
+          }
         } catch {
-          freshSnap = await getDoc(couponRef);
+          if (initTimeoutState.timedOut) return;
         }
-        if (!freshSnap.exists()) {
-          setAppliedCoupon(null);
-          setCheckoutError(
-            `Coupon "${appliedCoupon.code}" is no longer available. Please review your order total.`
-          );
-          setSubmitting(false);
-          return;
-        }
-        const fresh = freshSnap.data() as CouponRecord;
-        const freshCheck = validateCouponForSubtotal(fresh, breakdown.effectiveSubtotal);
-        if (!freshCheck.valid) {
-          setAppliedCoupon(null);
-          setCheckoutError(
-            `Coupon "${appliedCoupon.code}" cannot be applied: ${freshCheck.reason}`
-          );
-          setSubmitting(false);
-          return;
-        }
-        verifiedCoupon = fresh;
-        setAppliedCoupon(fresh);
       }
 
-      // Fetch latest server restaurant_settings & checkout_charges right before order creation
-      let latestSettings: RestaurantSettings = settings;
-      try {
-        const sRef = doc(db, 'restaurant_settings', 'config');
-        let sSnap;
-        try {
-          sSnap = await getDocFromServer(sRef);
-        } catch {
-          sSnap = await getDoc(sRef);
-        }
-        if (sSnap.exists()) {
-          latestSettings = {
-            ...DEFAULT_SETTINGS,
-            ...(sSnap.data() as Partial<RestaurantSettings>),
-          };
-        }
-      } catch {
-        // Fallback cleanly to active snapshot settings
-      }
+      // Start Razorpay SDK loading in parallel with Firestore preflight & API setup (deduplicated)
+      const scriptPromise = loadRazorpayScript(
+        RAZORPAY_SCRIPT_LOAD_TIMEOUT_MS,
+        initController.signal
+      );
 
-      if (latestSettings.isAcceptingOrders === false) {
-        setCheckoutError('ZAIKORA KITCHENS is currently CLOSED and not accepting new orders.');
-        setSubmitting(false);
+      // 1. Parallelized Firestore preflight freshness checks (bounded to 3s with graceful cache/snapshot fallback)
+      const [couponCheckResult, fetchedSettings, fetchedCharges, fetchedLocations, fetchedDeliverySettings] =
+        await Promise.all([
+          (async (): Promise<{ ok: true; coupon: CouponRecord | null } | { ok: false; reason: string }> => {
+            if (!appliedCoupon) return { ok: true, coupon: null };
+            const couponRef = doc(db, 'coupons', appliedCoupon.code);
+            let freshSnap;
+            try {
+              freshSnap = await withShortTimeout(getDocFromServer(couponRef), 3000);
+            } catch {
+              freshSnap = await withShortTimeout(getDoc(couponRef), 2000);
+            }
+            if (!freshSnap.exists()) {
+              setAppliedCoupon(null);
+              return {
+                ok: false,
+                reason: `Coupon "${appliedCoupon.code}" is no longer available. Please review your order total.`,
+              };
+            }
+            const fresh = freshSnap.data() as CouponRecord;
+            const freshCheck = validateCouponForSubtotal(fresh, breakdown.effectiveSubtotal);
+            if (!freshCheck.valid) {
+              setAppliedCoupon(null);
+              return {
+                ok: false,
+                reason: `Coupon "${appliedCoupon.code}" cannot be applied: ${freshCheck.reason}`,
+              };
+            }
+            setAppliedCoupon(fresh);
+            return { ok: true, coupon: fresh };
+          })(),
+          (async (): Promise<RestaurantSettings> => {
+            try {
+              const sRef = doc(db, 'restaurant_settings', 'config');
+              let sSnap;
+              try {
+                sSnap = await withShortTimeout(getDocFromServer(sRef), 2800);
+              } catch {
+                sSnap = await withShortTimeout(getDoc(sRef), 1800);
+              }
+              if (sSnap.exists()) {
+                return {
+                  ...DEFAULT_SETTINGS,
+                  ...(sSnap.data() as Partial<RestaurantSettings>),
+                };
+              }
+            } catch {
+              // Fallback cleanly to active snapshot settings
+            }
+            return settings;
+          })(),
+          (async (): Promise<CheckoutChargeRecord[] | undefined> => {
+            try {
+              const chargesRef = collection(db, 'checkout_charges');
+              let chargesSnap;
+              try {
+                chargesSnap = await withShortTimeout(getDocsFromServer(chargesRef), 2800);
+              } catch {
+                chargesSnap = await withShortTimeout(getDocs(chargesRef), 1800);
+              }
+              if (chargesSnap.docs.length > 0) {
+                return chargesSnap.docs
+                  .map((d, idx) =>
+                    normalizeCheckoutCharge(
+                      { ...(d.data() as Record<string, unknown>), id: d.id },
+                      idx + 1
+                    )
+                  )
+                  .filter((c): c is CheckoutChargeRecord => c !== null)
+                  .sort((a, b) => a.displayOrder - b.displayOrder);
+              }
+            } catch {
+              // Fallback to active snapshot charges
+            }
+            return checkoutCharges;
+          })(),
+          (async (): Promise<DeliveryLocationRecord[]> => {
+            try {
+              const dlRef = collection(db, 'delivery_locations');
+              let dlSnap;
+              try {
+                dlSnap = await withShortTimeout(getDocsFromServer(dlRef), 2800);
+              } catch {
+                dlSnap = await withShortTimeout(getDocs(dlRef), 1800);
+              }
+              const parsedLocs = dlSnap.docs
+                .map((d, idx) =>
+                  normalizeDeliveryLocation(
+                    { ...(d.data() as Record<string, unknown>), id: d.id },
+                    idx + 1
+                  )
+                )
+                .filter((d): d is DeliveryLocationRecord => d !== null)
+                .sort((a, b) => a.displayOrder - b.displayOrder);
+              if (parsedLocs.length > 0) {
+                return parsedLocs;
+              }
+            } catch {
+              // Fallback cleanly to active snapshot delivery locations
+            }
+            return deliveryLocations;
+          })(),
+          (async (): Promise<DeliverySettingsRecord> => {
+            try {
+              const dsRef = doc(db, 'delivery_settings', 'config');
+              let dsSnap;
+              try {
+                dsSnap = await withShortTimeout(getDocFromServer(dsRef), 2800);
+              } catch {
+                dsSnap = await withShortTimeout(getDoc(dsRef), 1800);
+              }
+              if (dsSnap.exists()) {
+                return normalizeDeliverySettings(dsSnap.data() as Record<string, unknown>);
+              }
+            } catch {
+              // Fallback to active snapshot delivery settings
+            }
+            return deliverySettings;
+          })(),
+        ]);
+
+      if (initTimeoutState.timedOut || initController.signal.aborted) return;
+
+      if (couponCheckResult.ok === false) {
+        stopInitTimerOnly();
+        setCheckoutError(couponCheckResult.reason);
+        releaseSubmitting();
         return;
       }
 
-      let latestCharges: CheckoutChargeRecord[] | undefined = checkoutCharges;
-      try {
-        const chargesRef = collection(db, 'checkout_charges');
-        let chargesSnap;
-        try {
-          chargesSnap = await getDocsFromServer(chargesRef);
-        } catch {
-          chargesSnap = await getDocs(chargesRef);
-        }
-        if (chargesSnap.docs.length > 0 || latestSettings.checkoutChargesConfigured) {
-          latestCharges = chargesSnap.docs
-            .map((d, idx) =>
-              normalizeCheckoutCharge(
-                { ...(d.data() as Record<string, unknown>), id: d.id },
-                idx + 1
-              )
-            )
-            .filter((c): c is CheckoutChargeRecord => c !== null)
-            .sort((a, b) => a.displayOrder - b.displayOrder);
-        } else {
-          latestCharges = undefined;
-        }
-      } catch {
-        // Fallback to active snapshot charges
-      }
+      const verifiedCoupon = couponCheckResult.coupon;
+      const latestSettings = fetchedSettings;
+      const latestCharges =
+        fetchedCharges && fetchedCharges.length > 0
+          ? fetchedCharges
+          : latestSettings.checkoutChargesConfigured
+            ? []
+            : undefined;
+      const latestDeliveryLocations = fetchedLocations;
+      const latestDeliverySettings = fetchedDeliverySettings;
 
-      let latestDeliveryLocations: DeliveryLocationRecord[] = deliveryLocations;
-      try {
-        const dlRef = collection(db, 'delivery_locations');
-        let dlSnap;
-        try {
-          dlSnap = await getDocsFromServer(dlRef);
-        } catch {
-          dlSnap = await getDocs(dlRef);
-        }
-        const parsedLocs = dlSnap.docs
-          .map((d, idx) =>
-            normalizeDeliveryLocation({ ...(d.data() as Record<string, unknown>), id: d.id }, idx + 1)
-          )
-          .filter((d): d is DeliveryLocationRecord => d !== null)
-          .sort((a, b) => a.displayOrder - b.displayOrder);
-        if (parsedLocs.length > 0) {
-          latestDeliveryLocations = parsedLocs;
-        }
-      } catch {
-        // Fallback cleanly to active snapshot delivery locations
-      }
-
-      let latestDeliverySettings: DeliverySettingsRecord = deliverySettings;
-      try {
-        const dsRef = doc(db, 'delivery_settings', 'config');
-        let dsSnap;
-        try {
-          dsSnap = await getDocFromServer(dsRef);
-        } catch {
-          dsSnap = await getDoc(dsRef);
-        }
-        if (dsSnap.exists()) {
-          latestDeliverySettings = normalizeDeliverySettings(
-            dsSnap.data() as Record<string, unknown>
-          );
-        }
-      } catch {
-        // Fallback to active snapshot delivery settings
+      if (latestSettings.isAcceptingOrders === false) {
+        stopInitTimerOnly();
+        setCheckoutError('ZAIKORA KITCHENS is currently CLOSED and not accepting new orders.');
+        releaseSubmitting();
+        return;
       }
 
       const freshDeliveryEval = evaluateDeliverySelection({
@@ -870,11 +1094,12 @@ export function CheckoutPage() {
       });
 
       if (!freshDeliveryEval.eligible) {
+        stopInitTimerOnly();
         setCheckoutError(
           freshDeliveryEval.reason ||
             'Selected delivery location or delivery option is currently unavailable.'
         );
-        setSubmitting(false);
+        releaseSubmitting();
         return;
       }
 
@@ -892,7 +1117,6 @@ export function CheckoutPage() {
         automaticOffer
       );
 
-      let activeAuthHeaders = await getApiAuthHeaders();
       const checkoutSignature = JSON.stringify({
         uid: activeUser.uid,
         fulfillmentType,
@@ -925,22 +1149,27 @@ export function CheckoutPage() {
         })),
       };
 
-      // 1. Server-side idempotency, rate-limit / PoW challenge & suspicious-order review check
+      // 2. Server-side idempotency, rate-limit / PoW challenge & suspicious-order review check
       const callPrepare = async (
         key: string,
         challengeArgs?: { challengeId: string; challengeSolution: string },
         headersOverride?: Record<string, string>
       ) => {
-        const res = await fetch('/api/orders/prepare', {
-          method: 'POST',
-          credentials: 'include',
-          headers: headersOverride || activeAuthHeaders,
-          body: JSON.stringify({
-            idempotencyKey: key,
-            ...preparePayloadBase,
-            ...(challengeArgs || {}),
-          }),
-        });
+        const res = await fetchWithTimeout(
+          '/api/orders/prepare',
+          {
+            method: 'POST',
+            credentials: 'include',
+            headers: headersOverride || activeAuthHeaders,
+            body: JSON.stringify({
+              idempotencyKey: key,
+              ...preparePayloadBase,
+              ...(challengeArgs || {}),
+            }),
+          },
+          10_000,
+          initController.signal
+        );
         const parsed = await parseApiResponse<{
           ok?: boolean;
           idempotentReplay?: boolean;
@@ -958,33 +1187,45 @@ export function CheckoutPage() {
       };
 
       let prep = await callPrepare(idempotencyKey);
+      if (initTimeoutState.timedOut) return;
+
       if (prep.res.status === 401) {
         activeAuthHeaders = await getApiAuthHeaders(true);
         prep = await callPrepare(idempotencyKey, undefined, activeAuthHeaders);
+        if (initTimeoutState.timedOut) return;
       }
       if (prep.res.status === 428 && prep.parsed.data?.requiresChallenge && prep.parsed.data?.challenge) {
         const solution = await solveCheckoutChallenge(prep.parsed.data.challenge);
+        if (initTimeoutState.timedOut) return;
         prep = await callPrepare(idempotencyKey, {
           challengeId: prep.parsed.data.challenge.challengeId,
           challengeSolution: solution,
         });
+        if (initTimeoutState.timedOut) return;
       }
 
       if (!prep.parsed.isJson || !prep.parsed.data) {
-        setCheckoutError(
-          buildUnexpectedApiResponseError(prep.res, 'Order verification server is unreachable')
+        failWithGatewayError(
+          'prepare_unexpected_response',
+          buildUnexpectedApiResponseError(prep.res, 'Order verification server is unreachable'),
+          { canRetry: true }
         );
-        setSubmitting(false);
         return;
       }
       if (!prep.res.ok || !prep.parsed.data.ok || !prep.parsed.data.orderId || !prep.parsed.data.paymentId) {
-        setCheckoutError(prep.parsed.data.error || 'Unable to prepare your order.');
-        setSubmitting(false);
+        if (prep.res.status >= 500) {
+          failWithGatewayError('prepare_server_error', prep.parsed.data.error, { canRetry: true });
+        } else {
+          stopInitTimerOnly();
+          setCheckoutError(prep.parsed.data.error || 'Unable to prepare your order.');
+          releaseSubmitting();
+        }
         return;
       }
 
       let orderId = prep.parsed.data.orderId;
       let paymentId = prep.parsed.data.paymentId;
+      trackedOrderId = orderId;
       let reviewMeta = {
         reviewFlagged: Boolean(prep.parsed.data.reviewFlagged),
         reviewFlagReason: prep.parsed.data.reviewFlagReason || '',
@@ -998,9 +1239,9 @@ export function CheckoutPage() {
           const orderRef = doc(db, 'orders', orderId);
           let existingSnap;
           try {
-            existingSnap = await getDocFromServer(orderRef);
+            existingSnap = await withShortTimeout(getDocFromServer(orderRef), 2800);
           } catch {
-            existingSnap = await getDoc(orderRef);
+            existingSnap = await withShortTimeout(getDoc(orderRef), 1800);
           }
           if (existingSnap.exists()) {
             const existingOrder = existingSnap.data() as {
@@ -1012,9 +1253,11 @@ export function CheckoutPage() {
               existingOrder.paymentStatus === 'successful' ||
               existingOrder.paymentStatus === 'verified'
             ) {
+              stopInitTimerOnly();
               clearPendingPaymentRecovery();
               clearStoredCheckoutIdempotencyKey();
               clearCart();
+              releaseSubmitting();
               navigate(`/track/${orderId}`);
               return;
             }
@@ -1024,9 +1267,15 @@ export function CheckoutPage() {
             ) {
               let existingItemsSnap;
               try {
-                existingItemsSnap = await getDocsFromServer(collection(db, 'orders', orderId, 'items'));
+                existingItemsSnap = await withShortTimeout(
+                  getDocsFromServer(collection(db, 'orders', orderId, 'items')),
+                  2500
+                );
               } catch {
-                existingItemsSnap = await getDocs(collection(db, 'orders', orderId, 'items'));
+                existingItemsSnap = await withShortTimeout(
+                  getDocs(collection(db, 'orders', orderId, 'items')),
+                  1800
+                );
               }
               if (!existingItemsSnap.empty) {
                 skipFirestoreCreate = true;
@@ -1034,7 +1283,6 @@ export function CheckoutPage() {
                   paymentId = existingOrder.paymentId;
                 }
               } else {
-                // Draft order has no items -> rotate idempotency key for a clean order
                 clearStoredCheckoutIdempotencyKey();
                 idempotencyKey = getOrCreateCheckoutIdempotencyKey(`${checkoutSignature}:${Date.now()}`);
                 const freshPrep = await callPrepare(idempotencyKey);
@@ -1046,6 +1294,7 @@ export function CheckoutPage() {
                 ) {
                   orderId = freshPrep.parsed.data.orderId;
                   paymentId = freshPrep.parsed.data.paymentId;
+                  trackedOrderId = orderId;
                   reviewMeta = {
                     reviewFlagged: Boolean(freshPrep.parsed.data.reviewFlagged),
                     reviewFlagReason: freshPrep.parsed.data.reviewFlagReason || '',
@@ -1054,7 +1303,6 @@ export function CheckoutPage() {
                 }
               }
             } else {
-              // Prior attempt ended in PAYMENT FAILED or closed state -> rotate idempotency key cleanly
               clearStoredCheckoutIdempotencyKey();
               idempotencyKey = getOrCreateCheckoutIdempotencyKey(`${checkoutSignature}:${Date.now()}`);
               const freshPrep = await callPrepare(idempotencyKey);
@@ -1066,6 +1314,7 @@ export function CheckoutPage() {
               ) {
                 orderId = freshPrep.parsed.data.orderId;
                 paymentId = freshPrep.parsed.data.paymentId;
+                trackedOrderId = orderId;
                 reviewMeta = {
                   reviewFlagged: Boolean(freshPrep.parsed.data.reviewFlagged),
                   reviewFlagReason: freshPrep.parsed.data.reviewFlagReason || '',
@@ -1079,11 +1328,12 @@ export function CheckoutPage() {
         }
       }
 
+      if (initTimeoutState.timedOut || initController.signal.aborted) return;
+
       const nowStamp = Date.now();
       const customerEmail = (customerProfile?.email || activeUser.email || '').trim().slice(0, 160);
 
-      // 2. Server-side validation, Razorpay Order Creation, and Atomic Firestore Draft Commit
-      // Coupons are NOT incremented here; server increments coupons.usedCount ONLY after verified payment.
+      // 3. Server-side validation, Atomic Firestore Draft Commit, and Razorpay Order Creation
       const createOrderPayload = skipFirestoreCreate
         ? {
             orderId,
@@ -1121,7 +1371,6 @@ export function CheckoutPage() {
                   suspiciousScore: Math.min(100, Math.max(0, Math.round(reviewMeta.suspiciousScore))),
                 }
               : {}),
-            ...(snapBlockOrTower ? { blockOrTower: snapBlockOrTower.slice(0, 60) } : {}),
             amountInRupees: finalBreakdown.finalAmount,
             items: cart.map((c) => {
               const live =
@@ -1148,15 +1397,21 @@ export function CheckoutPage() {
           };
 
       const callCreateOrder = async (headersToUse: Record<string, string>) => {
-        const res = await fetch('/api/create-order', {
-          method: 'POST',
-          credentials: 'include',
-          headers: headersToUse,
-          body: JSON.stringify(createOrderPayload),
-        });
+        const res = await fetchWithTimeout(
+          '/api/create-order',
+          {
+            method: 'POST',
+            credentials: 'include',
+            headers: headersToUse,
+            body: JSON.stringify(createOrderPayload),
+          },
+          12_000,
+          initController.signal
+        );
         const parsed = await parseApiResponse<{
           ok?: boolean;
           configured?: boolean;
+          alreadyPaid?: boolean;
           order_id?: string;
           razorpayOrderId?: string;
           zaikoraOrderId?: string;
@@ -1173,135 +1428,187 @@ export function CheckoutPage() {
       };
 
       let { res: rzpOrderRes, parsed: rzpParsed } = await callCreateOrder(activeAuthHeaders);
+      if (initTimeoutState.timedOut) return;
+
       if (rzpOrderRes.status === 401) {
         activeAuthHeaders = await getApiAuthHeaders(true);
         ({ res: rzpOrderRes, parsed: rzpParsed } = await callCreateOrder(activeAuthHeaders));
+        if (initTimeoutState.timedOut) return;
       }
       const rzpOrderData = rzpParsed.data;
+
+      if (rzpOrderData?.zaikoraOrderId) {
+        orderId = rzpOrderData.zaikoraOrderId;
+        trackedOrderId = orderId;
+      }
+
+      if (rzpOrderRes.status === 409 && rzpOrderData?.alreadyPaid && orderId) {
+        // Reconcile already-paid Razorpay order instead of risking duplicate payment
+        try {
+          const recRes = await fetchWithTimeout(
+            '/api/payments/reconcile',
+            {
+              method: 'POST',
+              credentials: 'include',
+              headers: activeAuthHeaders,
+              body: JSON.stringify({
+                orderId,
+                razorpayOrderId: rzpOrderData.razorpayOrderId,
+              }),
+            },
+            6000,
+            initController.signal
+          );
+          const recJson = await parseApiResponse<{ reconciled?: boolean; verified?: boolean }>(recRes);
+          if (recRes.ok && recJson.isJson && recJson.data?.reconciled && recJson.data?.verified) {
+            stopInitTimerOnly();
+            clearPendingPaymentRecovery();
+            clearStoredCheckoutIdempotencyKey();
+            clearCart();
+            releaseSubmitting();
+            navigate(`/track/${orderId}`);
+            return;
+          }
+        } catch {
+          // Fall through to status warning below
+        }
+        stopInitTimerOnly();
+        setPaymentWarning({
+          orderId,
+          orderUpdatePending: true,
+          message:
+            'A payment for this order was already completed at Razorpay. Open Track Order Status below to view confirmation without paying again.',
+        });
+        releaseSubmitting();
+        return;
+      }
 
       if (!rzpParsed.isJson || !rzpOrderData) {
         if (!skipFirestoreCreate) {
           clearStoredCheckoutIdempotencyKey();
         }
-        setCheckoutError(
-          buildUnexpectedApiResponseError(
-            rzpOrderRes,
-            'Payment server returned an unexpected response'
-          )
+        failWithGatewayError(
+          'create_order_non_json',
+          buildUnexpectedApiResponseError(rzpOrderRes, 'Payment server returned an unexpected response'),
+          { canRetry: true, pendingOrderId: skipFirestoreCreate ? orderId : undefined }
         );
-        setSubmitting(false);
         return;
       }
 
-      if (rzpOrderData.zaikoraOrderId) {
-        orderId = rzpOrderData.zaikoraOrderId;
-      }
-
-      if (!rzpOrderRes.ok || !rzpOrderData.razorpayOrderId || !rzpOrderData.keyId) {
+      if (
+        !rzpOrderRes.ok ||
+        !rzpOrderData.razorpayOrderId ||
+        !rzpOrderData.keyId ||
+        !rzpOrderData.amount ||
+        rzpOrderData.amount < 100
+      ) {
         if (!skipFirestoreCreate && !rzpOrderData.draftSaved) {
           clearStoredCheckoutIdempotencyKey();
         }
         if (rzpOrderRes.status === 409 || rzpOrderData.stockConflict) {
+          stopInitTimerOnly();
           setCheckoutError(
             rzpOrderData.error ||
               'One or more items in your order just ran out of stock. Please review your cart.'
           );
-          setSubmitting(false);
+          releaseSubmitting();
           return;
         }
-        if (rzpOrderData.restaurantClosed || rzpOrderRes.status === 400 || rzpOrderRes.status === 401 || rzpOrderRes.status === 403) {
+        if (
+          rzpOrderData.restaurantClosed ||
+          rzpOrderRes.status === 400 ||
+          rzpOrderRes.status === 401 ||
+          rzpOrderRes.status === 403
+        ) {
+          stopInitTimerOnly();
           setCheckoutError(
             rzpOrderData.error ||
               'Unable to initiate checkout right now. Please verify your cart and account.'
           );
-          setSubmitting(false);
+          releaseSubmitting();
           return;
         }
-        if (skipFirestoreCreate || rzpOrderData.draftSaved) {
-          setPaymentWarning({
-            orderId,
-            message:
-              rzpOrderData.error ||
-              'Unable to create a Razorpay payment session right now. Your order remains in PAYMENT PENDING state and was NOT confirmed.',
-          });
-        } else {
-          setCheckoutError(
-            rzpOrderData.error ||
-              'Payment gateway is temporarily unavailable. Your cart has been preserved — please try again.'
-          );
-        }
-        setSubmitting(false);
+        failWithGatewayError('create_order_gateway_error', rzpOrderData.error || `HTTP ${rzpOrderRes.status}`, {
+          canRetry: true,
+          pendingOrderId: skipFirestoreCreate || rzpOrderData.draftSaved ? orderId : undefined,
+        });
         return;
       }
 
-
-      // Best-effort non-blocking address bookmark & customer phone orderCount sync
+      // Best-effort non-blocking address bookmark & customer phone orderCount sync (never blocks Razorpay opening)
       if (!skipFirestoreCreate) {
-        if (
-          fulfillmentType === 'delivery' &&
-          (selectedAddressId === 'new' || addresses.length === 0) &&
-          saveAddressForFuture
-        ) {
-          const newAddrId = `addr_${nowStamp}`;
-          try {
-            const addrBatch = writeBatch(db);
-            addrBatch.set(doc(db, 'customers', activeUser.uid, 'addresses', newAddrId), {
-              id: newAddrId,
-              customerId: activeUser.uid,
-              label: (freshDeliveryEval.locationName || apartmentName.trim()).slice(0, 40),
-              recipientName: cleanName.slice(0, 100),
-              phone: cleanPhone.slice(0, 20),
-              community: resolvedCommunity === 'brigade_eldorado' ? 'brigade_eldorado' : 'outside_eldorado',
-              deliveryLocationId: resolvedLocationId.slice(0, 128),
-              deliveryLocationName: freshDeliveryEval.locationName.slice(0, 120),
-              apartmentName: snapApartmentName.slice(0, 120),
-              blockOrTower: snapBlockOrTower.slice(0, 60),
-              ...(snapFloorNumber ? { floorNumber: snapFloorNumber.slice(0, 30) } : {}),
-              flatNumber: snapFlatNumber.slice(0, 40),
-              landmark: snapLandmark.slice(0, 120),
-              ...(snapCompleteAddress ? { completeAddress: snapCompleteAddress.slice(0, 240) } : {}),
-              ...(snapDeliveryInstructions
-                ? { deliveryInstructions: snapDeliveryInstructions.slice(0, 240) }
-                : {}),
-              ...(resolvedMode === 'doorstep' || resolvedMode === 'main_gate'
-                ? { preferredDeliveryMode: resolvedMode }
-                : {}),
-              isDefault: addresses.length === 0,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            await addrBatch.commit();
-          } catch {
-            // Best-effort address bookmark save; never block payment modal
-          }
-        }
-
-        const phoneId = cleanPhone.replace(/\D/g, '');
-        if (/^91[6-9]\d{9}$/.test(phoneId)) {
-          try {
-            const phoneRef = doc(db, 'phone_accounts', phoneId);
-            const phoneSnap = await getDoc(phoneRef);
-            if (phoneSnap.exists()) {
-              const paBatch = writeBatch(db);
-              paBatch.update(phoneRef, {
-                name: cleanName.slice(0, 100),
-                lastUid: activeUser.uid,
-                orderCount: increment(1),
+        void (async () => {
+          if (
+            fulfillmentType === 'delivery' &&
+            (selectedAddressId === 'new' || addresses.length === 0) &&
+            saveAddressForFuture
+          ) {
+            const newAddrId = `addr_${nowStamp}`;
+            try {
+              const addrBatch = writeBatch(db);
+              addrBatch.set(doc(db, 'customers', activeUser.uid, 'addresses', newAddrId), {
+                id: newAddrId,
+                customerId: activeUser.uid,
+                label: (freshDeliveryEval.locationName || apartmentName.trim()).slice(0, 40),
+                recipientName: cleanName.slice(0, 100),
+                phone: cleanPhone.slice(0, 20),
+                community:
+                  resolvedCommunity === 'brigade_eldorado' ? 'brigade_eldorado' : 'outside_eldorado',
+                deliveryLocationId: resolvedLocationId.slice(0, 128),
+                deliveryLocationName: freshDeliveryEval.locationName.slice(0, 120),
+                apartmentName: snapApartmentName.slice(0, 120),
+                blockOrTower: snapBlockOrTower.slice(0, 60),
+                ...(snapFloorNumber ? { floorNumber: snapFloorNumber.slice(0, 30) } : {}),
+                flatNumber: snapFlatNumber.slice(0, 40),
+                landmark: snapLandmark.slice(0, 120),
+                ...(snapCompleteAddress ? { completeAddress: snapCompleteAddress.slice(0, 240) } : {}),
+                ...(snapDeliveryInstructions
+                  ? { deliveryInstructions: snapDeliveryInstructions.slice(0, 240) }
+                  : {}),
+                ...(resolvedMode === 'doorstep' || resolvedMode === 'main_gate'
+                  ? { preferredDeliveryMode: resolvedMode }
+                  : {}),
+                isDefault: addresses.length === 0,
+                createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               });
-              await paBatch.commit();
+              await addrBatch.commit();
+            } catch {
+              // Non-blocking bookmark save
             }
-          } catch {
-            // Non-blocking counter update
           }
-        }
+
+          const phoneId = cleanPhone.replace(/\D/g, '');
+          if (/^91[6-9]\d{9}$/.test(phoneId)) {
+            try {
+              const phoneRef = doc(db, 'phone_accounts', phoneId);
+              const phoneSnap = await getDoc(phoneRef);
+              if (phoneSnap.exists()) {
+                const paBatch = writeBatch(db);
+                paBatch.update(phoneRef, {
+                  name: cleanName.slice(0, 100),
+                  lastUid: activeUser.uid,
+                  orderCount: increment(1),
+                  updatedAt: serverTimestamp(),
+                });
+                await paBatch.commit();
+              }
+            } catch {
+              // Non-blocking counter update
+            }
+          }
+        })();
       }
 
-      // 3. Open real Razorpay Standard Checkout modal
-      const loaded = await loadRazorpayScript();
-      if (!loaded || !window.Razorpay) {
-        setCheckoutError('Unable to load Razorpay Checkout script. Please check your network.');
-        setSubmitting(false);
+      // 4. Ensure Razorpay Standard Checkout SDK loaded cleanly
+      const scriptResult = await scriptPromise;
+      if (initTimeoutState.timedOut) return;
+      if (!scriptResult.ok || !window.Razorpay) {
+        failWithGatewayError('sdk_load_failed', scriptResult.reason || 'Razorpay global missing', {
+          canRetry: true,
+          pendingOrderId: orderId,
+          showBrowserFallback: true,
+        });
         return;
       }
 
@@ -1311,20 +1618,9 @@ export function CheckoutPage() {
         razorpayPaymentIdVal?: string
       ) => {
         try {
-          let markRes = await fetch('/api/payments/mark-failed', {
-            method: 'POST',
-            credentials: 'include',
-            headers: activeAuthHeaders,
-            body: JSON.stringify({
-              orderId,
-              reason: reason.slice(0, 230),
-              razorpayOrderId: razorpayOrderIdVal,
-              razorpayPaymentId: razorpayPaymentIdVal,
-            }),
-          });
-          if (markRes.status === 401) {
-            activeAuthHeaders = await getApiAuthHeaders(true);
-            markRes = await fetch('/api/payments/mark-failed', {
+          let markRes = await fetchWithTimeout(
+            '/api/payments/mark-failed',
+            {
               method: 'POST',
               credentials: 'include',
               headers: activeAuthHeaders,
@@ -1334,7 +1630,26 @@ export function CheckoutPage() {
                 razorpayOrderId: razorpayOrderIdVal,
                 razorpayPaymentId: razorpayPaymentIdVal,
               }),
-            });
+            },
+            6000
+          );
+          if (markRes.status === 401) {
+            activeAuthHeaders = await getApiAuthHeaders(true);
+            markRes = await fetchWithTimeout(
+              '/api/payments/mark-failed',
+              {
+                method: 'POST',
+                credentials: 'include',
+                headers: activeAuthHeaders,
+                body: JSON.stringify({
+                  orderId,
+                  reason: reason.slice(0, 230),
+                  razorpayOrderId: razorpayOrderIdVal,
+                  razorpayPaymentId: razorpayPaymentIdVal,
+                }),
+              },
+              6000
+            );
           }
         } catch {
           // Best-effort status sync
@@ -1373,15 +1688,19 @@ export function CheckoutPage() {
             await new Promise((resolve) => setTimeout(resolve, backoffs[attempt]));
           }
           try {
-            const res = await fetch('/api/verify-payment', {
-              method: 'POST',
-              credentials: 'include',
-              headers: activeAuthHeaders,
-              body: JSON.stringify({
-                ...responsePayload,
-                orderId,
-              }),
-            });
+            const res = await fetchWithTimeout(
+              '/api/verify-payment',
+              {
+                method: 'POST',
+                credentials: 'include',
+                headers: activeAuthHeaders,
+                body: JSON.stringify({
+                  ...responsePayload,
+                  orderId,
+                }),
+              },
+              10_000
+            );
             const parsed = await parseApiResponse<{
               verified?: boolean;
               orderUpdatePending?: boolean;
@@ -1416,6 +1735,8 @@ export function CheckoutPage() {
         return { res: lastRes, parsed: lastParsed, networkError: lastNetError };
       };
 
+      let modalSettled = false;
+
       const rzp = new window.Razorpay({
         key: rzpOrderData.keyId,
         amount: rzpOrderData.amount,
@@ -1436,6 +1757,12 @@ export function CheckoutPage() {
           razorpay_payment_id: string;
           razorpay_signature: string;
         }) => {
+          modalSettled = true;
+          clearModalWatchdogs();
+          logPaymentDiagnostic('payment_handler_invoked', {
+            orderId,
+            razorpayOrderId: response.razorpay_order_id,
+          });
           try {
             const { res: verifyRes, parsed: verifyParsed, networkError } = await verifyWithRetry(response);
 
@@ -1452,7 +1779,7 @@ export function CheckoutPage() {
                   verifyData.message ||
                   `Your Razorpay payment (${response.razorpay_payment_id}) is verified! Your order status sync is completing — please do NOT pay again. Open Track Order below to view live progress.`,
               });
-              setSubmitting(false);
+              releaseSubmitting();
               return;
             }
 
@@ -1462,7 +1789,7 @@ export function CheckoutPage() {
                 orderId,
                 message: `Payment was received by Razorpay (${response.razorpay_payment_id}), but confirmation timed out. Open Track Order below — our server will automatically verify and confirm your order without charging again.`,
               });
-              setSubmitting(false);
+              releaseSubmitting();
               return;
             }
 
@@ -1479,14 +1806,14 @@ export function CheckoutPage() {
                   orderUpdatePending: true,
                   message: `Your Razorpay payment (${response.razorpay_payment_id}) is verified, and final order synchronization is pending. Do NOT pay again — open Track Order to complete sync.`,
                 });
-                setSubmitting(false);
+                releaseSubmitting();
                 return;
               }
               if (verifyData.stockConflict || verifyRes.status === 409) {
                 clearPendingPaymentRecovery();
                 clearStoredCheckoutIdempotencyKey();
                 setCheckoutError(failReason);
-                setSubmitting(false);
+                releaseSubmitting();
                 return;
               }
               if (verifyRes.status === 400 || verifyRes.status === 401 || verifyRes.status === 403) {
@@ -1496,14 +1823,14 @@ export function CheckoutPage() {
                   response.razorpay_payment_id
                 );
                 setCheckoutError(failReason);
-                setSubmitting(false);
+                releaseSubmitting();
                 return;
               }
               setPaymentWarning({
                 orderId,
                 message: `${failReason} If funds were debited (${response.razorpay_payment_id}), please check Track Order to reconcile payment status.`,
               });
-              setSubmitting(false);
+              releaseSubmitting();
               return;
             }
 
@@ -1511,18 +1838,22 @@ export function CheckoutPage() {
             clearPendingPaymentRecovery();
             clearStoredCheckoutIdempotencyKey();
             clearCart();
+            releaseSubmitting();
             navigate(`/track/${orderId}`);
           } catch {
             setPaymentWarning({
               orderId,
               message: `Payment was submitted to Razorpay (${response.razorpay_payment_id}). Please open Track Order to verify final confirmation.`,
             });
-            setSubmitting(false);
+            releaseSubmitting();
           }
         },
         modal: {
           ondismiss: () => {
-            setSubmitting(false);
+            modalSettled = true;
+            clearModalWatchdogs();
+            logPaymentDiagnostic('payment_modal_dismissed', { orderId });
+            releaseSubmitting();
             setPaymentWarning({
               orderId,
               message:
@@ -1533,12 +1864,24 @@ export function CheckoutPage() {
       });
 
       rzp.on('payment.failed', async (failRes) => {
+        modalSettled = true;
+        clearModalWatchdogs();
         const reason = failRes.error?.description || 'Payment failed at Razorpay gateway.';
         const failedOrderId = failRes.error?.metadata?.order_id || rzpOrderData.razorpayOrderId;
         const failedPaymentId = failRes.error?.metadata?.payment_id;
+        logPaymentDiagnostic('payment_failed_event', {
+          orderId,
+          reason,
+        });
         await markOrderPaymentFailed(reason, failedOrderId, failedPaymentId);
+        setGatewayFailureMeta({
+          isGatewayIssue: true,
+          canRetry: true,
+          pendingOrderId: orderId,
+          showBrowserFallback: browserEnv.isInAppBrowser,
+        });
         setCheckoutError(reason);
-        setSubmitting(false);
+        releaseSubmitting();
       });
 
       savePendingPaymentRecovery({
@@ -1548,11 +1891,84 @@ export function CheckoutPage() {
         createdAt: Date.now(),
       });
 
-      rzp.open();
+      initTimeoutState.modalAttempted = true;
+      stopInitTimerOnly();
+
+      // 5. Watchdog to detect silent modal open failures (e.g. iOS Safari / WhatsApp in-app browser / popup blockers)
+      modalWatchIntervalRef.current = window.setInterval(() => {
+        if (modalSettled || isRazorpayDomMounted()) {
+          clearModalWatchdogs();
+        }
+      }, 250);
+
+      modalWatchTimeoutRef.current = window.setTimeout(() => {
+        clearModalWatchdogs();
+        if (!modalSettled && !isRazorpayDomMounted()) {
+          failWithGatewayError(
+            'modal_mount_timeout',
+            'Razorpay checkout modal did not appear in DOM within 6s',
+            {
+              canRetry: true,
+              pendingOrderId: orderId,
+              showBrowserFallback: true,
+            }
+          );
+        }
+      }, RAZORPAY_MODAL_MOUNT_TIMEOUT_MS);
+
+      logPaymentDiagnostic('opening_razorpay_modal', {
+        orderId,
+        razorpayOrderId: rzpOrderData.razorpayOrderId,
+        amountPaise: rzpOrderData.amount,
+      });
+
+      try {
+        rzp.open();
+      } catch (openErr) {
+        modalSettled = true;
+        failWithGatewayError(
+          'razorpay_open_threw',
+          openErr instanceof Error ? openErr.message : 'rzp.open() threw synchronously',
+          {
+            canRetry: true,
+            pendingOrderId: orderId,
+            showBrowserFallback: true,
+          }
+        );
+      }
     } catch (err) {
-      setCheckoutError(err instanceof Error ? err.message : 'Unable to start checkout right now.');
-      setSubmitting(false);
+      if (initTimeoutState.timedOut) return;
+      const errMsg = err instanceof Error ? err.message : 'Unable to start checkout right now.';
+      const isTimeoutOrNet = /timed out|timeout|network|abort|fetch/i.test(errMsg);
+      if (isTimeoutOrNet) {
+        failWithGatewayError('init_exception_network_or_timeout', errMsg, {
+          canRetry: true,
+          pendingOrderId: trackedOrderId,
+          showBrowserFallback: browserEnv.isInAppBrowser,
+        });
+      } else {
+        stopInitTimerOnly();
+        clearModalWatchdogs();
+        logPaymentDiagnostic('init_exception', { detail: errMsg, orderId: trackedOrderId });
+        setGatewayFailureMeta({
+          isGatewayIssue: true,
+          canRetry: true,
+          pendingOrderId: trackedOrderId,
+          showBrowserFallback: browserEnv.isInAppBrowser,
+        });
+        setCheckoutError(GATEWAY_TEMPORARY_ERROR_MESSAGE);
+        releaseSubmitting();
+      }
     }
+  };
+
+  const handlePlaceAndPay = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await startCheckoutPayment();
+  };
+
+  const handleRetryPayment = async () => {
+    await startCheckoutPayment();
   };
 
   if (paymentWarning) {
@@ -1649,6 +2065,9 @@ export function CheckoutPage() {
         hasStockConflict={hasStockConflict}
         stockConflicts={stockConflicts}
         checkoutError={checkoutError}
+        gatewayFailureMeta={gatewayFailureMeta}
+        browserEnv={browserEnv}
+        onRetryPayment={handleRetryPayment}
         onSubmitOrder={handlePlaceAndPay}
       />
       <div className="hidden md:block max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-8">
@@ -1717,9 +2136,34 @@ export function CheckoutPage() {
           {/* Left Column: Cart Review, Delivery/Collection, Customer Info */}
           <div className="lg:col-span-7 space-y-6">
             {checkoutError && (
-              <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-800 flex items-start gap-3">
-                <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-                <span>{checkoutError}</span>
+              <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-800 space-y-3">
+                <div className="flex items-start gap-3">
+                  <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{checkoutError}</span>
+                </div>
+                {(gatewayFailureMeta?.canRetry || gatewayFailureMeta?.pendingOrderId) && (
+                  <div className="flex flex-wrap gap-2 pl-8">
+                    {gatewayFailureMeta?.canRetry && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={handleRetryPayment}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0A0A0B] text-white text-xs font-semibold hover:bg-zinc-800 disabled:opacity-50"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Try Again</span>
+                      </button>
+                    )}
+                    {gatewayFailureMeta?.pendingOrderId && (
+                      <Link
+                        to={`/track/${gatewayFailureMeta.pendingOrderId}`}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-300 bg-white text-red-900 text-xs font-semibold hover:bg-red-100"
+                      >
+                        <span>Verify Payment Status</span>
+                      </Link>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -2564,6 +3008,73 @@ export function CheckoutPage() {
 
               <FreshPrepNotice settings={settings} />
 
+              {browserEnv.isInAppBrowser && (
+                <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950 space-y-2">
+                  <p className="font-medium leading-relaxed">
+                    Opened inside {browserEnv.browserLabel}. If payment popup does not load, open this checkout in Chrome or Safari.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {typeof window !== 'undefined' &&
+                      browserEnv.isAndroid &&
+                      buildChromeIntentUrl(window.location.href) && (
+                        <a
+                          href={buildChromeIntentUrl(window.location.href) || window.location.href}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0A0A0B] text-white text-xs font-semibold"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Open in Chrome</span>
+                        </a>
+                      )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyCheckoutUrlToClipboard();
+                        if (ok) {
+                          setCopiedLink(true);
+                          window.setTimeout(() => setCopiedLink(false), 3000);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-300 bg-white text-amber-950 text-xs font-semibold"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{copiedLink ? 'Link Copied!' : 'Copy Link for Browser'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {checkoutError && (
+                <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed font-medium">{checkoutError}</span>
+                  </div>
+                  {(gatewayFailureMeta?.canRetry || gatewayFailureMeta?.pendingOrderId) && (
+                    <div className="flex flex-wrap gap-2">
+                      {gatewayFailureMeta?.canRetry && (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={handleRetryPayment}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0A0A0B] text-white text-xs font-semibold disabled:opacity-50"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Try Again</span>
+                        </button>
+                      )}
+                      {gatewayFailureMeta?.pendingOrderId && (
+                        <Link
+                          to={`/track/${gatewayFailureMeta.pendingOrderId}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-red-300 bg-white text-red-900 text-xs font-semibold"
+                        >
+                          <span>Verify Payment Status</span>
+                        </Link>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={
@@ -2577,7 +3088,7 @@ export function CheckoutPage() {
                 <CreditCard className="w-4 h-4" />
                 <span>
                   {submitting
-                    ? 'Processing Order...'
+                    ? 'Opening Razorpay Gateway...'
                     : !settings.isAcceptingOrders
                       ? 'Restaurant Closed — Ordering Disabled'
                       : hasStockConflict

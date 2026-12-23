@@ -325,7 +325,7 @@ export function MobileHomeView() {
       </section>
 
       {/* D. Compact Hero Banner with Primary "ORDER NOW" CTA */}
-      <section className="bg-[#0A0A0B] text-white rounded-2xl overflow-hidden border border-zinc-800">
+      <section className="relative bg-[#0A0A0B] text-white rounded-2xl overflow-hidden border border-zinc-800">
         {heroMedia.mediaType === 'video' ? (
           <>
             <div className="aspect-video bg-zinc-950 overflow-hidden">

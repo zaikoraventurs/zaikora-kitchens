@@ -6,7 +6,9 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  Copy,
   CreditCard,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -15,11 +17,17 @@ import {
   Pencil,
   Phone,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Tag,
   Trash2,
   User,
 } from 'lucide-react';
+import {
+  buildChromeIntentUrl,
+  copyCheckoutUrlToClipboard,
+  type BrowserEnvironmentInfo,
+} from '../../lib/razorpay';
 import { FestiveOfferProgressBar } from '../FestiveOfferProgressBar';
 import { FreshPrepNotice } from '../FreshPrepNotice';
 import { StockNoticeBanner } from '../StockNoticeBanner';
@@ -97,6 +105,14 @@ interface MobileCheckoutViewProps {
   hasStockConflict: boolean;
   stockConflicts: string[];
   checkoutError: string;
+  gatewayFailureMeta?: {
+    isGatewayIssue: boolean;
+    canRetry: boolean;
+    pendingOrderId?: string;
+    showBrowserFallback?: boolean;
+  } | null;
+  browserEnv?: BrowserEnvironmentInfo;
+  onRetryPayment?: () => void;
   onSubmitOrder: (e: React.FormEvent) => void;
 }
 
@@ -144,8 +160,12 @@ export function MobileCheckoutView({
   hasStockConflict,
   stockConflicts,
   checkoutError,
+  gatewayFailureMeta,
+  browserEnv,
+  onRetryPayment,
   onSubmitOrder,
 }: MobileCheckoutViewProps) {
+  const [copiedLink, setCopiedLink] = useState(false);
   const {
     user,
     verifiedPhone,
@@ -716,9 +736,63 @@ export function MobileCheckoutView({
           ) : (
             <form onSubmit={onSubmitOrder} className="space-y-4">
               {checkoutError && (
-                <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <span>{checkoutError}</span>
+                <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-900 space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed font-medium">{checkoutError}</span>
+                  </div>
+                  {(gatewayFailureMeta?.canRetry ||
+                    gatewayFailureMeta?.pendingOrderId ||
+                    gatewayFailureMeta?.showBrowserFallback) && (
+                    <div className="flex flex-wrap gap-2 pt-0.5">
+                      {gatewayFailureMeta?.canRetry && onRetryPayment && (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={onRetryPayment}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A0A0B] text-white text-[11px] font-bold disabled:opacity-50"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Try Again</span>
+                        </button>
+                      )}
+                      {gatewayFailureMeta?.pendingOrderId && (
+                        <Link
+                          to={`/track/${gatewayFailureMeta.pendingOrderId}`}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-300 bg-white text-red-900 text-[11px] font-bold"
+                        >
+                          <span>Verify Payment Status</span>
+                        </Link>
+                      )}
+                      {gatewayFailureMeta?.showBrowserFallback && typeof window !== 'undefined' && (
+                        <>
+                          {browserEnv?.isAndroid && buildChromeIntentUrl(window.location.href) && (
+                            <a
+                              href={buildChromeIntentUrl(window.location.href) || window.location.href}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-zinc-300 bg-white text-zinc-900 text-[11px] font-bold"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Open in Chrome</span>
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await copyCheckoutUrlToClipboard();
+                              if (ok) {
+                                setCopiedLink(true);
+                                window.setTimeout(() => setCopiedLink(false), 3000);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-zinc-300 bg-white text-zinc-900 text-[11px] font-bold"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>{copiedLink ? 'Link Copied!' : 'Copy Checkout Link'}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1627,6 +1701,73 @@ export function MobileCheckoutView({
 
                 <FreshPrepNotice settings={settings} compact />
 
+                {browserEnv?.isInAppBrowser && (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-950 space-y-2">
+                    <p className="font-medium leading-relaxed">
+                      Opened inside {browserEnv.browserLabel}. If payment popup does not load, open this checkout in Chrome or Safari.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {typeof window !== 'undefined' &&
+                        browserEnv.isAndroid &&
+                        buildChromeIntentUrl(window.location.href) && (
+                          <a
+                            href={buildChromeIntentUrl(window.location.href) || window.location.href}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0A0A0B] text-white text-[11px] font-semibold"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Open in Chrome</span>
+                          </a>
+                        )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyCheckoutUrlToClipboard();
+                          if (ok) {
+                            setCopiedLink(true);
+                            window.setTimeout(() => setCopiedLink(false), 3000);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 bg-white text-amber-950 text-[11px] font-semibold"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>{copiedLink ? 'Link Copied!' : 'Copy Link for Browser'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {checkoutError && (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-900 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                      <span className="leading-relaxed font-medium">{checkoutError}</span>
+                    </div>
+                    {(gatewayFailureMeta?.canRetry || gatewayFailureMeta?.pendingOrderId) && (
+                      <div className="flex flex-wrap gap-2">
+                        {gatewayFailureMeta?.canRetry && onRetryPayment && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={onRetryPayment}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0A0A0B] text-white text-[11px] font-bold disabled:opacity-50"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Try Again</span>
+                          </button>
+                        )}
+                        {gatewayFailureMeta?.pendingOrderId && (
+                          <Link
+                            to={`/track/${gatewayFailureMeta.pendingOrderId}`}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-300 bg-white text-red-900 text-[11px] font-bold"
+                          >
+                            <span>Verify Payment Status</span>
+                          </Link>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={
@@ -1640,7 +1781,7 @@ export function MobileCheckoutView({
                   <CreditCard className="w-4 h-4" />
                   <span>
                     {submitting
-                      ? 'Processing Order...'
+                      ? 'Opening Razorpay Gateway...'
                       : !settings.isAcceptingOrders
                         ? 'Restaurant Closed — Ordering Disabled'
                         : hasStockConflict

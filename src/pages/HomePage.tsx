@@ -119,7 +119,7 @@ export function HomePage() {
           </div>
 
           <div className="lg:col-span-6">
-            <div className="h-full min-h-[300px] lg:min-h-[420px] rounded-xl overflow-hidden border border-zinc-800 bg-zinc-900">
+            <div className="relative h-full min-h-[300px] lg:min-h-[420px] rounded-xl overflow-hidden border border-zinc-800 bg-zinc-900">
               <SiteMediaDisplay
                 mediaUrl={heroMedia.mediaUrl}
                 derivativeUrl={heroMedia.derivativeUrl}
@@ -374,39 +374,41 @@ export function HomePage() {
 
       {/* Dedicated Cakes Showcase */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-8">
-        <div className="bg-[#0A0A0B] text-white rounded-2xl border border-zinc-800 overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
-          <div className="lg:col-span-6 p-8 sm:p-10 flex flex-col justify-center space-y-5">
-            <p className="text-xs font-medium tracking-widest text-[#E88D14]">
-              SEPARATE CAKES SECTION
-            </p>
-            <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-balance">
-              Bento Cakes, Cake Sicles & Custom Party Cakes
-            </h2>
-            <p className="text-sm sm:text-base text-zinc-300 leading-relaxed">
-              Order fresh 250g Bento Cakes (1-hour notice) and Cake Sicles directly online, or enquire on WhatsApp for custom ₹500/kg Party Cakes with your design references.
-            </p>
-            <div className="pt-2">
-              <Link
-                to="/cakes"
-                className="inline-flex items-center gap-2 px-5 py-3 bg-[#E88D14] text-black font-semibold text-sm rounded-lg hover:bg-[#f39c25] transition-colors whitespace-nowrap"
-              >
-                <span>Open Cakes Page</span>
-                <ArrowRight className="w-4 h-4" />
-              </Link>
+        <div className="bg-[#0A0A0B] text-white rounded-2xl border border-zinc-800 overflow-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
+            <div className="lg:col-span-6 p-8 sm:p-10 flex flex-col justify-center space-y-5">
+              <p className="text-xs font-medium tracking-widest text-[#E88D14]">
+                SEPARATE CAKES SECTION
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-balance">
+                Bento Cakes, Cake Sicles & Custom Party Cakes
+              </h2>
+              <p className="text-sm sm:text-base text-zinc-300 leading-relaxed">
+                Order fresh 250g Bento Cakes (1-hour notice) and Cake Sicles directly online, or enquire on WhatsApp for custom ₹500/kg Party Cakes with your design references.
+              </p>
+              <div className="pt-2">
+                <Link
+                  to="/cakes"
+                  className="inline-flex items-center gap-2 px-5 py-3 bg-[#E88D14] text-black font-semibold text-sm rounded-lg hover:bg-[#f39c25] transition-colors whitespace-nowrap"
+                >
+                  <span>Open Cakes Page</span>
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+              </div>
             </div>
-          </div>
-          <div className="lg:col-span-6 min-h-[260px]">
-            <SiteMediaDisplay
-              mediaUrl={cakesBannerMedia.mediaUrl}
-              derivativeUrl={cakesBannerMedia.derivativeUrl}
-              mediaType={cakesBannerMedia.mediaType}
-              alt="ZAIKORA KITCHENS Bento Cakes and Cake Sicles"
-              className={
-                cakesBannerMedia.mediaType === 'video'
-                  ? 'w-full h-full object-cover'
-                  : 'w-full h-full object-contain'
-              }
-            />
+            <div className="lg:col-span-6 min-h-[260px]">
+              <SiteMediaDisplay
+                mediaUrl={cakesBannerMedia.mediaUrl}
+                derivativeUrl={cakesBannerMedia.derivativeUrl}
+                mediaType={cakesBannerMedia.mediaType}
+                alt="ZAIKORA KITCHENS Bento Cakes and Cake Sicles"
+                className={
+                  cakesBannerMedia.mediaType === 'video'
+                    ? 'w-full h-full object-cover'
+                    : 'w-full h-full object-contain'
+                }
+              />
+            </div>
           </div>
         </div>
       </section>
