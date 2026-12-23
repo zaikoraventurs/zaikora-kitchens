@@ -2374,7 +2374,7 @@ export function AdminDashboardPage() {
                     value={adminPassword}
                     onChange={(e) => setAdminPassword(e.target.value)}
                     placeholder="Enter admin password"
-                    className="flex-1 px-3 py-2.5 text-sm focus:outline-none"
+                    className="flex-1 px-3 py-2.5 text-sm bg-white text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
                   />
                 </div>
               </div>
@@ -2416,7 +2416,7 @@ export function AdminDashboardPage() {
                   value={teamEmail}
                   onChange={(e) => setTeamEmail(e.target.value)}
                   placeholder="ca@firm.in or accounts@zaikora.in"
-                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-lg text-sm focus:outline-none focus:border-[#E88D14]"
+                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-lg text-sm bg-white text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-[#E88D14]"
                 />
               </div>
 
@@ -2446,7 +2446,7 @@ export function AdminDashboardPage() {
                     value={teamPassword}
                     onChange={(e) => setTeamPassword(e.target.value)}
                     placeholder="Enter portal password"
-                    className="flex-1 px-3 py-2.5 text-sm focus:outline-none"
+                    className="flex-1 px-3 py-2.5 text-sm bg-white text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
                   />
                 </div>
               </div>

@@ -52,3 +52,597 @@ html > iframe[src*="netlify" i] {
   height: 0 !important;
   overflow: hidden !important;
 }
+
+/* ============================================================================
+   Temporary Seasonal Winter Theme Layer (auto-expires 16 Jan 2027 00:00 IST)
+   Strictly scoped under html[data-seasonal-winter="true"].
+   Removing the attribute instantaneously restores the original black/orange theme.
+   ============================================================================ */
+
+html[data-seasonal-winter="true"] {
+  --zk-winter-bg-deep: #020b18;
+  --zk-winter-bg-mid: #06182e;
+  --zk-winter-bg-glow: #0d2b4c;
+  --zk-winter-surface: rgba(9, 26, 48, 0.72);
+  --zk-winter-surface-strong: rgba(7, 21, 39, 0.86);
+  --zk-winter-surface-soft: rgba(13, 35, 62, 0.56);
+  --zk-winter-input-bg: rgba(4, 14, 28, 0.88);
+  --zk-winter-border: rgba(124, 226, 255, 0.28);
+  --zk-winter-border-strong: rgba(124, 226, 255, 0.52);
+  --zk-winter-ice: #7ce2ff;
+  --zk-winter-ice-bright: #9beaff;
+  --zk-winter-ice-deep: #5bc8f5;
+  --zk-winter-ink-on-ice: #031324;
+  --zk-winter-text: #f5fbff;
+  --zk-winter-text-muted: #b8d3ea;
+  --zk-winter-text-subtle: #8fb2d1;
+  color-scheme: dark;
+  background-color: var(--zk-winter-bg-deep);
+}
+
+html[data-seasonal-winter="true"] body {
+  background:
+    radial-gradient(1100px 620px at 14% -4%, rgba(56, 152, 226, 0.22), transparent 62%),
+    radial-gradient(900px 540px at 88% 8%, rgba(124, 226, 255, 0.16), transparent 60%),
+    radial-gradient(1000px 700px at 50% 100%, rgba(16, 62, 108, 0.28), transparent 65%),
+    linear-gradient(180deg, #030d1b 0%, #07192f 42%, #051326 100%);
+  background-attachment: fixed;
+  color: var(--zk-winter-text);
+}
+
+/* Keep scroll-root shell transparent so midnight navy gradient flows continuously */
+html[data-seasonal-winter="true"] .min-h-screen.bg-\[\#FAFAFA\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]),
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#FAFAFA\] {
+  background-color: transparent;
+  color: var(--zk-winter-text);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#FAFAFA\]\/95 {
+  background-color: rgba(4, 15, 30, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-color: rgba(124, 226, 255, 0.28);
+}
+
+/* Strictly isolate Admin Panel from inherited dark color-scheme and light winter text */
+html[data-seasonal-winter="true"] main[data-winter-skip="true"] {
+  color-scheme: light;
+  color: #111113;
+  background-color: #FAFAFA;
+}
+
+html[data-seasonal-winter="true"] main[data-winter-skip="true"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html[data-seasonal-winter="true"] main[data-winter-skip="true"] select,
+html[data-seasonal-winter="true"] main[data-winter-skip="true"] textarea {
+  color-scheme: light;
+  color: #111113;
+  background-color: #ffffff;
+}
+
+html[data-seasonal-winter="true"] main[data-winter-skip="true"] input::placeholder,
+html[data-seasonal-winter="true"] main[data-winter-skip="true"] textarea::placeholder {
+  color: #71717a;
+}
+
+/* Ensure subtle canvas snowfall sits behind interactive content cleanly */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) {
+  position: relative;
+}
+
+/* --- Welcome / Loading Screen --- */
+@keyframes zk-winter-snow-drift {
+  from {
+    background-position: 0px 0px, 40px 20px, 12px 60px;
+  }
+  to {
+    background-position: 36px 260px, -28px 220px, 24px 190px;
+  }
+}
+
+@keyframes zk-winter-ring-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1px rgba(155, 234, 255, 0.72),
+      0 0 22px rgba(124, 226, 255, 0.48),
+      0 0 48px rgba(91, 200, 245, 0.28),
+      inset 0 0 18px rgba(124, 226, 255, 0.22);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1.5px rgba(196, 245, 255, 0.9),
+      0 0 30px rgba(124, 226, 255, 0.65),
+      0 0 62px rgba(91, 200, 245, 0.36),
+      inset 0 0 22px rgba(124, 226, 255, 0.3);
+  }
+}
+
+@keyframes zk-winter-mist-breathe {
+  0%, 100% {
+    opacity: 0.88;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+html[data-seasonal-winter="true"] .zk-winter-mist-veil {
+  animation: zk-winter-mist-breathe 9s ease-in-out infinite;
+}
+
+html[data-seasonal-winter="true"] .zk-winter-loading-screen {
+  background: #020a16;
+  overflow: hidden;
+}
+
+html[data-seasonal-winter="true"] .zk-winter-loading-card {
+  width: min(92vw, 470px);
+  background:
+    radial-gradient(280px 220px at 50% 34%, rgba(92, 198, 255, 0.2), transparent 72%),
+    linear-gradient(160deg, rgba(8, 28, 54, 0.52) 0%, rgba(4, 16, 34, 0.64) 100%);
+  backdrop-filter: blur(11px);
+  -webkit-backdrop-filter: blur(11px);
+  border: 1.5px solid rgba(155, 234, 255, 0.72);
+  box-shadow:
+    0 24px 64px rgba(0, 6, 16, 0.55),
+    0 0 28px rgba(124, 226, 255, 0.3),
+    inset 0 1px 0 rgba(232, 249, 255, 0.55),
+    inset 0 0 28px rgba(124, 226, 255, 0.14);
+}
+
+html[data-seasonal-winter="true"] .zk-winter-loading-screen::before {
+  content: none;
+}
+
+html[data-seasonal-winter="true"] .zk-winter-logo-ring {
+  padding: 14px;
+  border-radius: 9999px;
+  border: 2px solid rgba(155, 234, 255, 0.85);
+  background: radial-gradient(circle at 50% 45%, rgba(12, 36, 66, 0.92), rgba(4, 15, 30, 0.96));
+  animation: zk-winter-ring-pulse 3.6s ease-in-out infinite;
+}
+
+html[data-seasonal-winter="true"] .zk-winter-logo-ring img {
+  border-radius: 9999px;
+  filter: drop-shadow(0 0 10px rgba(124, 226, 255, 0.22));
+}
+
+html[data-seasonal-winter="true"] .zk-winter-progress-track {
+  height: 6px;
+  width: 196px;
+  background-color: rgba(6, 22, 42, 0.85);
+  border: 1px solid rgba(124, 226, 255, 0.45);
+  box-shadow: 0 0 14px rgba(124, 226, 255, 0.22);
+}
+
+html[data-seasonal-winter="true"] .zk-winter-progress-bar {
+  background: linear-gradient(90deg, #5bc8f5 0%, #8be8ff 55%, #dff8ff 100%);
+  box-shadow: 0 0 12px rgba(124, 226, 255, 0.85);
+}
+
+html[data-seasonal-winter="true"] .zk-winter-tagline {
+  color: #e8f5ff;
+  text-shadow: 0 0 12px rgba(124, 226, 255, 0.28);
+}
+
+/* --- Subtle seasonal circular glow around original brand logo everywhere --- */
+html[data-seasonal-winter="true"] img[src*="zarik_3ef177e8"] {
+  border-radius: 9999px;
+  box-shadow:
+    0 0 0 1px rgba(147, 227, 255, 0.44),
+    0 0 16px rgba(124, 226, 255, 0.24);
+}
+
+/* --- Header, Mobile Header, Bottom Navigation & Footer --- */
+html[data-seasonal-winter="true"] header {
+  background: linear-gradient(180deg, rgba(3, 14, 28, 0.9) 0%, rgba(7, 24, 46, 0.8) 100%);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-color: rgba(145, 228, 255, 0.38);
+  box-shadow:
+    0 6px 26px rgba(2, 11, 24, 0.52),
+    inset 0 1px 0 rgba(210, 244, 255, 0.2),
+    0 1px 12px rgba(124, 226, 255, 0.16);
+}
+
+html[data-seasonal-winter="true"] nav[aria-label="Mobile bottom navigation"] {
+  background: rgba(4, 15, 30, 0.92);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-color: rgba(124, 226, 255, 0.26);
+  box-shadow: 0 -4px 22px rgba(2, 11, 24, 0.5);
+}
+
+html[data-seasonal-winter="true"] footer {
+  background:
+    radial-gradient(760px 280px at 50% 0%, rgba(91, 200, 245, 0.12), transparent 70%),
+    linear-gradient(180deg, rgba(6, 20, 38, 0.92) 0%, rgba(2, 10, 22, 0.98) 100%);
+  border-top: 1px solid rgba(124, 226, 255, 0.28);
+  box-shadow: 0 -1px 22px rgba(124, 226, 255, 0.08);
+}
+
+@media (min-width: 768px) {
+  html[data-seasonal-winter="true"] footer {
+    padding-bottom: 74px;
+  }
+}
+
+html[data-seasonal-winter="true"] footer .border-zinc-800\/80,
+html[data-seasonal-winter="true"] footer .border-zinc-800 {
+  border-color: rgba(124, 226, 255, 0.2);
+}
+
+html[data-seasonal-winter="true"] footer .text-zinc-400,
+html[data-seasonal-winter="true"] footer .text-zinc-500 {
+  color: var(--zk-winter-text-muted);
+}
+
+html[data-seasonal-winter="true"] footer .text-zinc-300 {
+  color: #dbeeff;
+}
+
+/* Header & nav link accents */
+html[data-seasonal-winter="true"] header .text-\[\#E88D14\],
+html[data-seasonal-winter="true"] nav[aria-label="Mobile bottom navigation"] .text-\[\#E88D14\],
+html[data-seasonal-winter="true"] footer .text-\[\#E88D14\] {
+  color: var(--zk-winter-ice);
+}
+
+html[data-seasonal-winter="true"] header .border-\[\#E88D14\] {
+  border-color: var(--zk-winter-ice);
+  box-shadow: 0 3px 10px -4px rgba(124, 226, 255, 0.85);
+}
+
+html[data-seasonal-winter="true"] header a.bg-\[\#E88D14\],
+html[data-seasonal-winter="true"] nav[aria-label="Mobile bottom navigation"] .bg-\[\#E88D14\],
+html[data-seasonal-winter="true"] footer .bg-\[\#E88D14\] {
+  background: linear-gradient(135deg, #8ee8ff 0%, #68d3fa 100%);
+  color: var(--zk-winter-ink-on-ice);
+  box-shadow: 0 0 18px rgba(124, 226, 255, 0.36);
+}
+
+html[data-seasonal-winter="true"] header a.bg-\[\#E88D14\]:hover {
+  background: linear-gradient(135deg, #aaf0ff 0%, #7ce2ff 100%);
+}
+
+html[data-seasonal-winter="true"] header .text-zinc-300,
+html[data-seasonal-winter="true"] header .text-zinc-200 {
+  color: #dbeeff;
+}
+
+html[data-seasonal-winter="true"] footer a:hover {
+  color: var(--zk-winter-ice-bright);
+}
+
+/* --- Primary Accent Remap (Orange -> Ice Blue) on all non-admin customer surfaces --- */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#E88D14\],
+html[data-seasonal-winter="true"] .fixed:not(header):not(nav) .bg-\[\#E88D14\] {
+  background: linear-gradient(135deg, #8ee8ff 0%, #68d3fa 100%);
+  color: var(--zk-winter-ink-on-ice);
+  box-shadow: 0 0 18px rgba(124, 226, 255, 0.28);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#E88D14\] .text-white,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#E88D14\].text-white,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#E88D14\] .text-black,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#E88D14\].text-black {
+  color: var(--zk-winter-ink-on-ice);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .hover\:bg-\[\#f39c25\]:hover,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .active\:bg-\[\#f39c25\]:active,
+html[data-seasonal-winter="true"] header .active\:bg-\[\#f39c25\]:active {
+  background: linear-gradient(135deg, #adf1ff 0%, #7ce2ff 100%);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-\[\#E88D14\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-\[\#D97706\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-\[\#B45309\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-\[\#92400E\] {
+  color: var(--zk-winter-ice);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-\[\#E88D14\] {
+  border-color: var(--zk-winter-ice);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .hover\:border-\[\#E88D14\]:hover {
+  border-color: var(--zk-winter-ice-bright);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .hover\:text-\[\#E88D14\]:hover,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .hover\:text-\[\#D97706\]:hover {
+  color: var(--zk-winter-ice-bright);
+}
+
+/* --- Dark Brand Sections (Hero, Banners, Secondary Buttons, Mobile Sticky Bar) --- */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#0A0A0B\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#141416\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-zinc-950 {
+  background-color: rgba(5, 18, 35, 0.88);
+  border-color: rgba(124, 226, 255, 0.34);
+  color: var(--zk-winter-text);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) section.bg-\[\#0A0A0B\] {
+  background:
+    radial-gradient(880px 460px at 18% 20%, rgba(56, 152, 226, 0.18), transparent 64%),
+    radial-gradient(720px 440px at 84% 72%, rgba(124, 226, 255, 0.12), transparent 64%),
+    linear-gradient(180deg, rgba(3, 13, 27, 0.62) 0%, rgba(6, 22, 42, 0.48) 100%);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  border-bottom: 1px solid rgba(145, 228, 255, 0.34);
+  box-shadow: 0 4px 24px rgba(2, 10, 22, 0.28), 0 1px 16px rgba(124, 226, 255, 0.12);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-zinc-900,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-zinc-900\/90,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-zinc-800 {
+  background-color: rgba(10, 29, 52, 0.82);
+  border-color: rgba(124, 226, 255, 0.28);
+  color: var(--zk-winter-text);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) button.bg-\[\#0A0A0B\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) a.bg-\[\#0A0A0B\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) button.bg-zinc-900,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) a.bg-zinc-900 {
+  background-color: rgba(8, 28, 52, 0.88);
+  border: 1px solid rgba(124, 226, 255, 0.42);
+  color: var(--zk-winter-text);
+  box-shadow: 0 0 14px rgba(124, 226, 255, 0.12);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) button.bg-\[\#0A0A0B\]:hover,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) a.bg-\[\#0A0A0B\]:hover,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) button.bg-zinc-900:hover,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) a.bg-zinc-900:hover {
+  background-color: rgba(14, 42, 74, 0.94);
+  border-color: var(--zk-winter-ice);
+}
+
+/* --- Frosted Glass Cards & Light Surfaces --- */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-white:not(:has(> img[alt="FSSAI Logo"])):not([data-preserve-light="true"]),
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#FFFBF5\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#FAF4EC\] {
+  background:
+    radial-gradient(180px 110px at 0% 0%, rgba(206, 244, 255, 0.11), transparent 72%),
+    radial-gradient(180px 110px at 100% 0%, rgba(176, 234, 255, 0.1), transparent 72%),
+    rgba(6, 22, 44, 0.66);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-color: rgba(145, 228, 255, 0.38);
+  box-shadow:
+    0 10px 28px rgba(2, 10, 22, 0.36),
+    0 0 18px rgba(124, 226, 255, 0.08),
+    inset 0 1px 0 rgba(218, 246, 255, 0.26),
+    inset 0 0 18px rgba(124, 226, 255, 0.06);
+  color: var(--zk-winter-text);
+}
+
+/* Soft ice-crystal glowing outline on main hero image frame */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) section.bg-\[\#0A0A0B\] .rounded-xl.overflow-hidden.border {
+  border-color: rgba(155, 234, 255, 0.56);
+  box-shadow:
+    0 16px 42px rgba(2, 10, 22, 0.48),
+    0 0 28px rgba(124, 226, 255, 0.22),
+    inset 0 1px 0 rgba(232, 249, 255, 0.42);
+}
+
+/* Avoid excessive blur stacking on nested white badges/inner containers */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-white .bg-white:not(:has(> img[alt="FSSAI Logo"])):not([data-preserve-light="true"]) {
+  background-color: rgba(13, 36, 64, 0.64);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+/* Keep FSSAI logo tile crisp white so official emblem stays sharp */
+html[data-seasonal-winter="true"] [data-preserve-light="true"],
+html[data-seasonal-winter="true"] .bg-white:has(> img[alt="FSSAI Logo"]) {
+  background-color: #ffffff;
+  border-color: rgba(124, 226, 255, 0.45);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-zinc-50,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-zinc-50\/70,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-zinc-100,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-zinc-200 {
+  background-color: rgba(10, 28, 52, 0.62);
+  border-color: rgba(124, 226, 255, 0.22);
+  color: var(--zk-winter-text);
+}
+
+/* Keep crisp contrast on hover state of white/light ghost buttons */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .hover\:bg-zinc-50:hover,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .hover\:bg-zinc-100:hover,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .hover\:bg-zinc-200:hover {
+  background-color: rgba(20, 52, 90, 0.78);
+}
+
+/* --- Borders --- */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-zinc-100,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-zinc-200,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-zinc-300,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-zinc-800,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-zinc-700,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-\[\#DEC9AF\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-\[\#EADBC8\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-\[\#F1E6D6\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-\[\#C8A889\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-\[\#0A0A0B\] {
+  border-color: var(--zk-winter-border);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .divide-zinc-100 > :not(:last-child),
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .divide-zinc-200 > :not(:last-child) {
+  border-color: rgba(124, 226, 255, 0.18);
+}
+
+/* --- Typography Legibility (Dark-on-Light Utilities -> Crisp White / Ice Grey) --- */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-zinc-900:not(.bg-\[\#E88D14\]):not(.bg-\[\#E88D14\] *),
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-zinc-950:not(.bg-\[\#E88D14\]):not(.bg-\[\#E88D14\] *),
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-black:not(.bg-\[\#E88D14\]):not(.bg-\[\#E88D14\] *),
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-\[\#111113\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-\[\#2D1A12\] {
+  color: var(--zk-winter-text);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-zinc-800,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-zinc-700,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-\[\#5C4435\] {
+  color: #dcebf8;
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-zinc-600,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-zinc-500,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-zinc-400,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-\[\#7A6151\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-\[\#6F4E37\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-\[\#8B5E3C\] {
+  color: var(--zk-winter-text-muted);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .hover\:text-black:hover,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .hover\:text-zinc-900:hover {
+  color: var(--zk-winter-ice-bright);
+}
+
+/* --- Semantic Alert / Status Tints (Dark-Friendly Translucent Surfaces) --- */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-amber-50,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-amber-50\/40,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-amber-50\/50,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-amber-50\/70,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-amber-100 {
+  background-color: rgba(16, 48, 82, 0.68);
+  border-color: rgba(124, 226, 255, 0.36);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-amber-950,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-amber-900,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-amber-800,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-amber-700 {
+  color: #b7eaff;
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-amber-200,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-amber-300 {
+  border-color: rgba(124, 226, 255, 0.38);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-emerald-50,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-emerald-100 {
+  background-color: rgba(6, 56, 48, 0.62);
+  border-color: rgba(52, 211, 153, 0.38);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-emerald-950,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-emerald-900,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-emerald-800,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-emerald-700 {
+  color: #6ee7b7;
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-emerald-200,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-emerald-300 {
+  border-color: rgba(52, 211, 153, 0.42);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-red-50,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-red-50\/40,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-red-100 {
+  background-color: rgba(74, 18, 28, 0.66);
+  border-color: rgba(248, 113, 113, 0.42);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-red-950,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-red-900,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-red-800,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-red-700,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .text-red-600 {
+  color: #fca5a5;
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-red-200,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-red-300,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .border-red-400 {
+  border-color: rgba(248, 113, 113, 0.48);
+}
+
+/* --- Form Controls (Inputs, Selects, Textareas) --- */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) select,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) textarea {
+  background-color: var(--zk-winter-input-bg);
+  color: var(--zk-winter-text);
+  border-color: rgba(124, 226, 255, 0.34);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) input::placeholder,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) textarea::placeholder {
+  color: var(--zk-winter-text-subtle);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) input:focus,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) select:focus,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) textarea:focus {
+  border-color: var(--zk-winter-ice);
+  box-shadow: 0 0 0 2px rgba(124, 226, 255, 0.22);
+  outline: none;
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) input[type="checkbox"],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) input[type="radio"] {
+  accent-color: #7ce2ff;
+}
+
+/* Chocolate truffle card & Festive Offer Banner dark sapphire polish */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#46291D\],
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .bg-\[\#2D1A12\] {
+  background-color: rgba(12, 34, 60, 0.85);
+  border-color: rgba(124, 226, 255, 0.36);
+  color: var(--zk-winter-text);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .from-\[\#2D1A12\] {
+  background-image: linear-gradient(
+    90deg,
+    rgba(6, 24, 48, 0.92) 0%,
+    rgba(13, 45, 79, 0.86) 50%,
+    rgba(6, 24, 48, 0.92) 100%
+  );
+  border-color: rgba(124, 226, 255, 0.42);
+  box-shadow: 0 8px 26px rgba(2, 12, 26, 0.4), inset 0 1px 0 rgba(186, 238, 255, 0.16);
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .from-\[\#2D1A12\] .text-amber-300,
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .from-\[\#2D1A12\] .text-amber-100\/80 {
+  color: #8be8ff;
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .from-\[\#2D1A12\] .bg-amber-400\/20 {
+  background-color: rgba(124, 226, 255, 0.16);
+  --tw-ring-color: rgba(124, 226, 255, 0.38);
+}
+
+/* Crisp mobile/desktop inactive category filter buttons */
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) button.bg-white {
+  background-color: rgba(9, 28, 52, 0.84);
+  border-color: rgba(124, 226, 255, 0.28);
+  color: #dcebf8;
+}
+
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) button.bg-white:hover {
+  background-color: rgba(16, 44, 78, 0.92);
+  border-color: rgba(124, 226, 255, 0.52);
+}
+
+/* Keep sticky cart bar harmonized with winter theme */
+html[data-seasonal-winter="true"] .fixed.bottom-16,
+html[data-seasonal-winter="true"] .fixed.bottom-\[60px\] {
+  background-color: rgba(6, 22, 42, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-color: rgba(124, 226, 255, 0.34);
+}
+

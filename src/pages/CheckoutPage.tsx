@@ -76,6 +76,8 @@ import {
   PAYMENT_INIT_TIMEOUT_MS,
   RAZORPAY_MODAL_MOUNT_TIMEOUT_MS,
   RAZORPAY_SCRIPT_LOAD_TIMEOUT_MS,
+  warmUpPaymentApi,
+  warmUpRazorpaySdk,
   type BrowserEnvironmentInfo,
 } from '../lib/razorpay';
 import type {
@@ -285,6 +287,8 @@ export function CheckoutPage() {
   }, [appliedCoupon?.code, couponInput]);
 
   useEffect(() => {
+    warmUpRazorpaySdk();
+    warmUpPaymentApi();
     void refreshServerConfig();
   }, []);
 
@@ -847,6 +851,7 @@ export function CheckoutPage() {
       });
     }, PAYMENT_INIT_TIMEOUT_MS);
 
+    const initStartedAt = performance.now();
     logPaymentDiagnostic('init_started', {
       browser: browserEnv.browserLabel,
       isIOS: browserEnv.isIOS,
@@ -856,7 +861,13 @@ export function CheckoutPage() {
     });
 
     try {
-      let activeAuthHeaders = await withShortTimeout(getApiAuthHeaders(), 4000);
+      // Immediately start Razorpay SDK loading (usually already warmed up on mount) in parallel with auth headers
+      const scriptPromise = loadRazorpayScript(
+        RAZORPAY_SCRIPT_LOAD_TIMEOUT_MS,
+        initController.signal
+      );
+
+      let activeAuthHeaders = await withShortTimeout(getApiAuthHeaders(), 3500);
 
       // 0. Before creating a new payment attempt, reconcile any recent pending recovery record
       const existingRecovery = readPendingPaymentRecovery();
@@ -874,7 +885,7 @@ export function CheckoutPage() {
                 razorpayOrderId: existingRecovery.razorpayOrderId,
               }),
             },
-            5000,
+            3500,
             initController.signal
           );
           if (recRes.status === 401) {
@@ -890,7 +901,7 @@ export function CheckoutPage() {
                   razorpayOrderId: existingRecovery.razorpayOrderId,
                 }),
               },
-              5000,
+              3500,
               initController.signal
             );
           }
@@ -924,152 +935,20 @@ export function CheckoutPage() {
         }
       }
 
-      // Start Razorpay SDK loading in parallel with Firestore preflight & API setup (deduplicated)
-      const scriptPromise = loadRazorpayScript(
-        RAZORPAY_SCRIPT_LOAD_TIMEOUT_MS,
-        initController.signal
-      );
-
-      // 1. Parallelized Firestore preflight freshness checks (bounded to 3s with graceful cache/snapshot fallback)
-      const [couponCheckResult, fetchedSettings, fetchedCharges, fetchedLocations, fetchedDeliverySettings] =
-        await Promise.all([
-          (async (): Promise<{ ok: true; coupon: CouponRecord | null } | { ok: false; reason: string }> => {
-            if (!appliedCoupon) return { ok: true, coupon: null };
-            const couponRef = doc(db, 'coupons', appliedCoupon.code);
-            let freshSnap;
-            try {
-              freshSnap = await withShortTimeout(getDocFromServer(couponRef), 3000);
-            } catch {
-              freshSnap = await withShortTimeout(getDoc(couponRef), 2000);
-            }
-            if (!freshSnap.exists()) {
-              setAppliedCoupon(null);
-              return {
-                ok: false,
-                reason: `Coupon "${appliedCoupon.code}" is no longer available. Please review your order total.`,
-              };
-            }
-            const fresh = freshSnap.data() as CouponRecord;
-            const freshCheck = validateCouponForSubtotal(fresh, breakdown.effectiveSubtotal);
-            if (!freshCheck.valid) {
-              setAppliedCoupon(null);
-              return {
-                ok: false,
-                reason: `Coupon "${appliedCoupon.code}" cannot be applied: ${freshCheck.reason}`,
-              };
-            }
-            setAppliedCoupon(fresh);
-            return { ok: true, coupon: fresh };
-          })(),
-          (async (): Promise<RestaurantSettings> => {
-            try {
-              const sRef = doc(db, 'restaurant_settings', 'config');
-              let sSnap;
-              try {
-                sSnap = await withShortTimeout(getDocFromServer(sRef), 2800);
-              } catch {
-                sSnap = await withShortTimeout(getDoc(sRef), 1800);
-              }
-              if (sSnap.exists()) {
-                return {
-                  ...DEFAULT_SETTINGS,
-                  ...(sSnap.data() as Partial<RestaurantSettings>),
-                };
-              }
-            } catch {
-              // Fallback cleanly to active snapshot settings
-            }
-            return settings;
-          })(),
-          (async (): Promise<CheckoutChargeRecord[] | undefined> => {
-            try {
-              const chargesRef = collection(db, 'checkout_charges');
-              let chargesSnap;
-              try {
-                chargesSnap = await withShortTimeout(getDocsFromServer(chargesRef), 2800);
-              } catch {
-                chargesSnap = await withShortTimeout(getDocs(chargesRef), 1800);
-              }
-              if (chargesSnap.docs.length > 0) {
-                return chargesSnap.docs
-                  .map((d, idx) =>
-                    normalizeCheckoutCharge(
-                      { ...(d.data() as Record<string, unknown>), id: d.id },
-                      idx + 1
-                    )
-                  )
-                  .filter((c): c is CheckoutChargeRecord => c !== null)
-                  .sort((a, b) => a.displayOrder - b.displayOrder);
-              }
-            } catch {
-              // Fallback to active snapshot charges
-            }
-            return checkoutCharges;
-          })(),
-          (async (): Promise<DeliveryLocationRecord[]> => {
-            try {
-              const dlRef = collection(db, 'delivery_locations');
-              let dlSnap;
-              try {
-                dlSnap = await withShortTimeout(getDocsFromServer(dlRef), 2800);
-              } catch {
-                dlSnap = await withShortTimeout(getDocs(dlRef), 1800);
-              }
-              const parsedLocs = dlSnap.docs
-                .map((d, idx) =>
-                  normalizeDeliveryLocation(
-                    { ...(d.data() as Record<string, unknown>), id: d.id },
-                    idx + 1
-                  )
-                )
-                .filter((d): d is DeliveryLocationRecord => d !== null)
-                .sort((a, b) => a.displayOrder - b.displayOrder);
-              if (parsedLocs.length > 0) {
-                return parsedLocs;
-              }
-            } catch {
-              // Fallback cleanly to active snapshot delivery locations
-            }
-            return deliveryLocations;
-          })(),
-          (async (): Promise<DeliverySettingsRecord> => {
-            try {
-              const dsRef = doc(db, 'delivery_settings', 'config');
-              let dsSnap;
-              try {
-                dsSnap = await withShortTimeout(getDocFromServer(dsRef), 2800);
-              } catch {
-                dsSnap = await withShortTimeout(getDoc(dsRef), 1800);
-              }
-              if (dsSnap.exists()) {
-                return normalizeDeliverySettings(dsSnap.data() as Record<string, unknown>);
-              }
-            } catch {
-              // Fallback to active snapshot delivery settings
-            }
-            return deliverySettings;
-          })(),
-        ]);
-
       if (initTimeoutState.timedOut || initController.signal.aborted) return;
 
-      if (couponCheckResult.ok === false) {
-        stopInitTimerOnly();
-        setCheckoutError(couponCheckResult.reason);
-        releaseSubmitting();
-        return;
-      }
-
-      const verifiedCoupon = couponCheckResult.coupon;
-      const latestSettings = fetchedSettings;
+      // 1. Use live context snapshots locally; the server authoritatively re-verifies settings,
+      // charges, delivery coverage, coupons, stock, and pricing inside /api/create-order.
+      const verifiedCoupon = appliedCoupon;
+      const latestSettings = settings;
       const latestCharges =
-        fetchedCharges && fetchedCharges.length > 0
-          ? fetchedCharges
+        checkoutCharges && checkoutCharges.length > 0
+          ? checkoutCharges
           : latestSettings.checkoutChargesConfigured
             ? []
             : undefined;
-      const latestDeliveryLocations = fetchedLocations;
-      const latestDeliverySettings = fetchedDeliverySettings;
+      const latestDeliveryLocations = deliveryLocations;
+      const latestDeliverySettings = deliverySettings;
 
       if (latestSettings.isAcceptingOrders === false) {
         stopInitTimerOnly();
@@ -1750,7 +1629,11 @@ export function CheckoutPage() {
           ...(customerEmail ? { email: customerEmail } : {}),
         },
         theme: {
-          color: '#E88D14',
+          color:
+            typeof document !== 'undefined' &&
+            document.documentElement.dataset.seasonalWinter === 'true'
+              ? '#5BC8F5'
+              : '#E88D14',
         },
         handler: async (response: {
           razorpay_order_id: string;
@@ -1920,6 +1803,7 @@ export function CheckoutPage() {
         orderId,
         razorpayOrderId: rzpOrderData.razorpayOrderId,
         amountPaise: rzpOrderData.amount,
+        elapsedMs: Math.round(performance.now() - initStartedAt),
       });
 
       try {

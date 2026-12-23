@@ -5,6 +5,7 @@ import { Layout, LoadingScreen } from './components/Layout';
 import { ScrollToTop } from './components/ScrollToTop';
 import { WatermarkShield } from './components/WatermarkShield';
 import { AppProvider, useApp } from './context/AppContext';
+import { useSeasonalWinterTheme } from './lib/seasonalWinter';
 import { AccountPage } from './pages/AccountPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { CakesPage } from './pages/CakesPage';
@@ -22,7 +23,7 @@ import { SecurityCentrePage } from './pages/SecurityCentrePage';
 import { TermsAndConditionsPage } from './pages/TermsAndConditionsPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
 
-function AppRoutes() {
+function AppRoutes({ winterActive }: { winterActive: boolean }) {
   const { initialLoading, authReady } = useApp();
   const [welcomeDismissed, setWelcomeDismissed] = useState(false);
 
@@ -43,10 +44,14 @@ function AppRoutes() {
   return (
     <>
       {!welcomeDismissed && (
-        <LoadingScreen progressPercent={progressPercent} fadingOut={!initialLoading} />
+        <LoadingScreen
+          progressPercent={progressPercent}
+          fadingOut={!initialLoading}
+          winterActive={winterActive}
+        />
       )}
       {!initialLoading && (
-        <Layout>
+        <Layout winterActive={winterActive}>
           <Routes>
             <Route path="/" element={<HomePage />} />
             <Route path="/menu" element={<MenuPage />} />
@@ -76,13 +81,15 @@ function AppRoutes() {
 }
 
 export default function App() {
+  const winterActive = useSeasonalWinterTheme();
+
   return (
     <ErrorBoundary>
       <WatermarkShield />
       <AppProvider>
         <BrowserRouter>
           <ScrollToTop />
-          <AppRoutes />
+          <AppRoutes winterActive={winterActive} />
         </BrowserRouter>
       </AppProvider>
     </ErrorBoundary>

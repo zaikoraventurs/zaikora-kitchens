@@ -5,6 +5,13 @@ import { useApp } from '../context/AppContext';
 import { BRAND_NAME, BRAND_TAGLINE } from '../data/catalog';
 import { BrandLogo } from './BrandLogo';
 import { RestaurantClosedBanner } from './RestaurantClosedBanner';
+import { SeasonalSnowfall } from './SeasonalSnowfall';
+import {
+  SeasonalWinterScenery,
+  WinterFooterSnowCap,
+  WinterLoadingCardDecor,
+  WinterLoadingCardSnowCap,
+} from './SeasonalWinterScenery';
 import { MobileBottomNav } from './mobile/MobileBottomNav';
 import { MobileHeader } from './mobile/MobileHeader';
 import { MobileStickyCartBar } from './mobile/MobileStickyCartBar';
@@ -12,30 +19,58 @@ import { MobileStickyCartBar } from './mobile/MobileStickyCartBar';
 export function LoadingScreen({
   progressPercent = 55,
   fadingOut = false,
+  winterActive = false,
 }: {
   progressPercent?: number;
   fadingOut?: boolean;
+  winterActive?: boolean;
 }) {
   return (
     <div
       data-testid="plain-loading-screen"
-      className={`fixed inset-0 z-50 min-h-screen bg-[#0A0A0B] text-white flex flex-col items-center justify-center p-6 transition-opacity duration-300 ${
+      className={`zk-winter-loading-screen fixed inset-0 z-50 min-h-screen bg-[#0A0A0B] text-white flex flex-col items-center justify-center p-6 transition-opacity duration-300 ${
         fadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
-      <BrandLogo className="h-28 w-auto mb-6" />
-      <div className="w-40 h-1 bg-zinc-800 rounded-full overflow-hidden">
-        <div
-          className="h-full bg-[#E88D14] rounded-full transition-all duration-300"
-          style={{ width: `${Math.max(15, Math.min(100, progressPercent))}%` }}
-        />
+      {winterActive && (
+        <>
+          <SeasonalWinterScenery variant="loading" />
+          <SeasonalSnowfall zClass="z-[4]" densityScale={1.35} />
+          <WinterLoadingCardSnowCap />
+        </>
+      )}
+      <div
+        className={
+          winterActive
+            ? 'zk-winter-loading-card relative z-10 flex flex-col items-center justify-center px-10 py-11 sm:px-14 sm:py-12 rounded-[24px]'
+            : 'relative z-10 flex flex-col items-center justify-center'
+        }
+      >
+        {winterActive && <WinterLoadingCardDecor />}
+        <div className="zk-winter-logo-ring relative z-10 mb-6 flex items-center justify-center">
+          <BrandLogo className="h-28 w-auto" />
+        </div>
+        <div className="zk-winter-progress-track relative z-10 w-40 h-1 bg-zinc-800 rounded-full overflow-hidden">
+          <div
+            className="zk-winter-progress-bar h-full bg-[#E88D14] rounded-full transition-all duration-300"
+            style={{ width: `${Math.max(15, Math.min(100, progressPercent))}%` }}
+          />
+        </div>
+        <p className="zk-winter-tagline relative z-10 mt-4 text-xs tracking-widest text-zinc-400">
+          {BRAND_TAGLINE}
+        </p>
       </div>
-      <p className="mt-4 text-xs tracking-widest text-zinc-400">{BRAND_TAGLINE}</p>
     </div>
   );
 }
 
-export function Layout({ children }: { children: React.ReactNode }) {
+export function Layout({
+  children,
+  winterActive = false,
+}: {
+  children: React.ReactNode;
+  winterActive?: boolean;
+}) {
   const {
     totalCartItems,
     isCustomerAuthenticated,
@@ -85,6 +120,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-[#111113] relative">
+      {/* Photorealistic seasonal winter scenery & animated snowfall (customer routes only) */}
+      {winterActive && !isAdminRoute && (
+        <>
+          <SeasonalWinterScenery variant="page" />
+          <SeasonalSnowfall zClass="z-[25]" densityScale={1} />
+        </>
+      )}
+
       {/* Compact Mobile App Header (< 768px) */}
       <MobileHeader />
 
@@ -190,10 +233,20 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 relative z-20">
+      <main
+        className="flex-1 relative z-20"
+        data-winter-skip={isAdminRoute ? 'true' : undefined}
+      >
         {!isAdminRoute && <RestaurantClosedBanner />}
         {children}
       </main>
+
+      {/* Footer Snow Accumulation Cap (placed outside footer stacking context for seamless screen blending) */}
+      {winterActive && !isAdminRoute && (
+        <div className="relative h-0 overflow-visible pointer-events-none select-none z-[22]">
+          <WinterFooterSnowCap />
+        </div>
+      )}
 
       {/* Footer */}
       <footer
@@ -201,7 +254,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           isAdminRoute ? '' : 'pb-32 md:pb-0'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 grid grid-cols-1 md:grid-cols-4 gap-10">
+        <div className="relative z-20 max-w-7xl mx-auto px-4 sm:px-6 py-12 grid grid-cols-1 md:grid-cols-4 gap-10">
           <div className="md:col-span-1 space-y-4">
             <div
               onClick={handleFooterLogoTap}

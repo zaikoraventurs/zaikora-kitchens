@@ -2497,24 +2497,11 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/orders/prepare', async (req, res) => {
+    const prepareStartMs = Date.now();
     try {
     const user = await verifyRequestAuth(req);
     if (!user?.firebaseUid) {
       res.status(401).json({ error: 'Please sign in to submit an order.' });
-      return;
-    }
-
-    const openCheck = await checkRestaurantOpenFromFirestore({
-      projectId: firebaseConfig.projectId,
-      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
-      bearerToken: user.firebaseIdToken,
-    });
-    if (openCheck.ok === false) {
-      res.status(openCheck.status).json({
-        ok: false,
-        restaurantClosed: openCheck.closed,
-        error: openCheck.error,
-      });
       return;
     }
 
@@ -2570,33 +2557,9 @@ export function createApiApp(): express.Express {
         ? deliveryMode
         : undefined;
 
-    if (cleanDeliveryLocationId || cleanLegacyCommunity || cleanDeliveryMode || cleanFulfillment === 'collection') {
-      const coverage = await loadDeliveryCoverageFromFirestore({
-        projectId: firebaseConfig.projectId,
-        databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
-        bearerToken: user.firebaseIdToken,
-      });
-      const evalResult = evaluateDeliverySelection({
-        fulfillmentType: cleanFulfillment,
-        requestedLocationId: cleanDeliveryLocationId,
-        legacyCommunity:
-          cleanLegacyCommunity === 'brigade_eldorado' || cleanLegacyCommunity === 'outside_eldorado'
-            ? cleanLegacyCommunity
-            : undefined,
-        requestedMode: cleanDeliveryMode,
-        effectiveSubtotal: Number.MAX_SAFE_INTEGER,
-        locations: coverage.locations,
-        deliverySettings: coverage.settings,
-      });
-      if (!evalResult.eligible) {
-        res.status(400).json({
-          error:
-            evalResult.reason ||
-            'Selected delivery location or delivery option is currently unavailable.',
-        });
-        return;
-      }
-    }
+    const shouldCheckDelivery = Boolean(
+      cleanDeliveryLocationId || cleanLegacyCommunity || cleanDeliveryMode || cleanFulfillment === 'collection'
+    );
 
     const parsedItems = items
       .filter((it): it is {
@@ -2627,17 +2590,33 @@ export function createApiApp(): express.Express {
       items: parsedItems,
     });
 
-    // Return existing idempotent order cleanly before applying repeat/burst penalties
-    const existing = getIdempotentOrder(user.firebaseUid, idempotencyKey);
-    if (existing && existing.fingerprint === fingerprint) {
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+
+    // Fast-path: check in-memory idempotent replay & run independent Firestore reads in parallel
+    const memExisting = getIdempotentOrder(user.firebaseUid, idempotencyKey);
+    if (memExisting && memExisting.fingerprint === fingerprint) {
+      const openCheck = await checkRestaurantOpenFromFirestore({
+        projectId,
+        databaseId,
+        bearerToken: user.firebaseIdToken,
+      });
+      if (openCheck.ok === false) {
+        res.status(openCheck.status).json({
+          ok: false,
+          restaurantClosed: openCheck.closed,
+          error: openCheck.error,
+        });
+        return;
+      }
       res.json({
         ok: true,
         idempotentReplay: true,
         idempotencyKey,
-        orderId: existing.orderId,
-        paymentId: existing.paymentId,
-        razorpayOrderId: existing.razorpayOrderId || null,
-        status: existing.status,
+        orderId: memExisting.orderId,
+        paymentId: memExisting.paymentId,
+        razorpayOrderId: memExisting.razorpayOrderId || null,
+        status: memExisting.status,
         reviewFlagged: false,
         reviewFlagReason: '',
         suspiciousScore: 0,
@@ -2645,14 +2624,66 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const [openCheck, coverage, prepareSaToken, stockPrecheck] = await Promise.all([
+      checkRestaurantOpenFromFirestore({
+        projectId,
+        databaseId,
+        bearerToken: user.firebaseIdToken,
+      }),
+      shouldCheckDelivery
+        ? loadDeliveryCoverageFromFirestore({
+            projectId,
+            databaseId,
+            bearerToken: user.firebaseIdToken,
+          })
+        : Promise.resolve(null),
+      projectId ? getFirebaseServiceAccountAccessToken().catch(() => null) : Promise.resolve(null),
+      precheckOrderItemsInventoryFromFirestore({
+        projectId,
+        databaseId,
+        items: parsedItems,
+      }),
+    ]);
+
+    if (openCheck.ok === false) {
+      res.status(openCheck.status).json({
+        ok: false,
+        restaurantClosed: openCheck.closed,
+        error: openCheck.error,
+      });
+      return;
+    }
+
+    if (coverage) {
+      const evalResult = evaluateDeliverySelection({
+        fulfillmentType: cleanFulfillment,
+        requestedLocationId: cleanDeliveryLocationId,
+        legacyCommunity:
+          cleanLegacyCommunity === 'brigade_eldorado' || cleanLegacyCommunity === 'outside_eldorado'
+            ? cleanLegacyCommunity
+            : undefined,
+        requestedMode: cleanDeliveryMode,
+        effectiveSubtotal: Number.MAX_SAFE_INTEGER,
+        locations: coverage.locations,
+        deliverySettings: coverage.settings,
+      });
+      if (!evalResult.eligible) {
+        res.status(400).json({
+          error:
+            evalResult.reason ||
+            'Selected delivery location or delivery option is currently unavailable.',
+        });
+        return;
+      }
+    }
+
     // Serverless cold-start fallback: check customer's existing Firestore orders by idempotencyKey
-    if (firebaseConfig.projectId) {
-      const prepareSaToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
+    if (projectId) {
       const prepareToken = prepareSaToken || user.firebaseIdToken;
       if (prepareToken) {
         const customerOrdersQuery = await runFirestoreQuery({
-          projectId: firebaseConfig.projectId,
-          databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+          projectId,
+          databaseId,
           collectionId: 'orders',
           limit: 25,
           bearerToken: prepareToken,
@@ -2708,15 +2739,12 @@ export function createApiApp(): express.Express {
       }
     }
 
-    const stockPrecheck = await precheckOrderItemsInventoryFromFirestore({
-      projectId: firebaseConfig.projectId,
-      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
-      items: parsedItems,
-    });
     if (stockPrecheck.ok === false) {
       res.status(stockPrecheck.status).json({ error: stockPrecheck.error });
       return;
     }
+
+    console.info('[OrdersPrepare Timing]', { totalMs: Date.now() - prepareStartMs });
 
     const rateCheck = checkAndRecordCheckoutRateLimit(req, user.firebaseUid);
     if (!rateCheck.allowed) {
@@ -3914,11 +3942,23 @@ export function createApiApp(): express.Express {
         ? body.orderId
         : '';
 
-    const openCheck = await checkRestaurantOpenFromFirestore({
-      projectId: firebaseConfig.projectId,
-      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
-      bearerToken: user.firebaseIdToken,
-    });
+    const createStartMs = Date.now();
+    const hasCartItems = Array.isArray(body.items) && body.items.length > 0;
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+
+    // Skip duplicate restaurant_settings check when hasCartItems=true because
+    // computeTrustedOrderPricingFromFirestore verifies isAcceptingOrders in parallel with menu/charges.
+    const [openCheck, serviceAccountToken] = await Promise.all([
+      hasCartItems
+        ? Promise.resolve({ ok: true as const, open: true as const })
+        : checkRestaurantOpenFromFirestore({
+            projectId,
+            databaseId,
+            bearerToken: user.firebaseIdToken,
+          }),
+      getFirebaseServiceAccountAccessToken().catch(() => null),
+    ]);
     if (openCheck.ok === false) {
       res.status(openCheck.status).json({
         ok: false,
@@ -3954,11 +3994,6 @@ export function createApiApp(): express.Express {
     }
 
     const { keyId } = rzpConfig;
-    const projectId = firebaseConfig.projectId;
-    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-
-    const hasCartItems = Array.isArray(body.items) && body.items.length > 0;
-    const serviceAccountToken = await getFirebaseServiceAccountAccessToken().catch(() => null);
     const fsToken = serviceAccountToken || user.firebaseIdToken;
 
     let effectiveOrderId = requestedOrderId;
@@ -3967,9 +4002,22 @@ export function createApiApp(): express.Express {
         ? body.idempotencyKey.trim().slice(0, 128)
         : '';
 
-    // Determine whether orderId (or same idempotencyKey on serverless retry) already exists in Firestore
+    const freshlyPreparedOrder =
+      hasCartItems &&
+      cleanIdempotencyKey &&
+      (() => {
+        const idemp = getIdempotentOrder(user.firebaseUid, cleanIdempotencyKey);
+        return Boolean(
+          idemp &&
+            idemp.status === 'PREPARED' &&
+            (!effectiveOrderId || idemp.orderId === effectiveOrderId)
+        );
+      })();
+
+    // Determine whether orderId (or same idempotencyKey on serverless retry) already exists in Firestore.
+    // Skip guaranteed-404 GET for freshly prepared in-memory orders (currentDocument: { exists: false } guards races).
     let existingOrderDoc: Awaited<ReturnType<typeof fsGetDocument>> | null = null;
-    if (effectiveOrderId) {
+    if (effectiveOrderId && !freshlyPreparedOrder) {
       const expectedExisting = getExpectedOrderPayment(effectiveOrderId);
       if (expectedExisting && expectedExisting.customerUid !== user.firebaseUid) {
         res.status(403).json({ error: 'You are not authorized to pay for this order.' });
@@ -4100,6 +4148,7 @@ export function createApiApp(): express.Express {
           ? body.blockOrTower.trim().slice(0, 60)
           : undefined;
 
+      const pricingStartMs = Date.now();
       const pricingRes = await computeTrustedOrderPricingFromFirestore({
         req,
         bearerToken: fsToken,
@@ -4116,6 +4165,7 @@ export function createApiApp(): express.Express {
         couponAlreadyIncremented: false,
         orderIdForLogs: finalOrderId,
       });
+      const pricingMs = Date.now() - pricingStartMs;
 
       if (pricingRes.ok === false) {
         res.status(pricingRes.status).json({
@@ -4378,7 +4428,9 @@ export function createApiApp(): express.Express {
         }
       );
 
+      const draftStartMs = Date.now();
       let commitRes = await fsCommitWrites(fsToken, writes);
+      const draftCommitMs = Date.now() - draftStartMs;
       if (!commitRes.ok && !serviceAccountToken && commitRes.status === 403) {
         const writeTargets = writes
           .map((w) => {
@@ -4479,6 +4531,7 @@ export function createApiApp(): express.Express {
       updateIdempotentStatus(finalOrderId, { status: 'PAYMENT PENDING' });
 
       // Step 2: Only after the draft is safely persisted in Firestore, create the Razorpay order.
+      const rzpStartMs = Date.now();
       const rzpCreateRes = await createRazorpayOrderViaApi({
         amountPaise,
         currency: 'INR',
@@ -4489,6 +4542,7 @@ export function createApiApp(): express.Express {
           ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
         },
       });
+      const rzpOrderMs = Date.now() - rzpStartMs;
 
       if (rzpCreateRes.ok === false) {
         logSecurityEvent({
@@ -4571,6 +4625,13 @@ export function createApiApp(): express.Express {
         actionTaken: `Saved draft order ${finalOrderId} (₹${pricing.finalAmount}) and created Razorpay order ${rzpData.id}`,
         result: 'Success',
         suspicious: false,
+      });
+
+      console.info('[CreateOrder Timing]', {
+        pricingMs,
+        draftCommitMs,
+        rzpOrderMs,
+        totalMs: Date.now() - createStartMs,
       });
 
       res.json({

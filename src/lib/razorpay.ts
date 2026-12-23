@@ -230,6 +230,41 @@ function raceWithAbortSignal(
   });
 }
 
+let sdkWarmUpStarted = false;
+let apiWarmUpPromise: Promise<void> | null = null;
+
+/**
+ * Eagerly preloads the Razorpay Standard Checkout SDK on Cart/Checkout mount
+ * so `window.Razorpay` is ready before the customer clicks Pay.
+ */
+export function warmUpRazorpaySdk(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (typeof window.Razorpay === 'function') return;
+  if (sdkWarmUpStarted && inflightScriptPromise) return;
+  sdkWarmUpStarted = true;
+  void loadRazorpayScript(RAZORPAY_SCRIPT_LOAD_TIMEOUT_MS).catch(() => {
+    // Next click will cleanly retry with a fresh script element
+    sdkWarmUpStarted = false;
+  });
+}
+
+/**
+ * Fires a lightweight non-blocking ping to wake serverless payment functions
+ * when entering checkout so cold starts happen while the user reviews details.
+ */
+export function warmUpPaymentApi(): void {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+  if (apiWarmUpPromise) return;
+  apiWarmUpPromise = fetchWithTimeout('/api/config/status', { method: 'GET', cache: 'no-store' }, 4500)
+    .then(() => undefined)
+    .catch(() => undefined)
+    .finally(() => {
+      window.setTimeout(() => {
+        apiWarmUpPromise = null;
+      }, 30_000);
+    });
+}
+
 export async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit = {},

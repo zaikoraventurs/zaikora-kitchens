@@ -1606,7 +1606,7 @@ export async function initiateRazorpayFullRefund(params: {
   const authToken = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
 
   try {
-    const res = await fetch(
+    const res = await fetchWithServerTimeout(
       `https://api.razorpay.com/v1/payments/${encodeURIComponent(params.razorpayPaymentId)}/refund`,
       {
         method: 'POST',
@@ -1623,7 +1623,8 @@ export async function initiateRazorpayFullRefund(params: {
             rejectedBy: params.adminUid,
           },
         }),
-      }
+      },
+      8500
     );
 
     const data = (await res.json()) as {
@@ -1689,12 +1690,13 @@ export async function fetchRazorpayRefundStatus(refundId: string): Promise<
 
   const authToken = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
   try {
-    const res = await fetch(
+    const res = await fetchWithServerTimeout(
       `https://api.razorpay.com/v1/refunds/${encodeURIComponent(refundId)}`,
       {
         method: 'GET',
         headers: { Authorization: `Basic ${authToken}` },
-      }
+      },
+      8500
     );
     const data = (await res.json()) as {
       id?: string;

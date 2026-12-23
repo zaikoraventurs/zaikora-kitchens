@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { doc, getDoc, getDocFromServer } from 'firebase/firestore';
 import { ArrowRight, Minus, Plus, ShoppingBag, Tag, Trash2 } from 'lucide-react';
@@ -30,6 +30,7 @@ import {
   validateCouponForSubtotal,
   validatePreOrderDeliveryDate,
 } from '../lib/pricing';
+import { warmUpRazorpaySdk } from '../lib/razorpay';
 import type { CouponRecord } from '../types';
 
 export function CartPage() {
@@ -55,6 +56,12 @@ export function CartPage() {
   const [couponMessage, setCouponMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
+
+  useEffect(() => {
+    if (cart.length > 0) {
+      warmUpRazorpaySdk();
+    }
+  }, [cart.length]);
 
   const breakdown = calculatePriceBreakdown(
     cart,
