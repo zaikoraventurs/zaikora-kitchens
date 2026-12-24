@@ -575,6 +575,15 @@ export function CartPage() {
                 </span>
               </div>
 
+              {breakdown.festiveDiscountAmount + breakdown.couponDiscount > 0 && (
+                <div className="flex items-center justify-between rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-bold text-emerald-800">
+                  <span>Total Savings</span>
+                  <span className="font-mono tabular-nums">
+                    {formatRupees(breakdown.festiveDiscountAmount + breakdown.couponDiscount)}
+                  </span>
+                </div>
+              )}
+
               <p className="text-xs text-zinc-500">
                 No minimum order threshold. {prepEstimate.breakdownNote}.
               </p>

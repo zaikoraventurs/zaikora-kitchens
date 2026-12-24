@@ -690,6 +690,33 @@ function unwrapRestFsFields(fields?: Record<string, RestFsVal>): Record<string, 
   return out;
 }
 
+function formatFirestoreRestError(status: number, rawText: string): string {
+  const trimmed = (rawText || '').trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: { code?: number; status?: string; message?: string };
+      };
+      if (parsed?.error && typeof parsed.error === 'object') {
+        const code = typeof parsed.error.code === 'number' ? parsed.error.code : status;
+        const errStatus = typeof parsed.error.status === 'string' ? parsed.error.status.trim() : '';
+        const message =
+          typeof parsed.error.message === 'string'
+            ? parsed.error.message.replace(/\s+/g, ' ').trim()
+            : '';
+        return `${code}${errStatus ? ` ${errStatus}` : ''}${message ? `: ${message}` : ''}`.slice(
+          0,
+          260
+        );
+      }
+    } catch {
+      // Fall back to flattened text
+    }
+    return trimmed.replace(/\s+/g, ' ').slice(0, 260);
+  }
+  return `HTTP ${status} Firestore error`;
+}
+
 async function fsGetDocument(bearerToken: string, relativePath: string): Promise<{
   ok: boolean;
   status: number;
@@ -713,7 +740,12 @@ async function fsGetDocument(bearerToken: string, relativePath: string): Promise
     );
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      return { ok: false, status: res.status, data: {}, error: errText.slice(0, 200) };
+      return {
+        ok: false,
+        status: res.status,
+        data: {},
+        error: formatFirestoreRestError(res.status, errText),
+      };
     }
     const json = (await res.json()) as {
       fields?: Record<string, RestFsVal>;
@@ -730,7 +762,7 @@ async function fsGetDocument(bearerToken: string, relativePath: string): Promise
       ok: false,
       status: 504,
       data: {},
-      error: err instanceof Error ? err.message.slice(0, 200) : 'Firestore read timed out.',
+      error: err instanceof Error ? err.message.replace(/\s+/g, ' ').slice(0, 200) : 'Firestore read timed out.',
     };
   }
 }
@@ -758,14 +790,18 @@ async function fsCommitWrites(
     );
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      return { ok: false, status: res.status, error: errText.slice(0, 220) };
+      return {
+        ok: false,
+        status: res.status,
+        error: formatFirestoreRestError(res.status, errText),
+      };
     }
     return { ok: true, status: 200 };
   } catch (err) {
     return {
       ok: false,
       status: 504,
-      error: err instanceof Error ? err.message.slice(0, 220) : 'Firestore write timed out.',
+      error: err instanceof Error ? err.message.replace(/\s+/g, ' ').slice(0, 220) : 'Firestore write timed out.',
     };
   }
 }

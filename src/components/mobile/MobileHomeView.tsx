@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Cake, Clock, MapPin, Minus, Plus, Search, X } from 'lucide-react';
 import { AdvertisingPartnersSection } from '../AdvertisingPartnersSection';
 import { FoodImage, SiteMediaDisplay } from '../BrandLogo';
+import { FestiveOfferBanner } from '../FestiveOfferBanner';
 import { FssaiLicenceSection } from '../FssaiLicenceSection';
 import { QualityPhilosophySection } from '../QualityPhilosophySection';
 import { StockNoticeBanner } from '../StockNoticeBanner';
@@ -86,6 +87,7 @@ export function MobileHomeView() {
     addToCart,
     updateCartQuantity,
     settings,
+    automaticOffer,
     siteMedia,
     resolveSectionMedia,
     resolveCategoryImage,
@@ -133,6 +135,7 @@ export function MobileHomeView() {
 
   return (
     <div className="md:hidden px-3.5 pt-3 pb-6 space-y-5">
+      <FestiveOfferBanner offer={automaticOffer} compact />
       <StockNoticeBanner compact />
       {/* B. Compact Expanded Delivery & Collection Strip */}
       <section

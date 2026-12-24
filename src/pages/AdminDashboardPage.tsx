@@ -5197,6 +5197,11 @@ export function AdminDashboardPage() {
                                           • <span className="font-mono">{o.orderId}</span> —{' '}
                                           {formatRupees(o.finalAmount)} ({o.status} · Payment:{' '}
                                           {o.paymentStatus})
+                                          {'festiveDiscountAmount' in o && Number(o.festiveDiscountAmount || 0) > 0 && (
+                                            <span className="ml-1.5 text-emerald-700 font-semibold">
+                                              · Offer −{formatRupees(Number(o.festiveDiscountAmount || 0))}
+                                            </span>
+                                          )}
                                           {o.archived && (
                                             <span className="ml-1.5 px-1.5 py-0.5 rounded bg-zinc-200 text-zinc-700 text-[10px] font-semibold">
                                               Archived

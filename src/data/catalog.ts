@@ -567,17 +567,18 @@ export const DEFAULT_SETTINGS: RestaurantSettings = {
 
 export const DEFAULT_AUTOMATIC_OFFER: AutomaticOfferConfig = {
   id: 'festive_savings',
-  name: 'Festive Savings Offer',
+  name: 'Christmas & Moonlight Special Offer',
   enabled: true,
-  startDate: '2026-12-16',
-  endDate: '2027-01-01',
+  startDate: '2026-12-23',
+  endDate: '2026-12-25',
   allowCouponStacking: false,
   freeChargesEnabled: false,
   freeChargesThreshold: 1000,
-  bannerMessage: 'No coupon required. Automatic savings on every eligible order.',
-  unlockedTopMessage: "Congratulations! You've unlocked maximum festive savings on your order.",
+  bannerMessage: 'No coupon required. Discount applied automatically.',
+  unlockedTopMessage:
+    'Congratulations! Flat 10% OFF applied automatically to your food subtotal.',
   tiers: [
-    { id: 'tier_2000', minSubtotal: 2000, discountPercent: 5, label: 'Unlock 5% OFF' },
+    { id: 'tier_300', minSubtotal: 300, discountPercent: 10, label: 'Unlock 10% OFF' },
   ],
 };
 

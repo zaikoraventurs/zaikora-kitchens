@@ -189,6 +189,57 @@ export function isOfferActiveInIST(
   return nowMs >= startMs && nowMs <= endMs;
 }
 
+export function getOfferNextBoundaryMs(
+  offer?: AutomaticOfferConfig | null,
+  nowMs: number = Date.now()
+): number | null {
+  if (!offer || !offer.enabled) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(offer.startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(offer.endDate)) {
+    return null;
+  }
+  const startMs = Date.parse(`${offer.startDate}T00:00:00.000+05:30`);
+  const endMs = Date.parse(`${offer.endDate}T23:59:59.999+05:30`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+    return null;
+  }
+  if (nowMs < startMs) return startMs;
+  if (nowMs <= endMs) return endMs + 1;
+  return null;
+}
+
+function getOrdinalDay(day: number): string {
+  const mod100 = day % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${day}th`;
+  switch (day % 10) {
+    case 1:
+      return `${day}st`;
+    case 2:
+      return `${day}nd`;
+    case 3:
+      return `${day}rd`;
+    default:
+      return `${day}th`;
+  }
+}
+
+export function formatOfferExpiryShort(dateStr?: string): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
+    return '';
+  }
+  const [y, m, d] = dateStr.trim().split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    return '';
+  }
+  const monthName = dt.toLocaleDateString('en-IN', { timeZone: 'UTC', month: 'long' });
+  return `${getOrdinalDay(d)} ${monthName}`;
+}
+
 export function evaluateAutomaticOffer(
   effectiveSubtotal: number,
   offer?: AutomaticOfferConfig | null,
@@ -265,7 +316,11 @@ export function evaluateAutomaticOffer(
 
   let message = '';
   if (!activeTier && nextTier) {
-    message = `Add items worth ${formatRupees(remainingToNextTier)} more to unlock ${nextTier.discountPercent}% OFF!`;
+    const thresholdText =
+      nextTier.minSubtotal > 1
+        ? `on food orders above ${formatRupees(nextTier.minSubtotal - 1)}`
+        : '';
+    message = `Add items worth ${formatRupees(remainingToNextTier)} more to unlock ${nextTier.discountPercent}% OFF${thresholdText ? ` ${thresholdText}` : ''}!`;
   } else if (activeTier && nextTier) {
     const just = remainingToNextTier <= 300 ? 'just ' : '';
     message =
@@ -275,7 +330,7 @@ export function evaluateAutomaticOffer(
   } else if (activeTier && !nextTier) {
     message =
       offer.unlockedTopMessage ||
-      `Congratulations! You've unlocked ${activeTier.discountPercent}% OFF on your order.`;
+      `Congratulations! You've unlocked ${activeTier.discountPercent}% OFF on your food subtotal.`;
   }
 
   return {

@@ -1643,6 +1643,15 @@ export function MobileCheckoutView({
                   </span>
                 </div>
 
+                {breakdown.festiveDiscountAmount + breakdown.couponDiscount > 0 && (
+                  <div className="flex items-center justify-between rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-bold text-emerald-800">
+                    <span>Total Savings</span>
+                    <span className="font-mono tabular-nums">
+                      {formatRupees(breakdown.festiveDiscountAmount + breakdown.couponDiscount)}
+                    </span>
+                  </div>
+                )}
+
                 <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-lg flex items-start gap-2 text-[11px] text-zinc-700">
                   <Clock className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
                   <div className="space-y-1">

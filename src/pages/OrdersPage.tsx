@@ -182,6 +182,11 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      {(order.festiveDiscountAmount || 0) > 0 && (
+                        <p className="text-[11px] font-semibold text-emerald-700">
+                          {order.festiveOfferName || 'Christmas & Moonlight Special Offer'} ({order.festiveDiscountPercent || 0}% OFF): −{formatRupees(order.festiveDiscountAmount || 0)}
+                        </p>
+                      )}
                       {order.hasPreOrderItems && order.preOrderDatesSummary && (
                         <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 inline-block">
                           Pre-order Delivery: {order.preOrderDatesSummary}
@@ -406,6 +411,11 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      {(order.festiveDiscountAmount || 0) > 0 && (
+                        <p className="text-[11px] font-semibold text-emerald-700">
+                          {order.festiveOfferName || 'Christmas & Moonlight Special Offer'} ({order.festiveDiscountPercent || 0}% OFF): −{formatRupees(order.festiveDiscountAmount || 0)}
+                        </p>
+                      )}
                       {order.hasPreOrderItems && order.preOrderDatesSummary && (
                         <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 inline-block">
                           Pre-order Delivery: {order.preOrderDatesSummary}

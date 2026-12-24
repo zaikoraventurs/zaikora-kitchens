@@ -1,5 +1,6 @@
+import { useEffect, useState } from 'react';
 import { CheckCircle2, Gift, Sparkles } from 'lucide-react';
-import { evaluateAutomaticOffer, formatRupees } from '../lib/pricing';
+import { evaluateAutomaticOffer, formatRupees, getOfferNextBoundaryMs } from '../lib/pricing';
 import type { AutomaticOfferConfig } from '../types';
 
 interface FestiveOfferProgressBarProps {
@@ -9,13 +10,28 @@ interface FestiveOfferProgressBarProps {
   className?: string;
 }
 
+const MAX_TIMEOUT_MS = 2_147_000_000;
+
 export function FestiveOfferProgressBar({
   effectiveSubtotal,
   offer,
   compact = false,
   className = '',
 }: FestiveOfferProgressBarProps) {
-  const evaluation = evaluateAutomaticOffer(effectiveSubtotal, offer);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const nextBoundary = getOfferNextBoundaryMs(offer, Date.now());
+    if (nextBoundary === null) return;
+    const delay = Math.max(0, nextBoundary - Date.now());
+    if (delay > MAX_TIMEOUT_MS) return;
+    const timer = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, delay + 50);
+    return () => window.clearTimeout(timer);
+  }, [offer, nowMs]);
+
+  const evaluation = evaluateAutomaticOffer(effectiveSubtotal, offer, nowMs);
   const showOffer = evaluation.isActive && evaluation.sortedTiers.length > 0;
 
   if (!showOffer) {

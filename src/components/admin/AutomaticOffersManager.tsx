@@ -93,7 +93,7 @@ export function AutomaticOffersManager({
       ...DEFAULT_AUTOMATIC_OFFER,
       tiers: DEFAULT_AUTOMATIC_OFFER.tiers.map((t) => ({ ...t })),
     });
-    setMessage('Loaded default Festive Savings Offer settings. Click Save to apply.');
+    setMessage('Loaded default Christmas & Moonlight Special Offer settings. Click Save to apply.');
     setError(null);
   };
 

@@ -8,6 +8,7 @@ import {
   preloadHeroImage,
 } from '../components/BrandLogo';
 import { AdvertisingPartnersSection } from '../components/AdvertisingPartnersSection';
+import { FestiveOfferBanner } from '../components/FestiveOfferBanner';
 import { FssaiLicenceSection } from '../components/FssaiLicenceSection';
 import { QualityPhilosophySection } from '../components/QualityPhilosophySection';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
@@ -31,6 +32,7 @@ export function HomePage() {
     addToCart,
     updateCartQuantity,
     settings,
+    automaticOffer,
     siteMedia,
     resolveSectionMedia,
     resolveCategoryImage,
@@ -172,6 +174,9 @@ export function HomePage() {
 
       {/* Signature Dishes Grid */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 py-14">
+        <div className="mb-6">
+          <FestiveOfferBanner offer={automaticOffer} />
+        </div>
         <div className="mb-6">
           <StockNoticeBanner />
         </div>

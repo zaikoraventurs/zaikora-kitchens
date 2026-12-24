@@ -723,6 +723,32 @@ export function TrackOrderPage() {
               </div>
 
               <div className="pt-2 border-t border-zinc-200 space-y-1 text-xs">
+                <div className="flex justify-between text-zinc-700 font-medium">
+                  <span>Food Subtotal</span>
+                  <span className="font-mono tabular-nums">
+                    {formatRupees(
+                      Math.max(0, trackedOrder.displayedSubtotal - trackedOrder.autoDiscountTotal)
+                    )}
+                  </span>
+                </div>
+                {(trackedOrder.festiveDiscountAmount || 0) > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-semibold">
+                    <span>
+                      {trackedOrder.festiveOfferName || 'Christmas & Moonlight Special Offer'} ({trackedOrder.festiveDiscountPercent || 0}% OFF)
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      −{formatRupees(trackedOrder.festiveDiscountAmount || 0)}
+                    </span>
+                  </div>
+                )}
+                {trackedOrder.couponDiscount > 0 && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Coupon ({trackedOrder.couponCode})</span>
+                    <span className="font-mono tabular-nums">
+                      −{formatRupees(trackedOrder.couponDiscount)}
+                    </span>
+                  </div>
+                )}
                 {Array.isArray(trackedOrder.appliedCharges) && trackedOrder.appliedCharges.length > 0 ? (
                   trackedOrder.appliedCharges.map((charge) => (
                     <div key={charge.id} className="flex justify-between text-zinc-600">
@@ -753,6 +779,16 @@ export function TrackOrderPage() {
                     {formatRupees(trackedOrder.finalAmount)}
                   </span>
                 </div>
+                {(trackedOrder.festiveDiscountAmount || 0) + trackedOrder.couponDiscount > 0 && (
+                  <div className="flex justify-between rounded-md bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800">
+                    <span>Total Savings</span>
+                    <span className="font-mono tabular-nums">
+                      {formatRupees(
+                        (trackedOrder.festiveDiscountAmount || 0) + trackedOrder.couponDiscount
+                      )}
+                    </span>
+                  </div>
+                )}
               </div>
               <p className="text-[11px] text-zinc-500 pt-1">
                 Need help with cancellation or refunds?{' '}
@@ -1271,6 +1307,16 @@ export function TrackOrderPage() {
                     {formatRupees(trackedOrder.finalAmount)}
                   </span>
                 </div>
+                {(trackedOrder.festiveDiscountAmount || 0) + trackedOrder.couponDiscount > 0 && (
+                  <div className="flex justify-between rounded-md bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs font-bold text-emerald-800">
+                    <span>Total Savings</span>
+                    <span className="font-mono tabular-nums">
+                      {formatRupees(
+                        (trackedOrder.festiveDiscountAmount || 0) + trackedOrder.couponDiscount
+                      )}
+                    </span>
+                  </div>
+                )}
               </div>
               <p className="text-xs text-zinc-500 pt-1">
                 Cancellations &amp; refunds are governed by our{' '}
