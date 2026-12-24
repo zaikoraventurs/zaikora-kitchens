@@ -8,6 +8,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -54,9 +55,12 @@ import {
   UtensilsCrossed,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
   XCircle,
 } from 'lucide-react';
 import { BrandLogo, FoodImage } from '../components/BrandLogo';
+import { AdminWakeLockControl } from '../components/admin/AdminWakeLockControl';
 import { AdvertisementManagementTab } from '../components/admin/AdvertisementManagementTab';
 import { AutomaticOffersManager } from '../components/admin/AutomaticOffersManager';
 import { CheckoutChargesManager } from '../components/admin/CheckoutChargesManager';
@@ -81,11 +85,13 @@ import {
   isOrderCompletedOrClosed,
   isOrderPendingAdminApproval,
 } from '../data/catalog';
+import { useAdminScreenWakeLock } from '../hooks/useAdminScreenWakeLock';
 import { useNewOrderAlert } from '../hooks/useNewOrderAlert';
 import { buildUnexpectedApiResponseError, parseApiResponse } from '../lib/api';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { getInventoryStatusMeta, stripUndefinedFields } from '../lib/inventory';
 import { uploadMediaToFirebaseStorage } from '../lib/mediaStorage';
+import { suspendAlertAudio } from '../lib/orderAlertAudio';
 import {
   PREP_TIME_PRESETS,
   formatPrepTimeLabel,
@@ -203,9 +209,45 @@ export function AdminDashboardPage() {
   const [updatingStatusOrderIds, setUpdatingStatusOrderIds] = useState<Record<string, string | null>>({});
   const [orderStatusError, setOrderStatusError] = useState<{ orderId: string; message: string } | null>(null);
 
+  const userUid = user?.uid ?? null;
+  const getAdminApiAuthHeadersRef = useRef(getAdminApiAuthHeaders);
+  getAdminApiAuthHeadersRef.current = getAdminApiAuthHeaders;
+
+  const requestedOrderItemsRef = useRef<Set<string>>(new Set());
+  const timersRef = useRef<Set<number>>(new Set());
+
+  const scheduleTimeout = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      timersRef.current.delete(id);
+      fn();
+    }, ms);
+    timersRef.current.add(id);
+    return id;
+  };
+
+  useEffect(() => {
+    const activeTimers = timersRef.current;
+    return () => {
+      for (const id of activeTimers) {
+        window.clearTimeout(id);
+      }
+      activeTimers.clear();
+    };
+  }, []);
+
+  const wakeLock = useAdminScreenWakeLock(isAdmin);
+
+  const handleAdminLogout = async () => {
+    await wakeLock.releaseWakeLock('');
+    await suspendAlertAudio();
+    await lockAdminSession();
+  };
+
   const {
     allOrders,
     unacceptedOrders,
+    unacknowledgedOrders,
+    acknowledgedOrderIds,
     unacceptedOrderItems,
     acceptingOrderIds,
     rejectingOrderIds,
@@ -215,8 +257,13 @@ export function AdminDashboardPage() {
     clearOrderActionError,
     soundState,
     notifPermission,
+    connectionState,
+    missedOrdersFoundCount,
     enableSound: handleEnableSound,
     requestNotifications: handleRequestNotifications,
+    acknowledgeOrder,
+    acknowledgeAllOrders,
+    checkMissedOrdersNow,
     acceptOrder: handleAcceptOrder,
     rejectOrder: handleRejectOrder,
     syncRefundStatus: handleSyncRefundStatus,
@@ -227,7 +274,7 @@ export function AdminDashboardPage() {
     getAdminApiAuthHeaders,
     onOrderAccepted: (orderId) => {
       setActionMsg(`Order ${orderId} confirmed and customer notified.`);
-      setTimeout(() => setActionMsg(''), 5000);
+      scheduleTimeout(() => setActionMsg(''), 5000);
     },
     onOrderRejected: (orderId, result) => {
       setRejectTargetOrderId(null);
@@ -237,7 +284,7 @@ export function AdminDashboardPage() {
           ? `Order ${orderId} rejected. Razorpay refund ${result.refundId} status: ${result.refundStatus || result.status}.`
           : `Order ${orderId} rejected.`
       );
-      setTimeout(() => setActionMsg(''), 6000);
+      scheduleTimeout(() => setActionMsg(''), 6000);
     },
   });
 
@@ -526,10 +573,20 @@ export function AdminDashboardPage() {
   }, [settings]);
 
   useEffect(() => {
-    if (!user || !isOperationalAdmin) return;
+    if (!userUid || !isOperationalAdmin) {
+      setAllPayments([]);
+      setAllCoupons([]);
+      setAllCustomers([]);
+      setAllPhoneAccounts([]);
+      setAllAdmins([]);
+      setAllOrderArchives([]);
+      requestedOrderItemsRef.current.clear();
+      return;
+    }
 
     let cancelled = false;
-    getAdminApiAuthHeaders()
+    getAdminApiAuthHeadersRef
+      .current()
       .then((headers) =>
         fetch('/api/security/overview', { credentials: 'include', headers })
       )
@@ -548,37 +605,37 @@ export function AdminDashboardPage() {
       });
 
     const unsubPayments = onSnapshot(
-      query(collection(db, 'payments'), orderBy('createdAt', 'desc')),
+      query(collection(db, 'payments'), orderBy('createdAt', 'desc'), limit(250)),
       (snap) => setAllPayments(snap.docs.map((d) => d.data() as PaymentRecord)),
       (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
     );
 
     const unsubCoupons = onSnapshot(
-      collection(db, 'coupons'),
+      query(collection(db, 'coupons'), limit(100)),
       (snap) => setAllCoupons(snap.docs.map((d) => d.data() as CouponRecord)),
       (err) => handleFirestoreError(err, OperationType.LIST, 'coupons')
     );
 
     const unsubCustomers = onSnapshot(
-      collection(db, 'customers'),
+      query(collection(db, 'customers'), limit(250)),
       (snap) => setAllCustomers(snap.docs.map((d) => d.data() as CustomerProfile)),
       (err) => handleFirestoreError(err, OperationType.LIST, 'customers')
     );
 
     const unsubPhoneAccounts = onSnapshot(
-      collection(db, 'phone_accounts'),
+      query(collection(db, 'phone_accounts'), limit(250)),
       (snap) => setAllPhoneAccounts(snap.docs.map((d) => d.data() as PhoneAccountRecord)),
       (err) => handleFirestoreError(err, OperationType.LIST, 'phone_accounts')
     );
 
     const unsubAdmins = onSnapshot(
-      collection(db, 'admins'),
+      query(collection(db, 'admins'), limit(50)),
       (snap) => setAllAdmins(snap.docs.map((d) => d.data() as AdminUserRecord)),
       (err) => handleFirestoreError(err, OperationType.LIST, 'admins')
     );
 
     const unsubArchives = onSnapshot(
-      collection(db, 'customer_history_archives'),
+      query(collection(db, 'customer_history_archives'), limit(200)),
       (snap) => setAllOrderArchives(snap.docs.map((d) => d.data() as CustomerHistoryArchiveRecord)),
       (err) => handleFirestoreError(err, OperationType.LIST, 'customer_history_archives')
     );
@@ -592,28 +649,56 @@ export function AdminDashboardPage() {
       unsubAdmins();
       unsubArchives();
     };
-  }, [user, isOperationalAdmin, getAdminApiAuthHeaders]);
+  }, [userUid, isOperationalAdmin]);
 
-  // Fetch itemized order lines when inspecting Orders tab
+  // Fetch itemized order lines once per order when inspecting Orders tab (prevents O(N^2) re-fetch storms)
   useEffect(() => {
-    if (!user || !isOperationalAdmin || activeTab !== 'orders' || allOrders.length === 0) return;
-    let cancelled = false;
-    for (const o of allOrders.slice(0, 40)) {
-      if (orderItemsCache[o.orderId] || unacceptedOrderItems[o.orderId]) continue;
-      getDocs(collection(db, 'orders', o.orderId, 'items'))
-        .then((snap) => {
-          if (cancelled) return;
-          const rows = snap.docs.map((d) => d.data() as OrderItemRecord);
-          setOrderItemsCache((prev) => ({ ...prev, [o.orderId]: rows }));
-        })
-        .catch(() => {
-          // Non-blocking fallback to itemsPreview
-        });
+    if (!userUid || !isOperationalAdmin || activeTab !== 'orders' || allOrders.length === 0) return;
+
+    const toFetch = allOrders
+      .slice(0, 40)
+      .filter(
+        (o) =>
+          !requestedOrderItemsRef.current.has(o.orderId) &&
+          !unacceptedOrderItems[o.orderId]
+      )
+      .slice(0, 20);
+
+    if (toFetch.length === 0) return;
+    for (const o of toFetch) {
+      requestedOrderItemsRef.current.add(o.orderId);
     }
+
+    let cancelled = false;
+    Promise.allSettled(
+      toFetch.map(async (o) => {
+        const snap = await getDocs(collection(db, 'orders', o.orderId, 'items'));
+        return {
+          orderId: o.orderId,
+          rows: snap.docs.map((d) => d.data() as OrderItemRecord),
+        };
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      const updates: Record<string, OrderItemRecord[]> = {};
+      let count = 0;
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          updates[r.value.orderId] = r.value.rows;
+          count += 1;
+        }
+      }
+      if (count > 0) {
+        setOrderItemsCache((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
     return () => {
       cancelled = true;
     };
-  }, [user, isOperationalAdmin, activeTab, allOrders, orderItemsCache, unacceptedOrderItems]);
+    // Intentionally exclude cache state so resolving items never retriggers or cancels sibling reads
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userUid, isOperationalAdmin, activeTab, allOrders]);
 
   const activeOrders = useMemo(
     () =>
@@ -716,7 +801,7 @@ export function AdminDashboardPage() {
 
   const showNotice = (msg: string) => {
     setActionMsg(msg);
-    setTimeout(() => setActionMsg(''), 4000);
+    scheduleTimeout(() => setActionMsg(''), 4000);
   };
 
   const recordAdminAudit = async (action: string, target: string, details: string) => {
@@ -2490,14 +2575,23 @@ export function AdminDashboardPage() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={lockAdminSession}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-red-400 hover:text-red-300 transition-colors text-xs font-semibold self-start sm:self-auto"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Logout</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <AdminWakeLockControl
+              enabled={wakeLock.enabled}
+              status={wakeLock.status}
+              statusLabel={wakeLock.statusLabel}
+              reason={wakeLock.reason}
+              onToggle={wakeLock.toggleEnabled}
+            />
+            <button
+              type="button"
+              onClick={handleAdminLogout}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-red-400 hover:text-red-300 transition-colors text-xs font-semibold"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Logout</span>
+            </button>
+          </div>
         </div>
 
         <BusinessAccountsModule
@@ -2534,82 +2628,119 @@ export function AdminDashboardPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <button
-            type="button"
-            onClick={handleEnableSound}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
-              soundState === 'running'
-                ? 'border-emerald-700 bg-emerald-950/60 text-emerald-300'
-                : soundState === 'blocked'
-                ? 'border-red-500 bg-red-950 text-red-200 hover:bg-red-900'
-                : 'border-amber-600 bg-amber-950/60 text-amber-200 hover:bg-amber-900/70'
-            }`}
-          >
-            {soundState === 'running' ? (
-              <Volume2 className="w-3.5 h-3.5" />
-            ) : (
-              <VolumeX className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {soundState === 'running'
-                ? 'Bell Sound Active'
-                : soundState === 'blocked'
-                ? 'Sound Blocked — Enable Sound'
-                : 'Enable Sound'}
-            </span>
-          </button>
+        <div className="flex flex-col items-start lg:items-end gap-2.5 text-xs">
+          <AdminWakeLockControl
+            enabled={wakeLock.enabled}
+            status={wakeLock.status}
+            statusLabel={wakeLock.statusLabel}
+            reason={wakeLock.reason}
+            onToggle={wakeLock.toggleEnabled}
+          />
 
-          {notifPermission === 'default' && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <button
               type="button"
-              onClick={handleRequestNotifications}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-[#E88D14] hover:text-[#E88D14] transition-colors font-semibold"
+              onClick={handleEnableSound}
+              data-testid="admin-enable-sound-btn"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
+                soundState === 'running'
+                  ? 'border-emerald-700 bg-emerald-950/60 text-emerald-300'
+                  : soundState === 'blocked'
+                  ? 'border-red-500 bg-red-950 text-red-200 hover:bg-red-900'
+                  : soundState === 'unsupported'
+                  ? 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                  : 'border-amber-600 bg-amber-950/60 text-amber-200 hover:bg-amber-900/70'
+              }`}
             >
-              <Bell className="w-3.5 h-3.5" />
-              <span>Enable Browser Alerts</span>
+              {soundState === 'running' ? (
+                <Volume2 className="w-3.5 h-3.5" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {soundState === 'running'
+                  ? 'Notification Sound Active'
+                  : soundState === 'blocked'
+                  ? 'Sound Blocked — Enable Notification Sound'
+                  : soundState === 'unsupported'
+                  ? 'Sound Not Supported'
+                  : 'Enable Notification Sound'}
+              </span>
             </button>
-          )}
 
-          <Link
-            to="/admin/security"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-[#E88D14] hover:text-[#E88D14] transition-colors font-semibold"
-          >
-            <Shield className="w-3.5 h-3.5 text-[#E88D14]" />
-            <span>Security Centre</span>
-            {unreadSecurityAlerts > 0 && (
-              <span className="ml-0.5 px-1.5 py-0.2 rounded bg-red-600 text-white text-[10px] font-mono tabular-nums">
-                {unreadSecurityAlerts}
+            {connectionState !== 'online' && (
+              <span
+                data-testid="admin-connection-status"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold ${
+                  connectionState === 'offline'
+                    ? 'border-red-600 bg-red-950/80 text-red-200'
+                    : 'border-amber-600 bg-amber-950/70 text-amber-200'
+                }`}
+              >
+                {connectionState === 'offline' ? (
+                  <WifiOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Wifi className="w-3.5 h-3.5 animate-pulse" />
+                )}
+                <span>
+                  {connectionState === 'offline'
+                    ? 'Offline — Will Auto-Reconnect'
+                    : 'Reconnecting & Checking Orders...'}
+                </span>
               </span>
             )}
-          </Link>
 
-          <span
-            className={`px-3 py-1.5 rounded-lg border ${
-              serverConfig.razorpayConfigured
-                ? 'border-emerald-700 bg-emerald-950/60 text-emerald-300'
-                : 'border-amber-700 bg-amber-950/60 text-amber-300'
-            }`}
-          >
-            Razorpay:{' '}
-            {serverConfig.razorpayConfigured
-              ? serverConfig.razorpayMode === 'live'
-                ? 'Live Ready'
-                : serverConfig.razorpayMode === 'test'
-                ? 'Test Mode'
-                : 'Configured'
-              : serverConfig.razorpayMode === 'test' && serverConfig.isProductionEnv
-              ? 'Test Blocked in Prod'
-              : 'Keys Needed'}
-          </span>
-          <button
-            type="button"
-            onClick={lockAdminSession}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-red-400 hover:text-red-300 transition-colors font-semibold"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Logout</span>
-          </button>
+            {notifPermission === 'default' && (
+              <button
+                type="button"
+                onClick={handleRequestNotifications}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-[#E88D14] hover:text-[#E88D14] transition-colors font-semibold"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>Enable Browser Alerts</span>
+              </button>
+            )}
+
+            <Link
+              to="/admin/security"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-[#E88D14] hover:text-[#E88D14] transition-colors font-semibold"
+            >
+              <Shield className="w-3.5 h-3.5 text-[#E88D14]" />
+              <span>Security Centre</span>
+              {unreadSecurityAlerts > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.2 rounded bg-red-600 text-white text-[10px] font-mono tabular-nums">
+                  {unreadSecurityAlerts}
+                </span>
+              )}
+            </Link>
+
+            <span
+              className={`px-3 py-1.5 rounded-lg border ${
+                serverConfig.razorpayConfigured
+                  ? 'border-emerald-700 bg-emerald-950/60 text-emerald-300'
+                  : 'border-amber-700 bg-amber-950/60 text-amber-300'
+              }`}
+            >
+              Razorpay:{' '}
+              {serverConfig.razorpayConfigured
+                ? serverConfig.razorpayMode === 'live'
+                  ? 'Live Ready'
+                  : serverConfig.razorpayMode === 'test'
+                  ? 'Test Mode'
+                  : 'Configured'
+                : serverConfig.razorpayMode === 'test' && serverConfig.isProductionEnv
+                ? 'Test Blocked in Prod'
+                : 'Keys Needed'}
+            </span>
+            <button
+              type="button"
+              onClick={handleAdminLogout}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-red-400 hover:text-red-300 transition-colors font-semibold"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Logout</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -2689,7 +2820,11 @@ export function AdminDashboardPage() {
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-amber-200">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-[#E88D14] text-black flex items-center justify-center shrink-0 animate-pulse">
+              <div
+                className={`w-10 h-10 rounded-full bg-[#E88D14] text-black flex items-center justify-center shrink-0 ${
+                  unacknowledgedOrders.length > 0 ? 'animate-pulse' : ''
+                }`}
+              >
                 <BellRing className="w-5 h-5" />
               </div>
               <div>
@@ -2698,23 +2833,50 @@ export function AdminDashboardPage() {
                   {unacceptedOrders.length === 1 ? 'Order' : 'Orders'} — Pending Admin Approval
                 </h2>
                 <p className="text-xs text-zinc-700">
-                  {soundState === 'running'
-                    ? 'Bell alert ("Tring! Tring! Tring! Tring!") rings continuously until accepted or rejected.'
-                    : 'Your browser paused automatic audio playback. Click Enable Sound to start ringing.'}
+                  {unacknowledgedOrders.length === 0
+                    ? 'Bell silenced (acknowledged). Please Accept or Reject pending orders above.'
+                    : soundState === 'running'
+                    ? 'Bell alert repeats every 15 seconds until acknowledged, accepted, or rejected.'
+                    : 'Your browser paused automatic audio playback. Click Enable Notification Sound to start ringing.'}
+                  {missedOrdersFoundCount > 0
+                    ? ` · ${missedOrdersFoundCount} missed order(s) found after reconnecting.`
+                    : ''}
                 </p>
               </div>
             </div>
 
-            {soundState !== 'running' && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {unacknowledgedOrders.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => acknowledgeAllOrders(unacknowledgedOrders.map((o) => o.orderId))}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white border border-amber-400 text-amber-950 text-xs font-bold rounded-lg hover:bg-amber-100 transition-colors"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>Acknowledge All ({unacknowledgedOrders.length})</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={handleEnableSound}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-red-600 text-white text-xs font-bold rounded-lg hover:bg-red-700 transition-colors shrink-0"
+                onClick={() => void checkMissedOrdersNow()}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white border border-zinc-300 text-zinc-800 text-xs font-semibold rounded-lg hover:bg-zinc-50 transition-colors"
               >
-                <Volume2 className="w-4 h-4" />
-                <span>Enable Sound</span>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Check Missed</span>
               </button>
-            )}
+
+              {soundState !== 'running' && (
+                <button
+                  type="button"
+                  onClick={handleEnableSound}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-red-600 text-white text-xs font-bold rounded-lg hover:bg-red-700 transition-colors"
+                >
+                  <Volume2 className="w-4 h-4" />
+                  <span>Enable Notification Sound</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="space-y-3">
@@ -2832,6 +2994,22 @@ export function AdminDashboardPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {!acknowledgedOrderIds.has(order.orderId) ? (
+                        <button
+                          type="button"
+                          onClick={() => acknowledgeOrder(order.orderId)}
+                          data-testid={`acknowledge-order-${order.orderId}`}
+                          className="px-3.5 py-2.5 bg-amber-100 border border-amber-400 text-amber-950 font-bold text-xs sm:text-sm rounded-xl hover:bg-amber-200 transition-colors whitespace-nowrap flex items-center justify-center gap-1.5"
+                        >
+                          <Bell className="w-4 h-4" />
+                          <span>Acknowledge</span>
+                        </button>
+                      ) : (
+                        <span className="px-3 py-2 bg-zinc-100 border border-zinc-200 text-zinc-600 font-semibold text-xs rounded-xl whitespace-nowrap">
+                          Acknowledged
+                        </span>
+                      )}
+
                       <button
                         type="button"
                         disabled={isBusy}
@@ -4852,7 +5030,7 @@ export function AdminDashboardPage() {
                             onClick={() => {
                               navigator.clipboard.writeText(c.code);
                               setCopiedCouponCode(c.code);
-                              setTimeout(() => setCopiedCouponCode(''), 2000);
+                              scheduleTimeout(() => setCopiedCouponCode(''), 2000);
                             }}
                             className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-700 rounded text-[11px] font-medium"
                           >
@@ -5024,18 +5202,53 @@ export function AdminDashboardPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
-                    {customerRows.map((c) => {
-                      const directOrders = allOrders.filter(
-                        (o) =>
-                          o.customerId === c.uid ||
-                          (c.phone && o.customerPhone === c.phone)
-                      );
-                      const seenOrderIds = new Set(directOrders.map((o) => o.orderId));
-                      const matchingArchives = allOrderArchives.filter(
-                        (arch) =>
-                          !seenOrderIds.has(arch.orderId) &&
-                          (arch.customerId === c.uid || (c.phone && arch.customerPhone === c.phone))
-                      );
+                    {(() => {
+                      const ordersByUid = new Map<string, OrderRecord[]>();
+                      const ordersByPhone = new Map<string, OrderRecord[]>();
+                      for (const o of allOrders) {
+                        if (o.customerId) {
+                          const list = ordersByUid.get(o.customerId);
+                          if (list) list.push(o);
+                          else ordersByUid.set(o.customerId, [o]);
+                        }
+                        if (o.customerPhone) {
+                          const list = ordersByPhone.get(o.customerPhone);
+                          if (list) list.push(o);
+                          else ordersByPhone.set(o.customerPhone, [o]);
+                        }
+                      }
+                      const archivesByUid = new Map<string, CustomerHistoryArchiveRecord[]>();
+                      const archivesByPhone = new Map<string, CustomerHistoryArchiveRecord[]>();
+                      for (const arch of allOrderArchives) {
+                        if (arch.customerId) {
+                          const list = archivesByUid.get(arch.customerId);
+                          if (list) list.push(arch);
+                          else archivesByUid.set(arch.customerId, [arch]);
+                        }
+                        if (arch.customerPhone) {
+                          const list = archivesByPhone.get(arch.customerPhone);
+                          if (list) list.push(arch);
+                          else archivesByPhone.set(arch.customerPhone, [arch]);
+                        }
+                      }
+                      return customerRows.map((c) => {
+                      const directMap = new Map<string, OrderRecord>();
+                      for (const o of ordersByUid.get(c.uid) ?? []) directMap.set(o.orderId, o);
+                      if (c.phone) {
+                        for (const o of ordersByPhone.get(c.phone) ?? []) directMap.set(o.orderId, o);
+                      }
+                      const directOrders = Array.from(directMap.values());
+                      const seenOrderIds = new Set(directMap.keys());
+                      const archiveMap = new Map<string, CustomerHistoryArchiveRecord>();
+                      for (const arch of archivesByUid.get(c.uid) ?? []) {
+                        if (!seenOrderIds.has(arch.orderId)) archiveMap.set(arch.orderId, arch);
+                      }
+                      if (c.phone) {
+                        for (const arch of archivesByPhone.get(c.phone) ?? []) {
+                          if (!seenOrderIds.has(arch.orderId)) archiveMap.set(arch.orderId, arch);
+                        }
+                      }
+                      const matchingArchives = Array.from(archiveMap.values());
                       const combinedHistory = [
                         ...directOrders.map((o) => ({
                           orderId: o.orderId,
@@ -5217,7 +5430,8 @@ export function AdminDashboardPage() {
                           )}
                         </React.Fragment>
                       );
-                    })}
+                    });
+                    })()}
                   </tbody>
                 </table>
               </div>

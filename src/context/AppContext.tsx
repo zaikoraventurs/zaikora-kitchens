@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   collection,
@@ -747,21 +747,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return headers;
   };
 
-  const getAdminApiAuthHeaders = async (forceRefresh = false): Promise<Record<string, string>> => {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-    };
-    if (adminSessionToken) {
-      headers.Authorization = `Bearer ${adminSessionToken}`;
-    }
-    const activeUser = auth.currentUser || user;
-    if (activeUser) {
-      const idToken = await activeUser.getIdToken(Boolean(forceRefresh));
-      headers['X-Firebase-Auth'] = idToken;
-    }
-    return headers;
-  };
+  const currentUid = user?.uid ?? null;
+  const getAdminApiAuthHeaders = useCallback(
+    async (forceRefresh = false): Promise<Record<string, string>> => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (adminSessionToken) {
+        headers.Authorization = `Bearer ${adminSessionToken}`;
+      }
+      const activeUser = auth.currentUser;
+      if (activeUser && (!currentUid || activeUser.uid === currentUid)) {
+        const idToken = await activeUser.getIdToken(Boolean(forceRefresh));
+        headers['X-Firebase-Auth'] = idToken;
+      } else if (activeUser) {
+        const idToken = await activeUser.getIdToken(Boolean(forceRefresh));
+        headers['X-Firebase-Auth'] = idToken;
+      }
+      return headers;
+    },
+    [adminSessionToken, currentUid]
+  );
 
   const ensureCustomerProfile = async (
     u: User,

@@ -1,6 +1,7 @@
-// Web Audio API synthesizer for ZAIKORA KITCHENS continuous Admin New Order Bell Alert ("Tring! Tring! Tring! Tring!")
+// Web Audio API synthesizer for ZAIKORA KITCHENS Admin New Order Bell Alert ("Tring! Tring! Tring! Tring!")
 
 let sharedAudioCtx: AudioContext | null = null;
+let lastCycleStartedAtMs = 0;
 
 function getAudioContextClass(): typeof AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -68,6 +69,21 @@ function scheduleBellBurst(ctx: AudioContext, startTime: number, durationSec: nu
 
   tremolo.start(startTime);
   tremolo.stop(startTime + durationSec + 0.02);
+
+  // Disconnect finished nodes so long-running admin sessions never accumulate audio graph references
+  tremolo.onended = () => {
+    try {
+      tremolo.disconnect();
+      tremoloDepth.disconnect();
+      carrierSum.disconnect();
+      master.disconnect();
+      for (const osc of oscs) {
+        osc.disconnect();
+      }
+    } catch {
+      // Safe cleanup ignore
+    }
+  };
 }
 
 /**
@@ -93,7 +109,8 @@ export async function enableAlertAudio(): Promise<boolean> {
 }
 
 /**
- * Plays one "Tring! Tring! Tring! Tring!" bell sequence (~1.85s total).
+ * Plays one "Tring! Tring! Tring! Tring!" bell sequence (~1.6s total).
+ * Includes an overlap guard so repeated triggers cannot stack simultaneously.
  * Returns true only when AudioContext is genuinely running; returns false if autoplay is blocked.
  */
 export async function playTringCycle(): Promise<boolean> {
@@ -111,6 +128,12 @@ export async function playTringCycle(): Promise<boolean> {
     return false;
   }
 
+  const wallNow = Date.now();
+  if (wallNow - lastCycleStartedAtMs < 1800) {
+    return true;
+  }
+  lastCycleStartedAtMs = wallNow;
+
   const now = ctx.currentTime + 0.02;
   // Four crisp ringing bursts: "Tring! Tring! Tring! Tring!"
   scheduleBellBurst(ctx, now + 0.0, 0.28);
@@ -118,4 +141,18 @@ export async function playTringCycle(): Promise<boolean> {
   scheduleBellBurst(ctx, now + 0.86, 0.28);
   scheduleBellBurst(ctx, now + 1.24, 0.34);
   return true;
+}
+
+/**
+ * Suspends the shared AudioContext on admin logout/unmount to avoid idle CPU/battery usage.
+ */
+export async function suspendAlertAudio(): Promise<void> {
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') return;
+  try {
+    if (sharedAudioCtx.state === 'running') {
+      await sharedAudioCtx.suspend();
+    }
+  } catch {
+    // Non-fatal audio suspend cleanup
+  }
 }
