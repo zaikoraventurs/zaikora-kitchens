@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Minus, Plus, ShoppingBag, Tag, Trash2 } from 'lucide-react';
 import { FoodImage } from '../BrandLogo';
 import { FestiveOfferProgressBar } from '../FestiveOfferProgressBar';
+import { OrderStepsBar } from '../OrderStepsBar';
 import { StockNoticeBanner } from '../StockNoticeBanner';
 import { useApp } from '../../context/AppContext';
 import {
@@ -117,6 +118,7 @@ export function MobileCartView({
 
   return (
     <div className="md:hidden px-3.5 pt-4 pb-8 space-y-5">
+      <OrderStepsBar currentStep={2} />
       <StockNoticeBanner compact />
       <div className="flex items-center justify-between gap-3 border-b border-zinc-200 pb-3">
         <div>

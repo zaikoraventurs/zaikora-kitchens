@@ -83,6 +83,16 @@ function AppRoutes({ winterActive }: { winterActive: boolean }) {
 export default function App() {
   const winterActive = useSeasonalWinterTheme();
 
+  useEffect(() => {
+    document.documentElement.lang = 'en';
+    document.documentElement.dir = 'ltr';
+    try {
+      window.localStorage.removeItem('zk_preferred_language');
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }, []);
+
   return (
     <ErrorBoundary>
       <WatermarkShield />

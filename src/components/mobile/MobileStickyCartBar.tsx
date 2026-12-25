@@ -24,7 +24,7 @@ export function MobileStickyCartBar() {
     settings,
     checkoutCharges
   );
-  const itemsLabel = totalCartItems === 1 ? '1 ITEM' : `${totalCartItems} ITEMS`;
+  const itemsLabel = totalCartItems === 1 ? '1 item' : `${totalCartItems} items`;
 
   return (
     <div className="md:hidden fixed inset-x-3 bottom-[calc(68px+env(safe-area-inset-bottom))] z-30 pointer-events-none">
@@ -53,7 +53,7 @@ export function MobileStickyCartBar() {
         </div>
 
         <span className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#E88D14] shrink-0">
-          <span>VIEW CART</span>
+          <span>View Cart</span>
           <ArrowRight className="w-4 h-4" />
         </span>
       </Link>

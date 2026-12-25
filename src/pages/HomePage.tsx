@@ -54,7 +54,7 @@ export function HomePage() {
   const signatureIds = [
     'chicken-biryani',
     'chicken-tandoori-strips',
-    'bangude-fish-tawa-fry',
+    'paneer-butter-masala',
     'chicken-pizza',
     'loaded-chicken-fries',
     'gajar-ka-halwa',
@@ -88,7 +88,7 @@ export function HomePage() {
                   Crafted fresh to order from {BRAND_NAME}.
                 </h1>
                 <p className="text-base text-zinc-300 leading-relaxed max-w-xl">
-                  Order aromatic biryanis, coastal Mangalorean seafood, stone-baked snacks, and handcrafted celebration cakes directly from our kitchen.
+                  Freshly cooked biryani, snacks, pizzas, desserts, and celebration cakes delivered warm to your door.
                 </p>
               </div>
             </div>
@@ -97,9 +97,9 @@ export function HomePage() {
               <div className="flex flex-wrap items-center gap-4">
                 <Link
                   to="/menu"
-                  className="inline-flex items-center gap-2 px-6 py-3.5 bg-[#E88D14] text-black font-semibold text-sm rounded-lg hover:bg-[#f39c25] transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-7 py-3.5 bg-[#E88D14] text-black font-bold text-base rounded-lg hover:bg-[#f39c25] transition-colors whitespace-nowrap shadow-sm"
                 >
-                  <span>Explore Food Menu</span>
+                  <span>Order Now — Explore Menu</span>
                   <ArrowRight className="w-4 h-4" />
                 </Link>
                 <Link
@@ -386,10 +386,10 @@ export function HomePage() {
                 SEPARATE CAKES SECTION
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-balance">
-                Bento Cakes, Cake Sicles & Custom Party Cakes
+                Bento Cakes &amp; Chocolate Truffle Cake
               </h2>
               <p className="text-sm sm:text-base text-zinc-300 leading-relaxed">
-                Order fresh 250g Bento Cakes (1-hour notice) and Cake Sicles directly online, or enquire on WhatsApp for custom ₹500/kg Party Cakes with your design references.
+                Order fresh Frosting Bento Cakes (₹250), Chocolate Truffle Bento Cakes (₹350), or pre-order our signature Chocolate Truffle Cake (₹1,200/kg).
               </p>
               <div className="pt-2">
                 <Link
@@ -406,7 +406,7 @@ export function HomePage() {
                 mediaUrl={cakesBannerMedia.mediaUrl}
                 derivativeUrl={cakesBannerMedia.derivativeUrl}
                 mediaType={cakesBannerMedia.mediaType}
-                alt="ZAIKORA KITCHENS Bento Cakes and Cake Sicles"
+                alt="ZAIKORA KITCHENS Bento Cakes and Chocolate Truffle Cake"
                 className={
                   cakesBannerMedia.mediaType === 'video'
                     ? 'w-full h-full object-cover'

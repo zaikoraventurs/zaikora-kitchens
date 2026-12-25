@@ -10,6 +10,8 @@ import {
   DEFAULT_HANDLING_CHARGE,
   INITIAL_CAKE_MENU,
   INITIAL_FOOD_MENU,
+  isDiscontinuedCakeItem,
+  isDiscontinuedFoodItem,
   normalizeAutomaticOffer,
   normalizeCheckoutCharge,
 } from './src/data/catalog.ts';
@@ -2594,6 +2596,16 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   if (foodQuery.ok) {
     for (const f of foodQuery.docs) {
       if (typeof f.id === 'string' && typeof f.originalPrice === 'number') {
+        if (
+          isDiscontinuedFoodItem({
+            id: f.id,
+            name: typeof f.name === 'string' ? f.name : undefined,
+            category: typeof f.category === 'string' ? f.category : undefined,
+            categories: Array.isArray(f.categories) ? (f.categories as string[]) : undefined,
+          })
+        ) {
+          continue;
+        }
         const base = foodPriceMap.get(f.id);
         const norm = normalizeInventoryFields({
           category: typeof f.category === 'string' ? f.category : undefined,
@@ -2658,6 +2670,15 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   if (cakeQuery.ok) {
     for (const c of cakeQuery.docs) {
       if (typeof c.id === 'string' && typeof c.originalPrice === 'number') {
+        if (
+          isDiscontinuedCakeItem({
+            id: c.id,
+            name: typeof c.name === 'string' ? c.name : undefined,
+            cakeType: typeof c.cakeType === 'string' ? c.cakeType : undefined,
+          })
+        ) {
+          continue;
+        }
         const base = cakePriceMap.get(c.id);
         const norm = normalizeInventoryFields(
           {
@@ -2671,8 +2692,20 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
           },
           { isCake: true }
         );
+        const rawPrice = Math.round(c.originalPrice);
+        const effectivePrice =
+          c.id === 'bento-cake' && rawPrice === 130
+            ? 250
+            : c.id === 'chocolate-truffle-cake' && rawPrice === 800
+            ? 1200
+            : rawPrice;
+        const parsedWeights = parseWeightOptionsList(c.weightOptions);
+        const effectiveWeights =
+          c.id === 'chocolate-truffle-cake' && base?.weightOptions
+            ? base.weightOptions
+            : parsedWeights || base?.weightOptions;
         cakePriceMap.set(c.id, {
-          price: Math.round(c.originalPrice),
+          price: effectivePrice,
           name: typeof c.name === 'string' && c.name ? c.name : base?.name || c.id,
           quantityLabel:
             typeof c.quantityLabel === 'string' && c.quantityLabel
@@ -2692,7 +2725,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
             typeof c.prepTimeMinutes === 'number' && c.prepTimeMinutes >= 1
               ? Math.round(c.prepTimeMinutes)
               : base?.prepTimeMinutes,
-          weightOptions: parseWeightOptionsList(c.weightOptions) || base?.weightOptions,
+          weightOptions: effectiveWeights,
           isPreOrderOnly:
             typeof c.isPreOrderOnly === 'boolean' ? c.isPreOrderOnly : base?.isPreOrderOnly,
           minAdvanceDays:
@@ -2755,6 +2788,15 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
         notifyAdmin: true,
       });
       return { ok: false, status: 400, error: 'Order references an unavailable catalog item.' };
+    }
+
+    if (catalogItem.soldOut) {
+      return {
+        ok: false,
+        stockConflict: true,
+        status: 409,
+        error: `"${catalogItem.name}" is currently sold out. Please remove it from your cart before paying.`,
+      };
     }
 
     if (!catalogItem.available) {
@@ -2890,8 +2932,16 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   }
 
   for (const { catalog, qty } of requestedQtyByProduct.values()) {
+    if (catalog.soldOut) {
+      return {
+        ok: false,
+        stockConflict: true,
+        status: 409,
+        error: `"${catalog.name}" is currently sold out. Please remove it from your cart.`,
+      };
+    }
     if (catalog.stockMode === 'limited') {
-      if (catalog.soldOut || catalog.stockQuantity <= 0) {
+      if (catalog.stockQuantity <= 0) {
         return {
           ok: false,
           stockConflict: true,
@@ -3450,6 +3500,15 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
   if (cakeQuery.ok) {
     for (const c of cakeQuery.docs) {
       if (typeof c.id === 'string') {
+        if (
+          isDiscontinuedCakeItem({
+            id: c.id,
+            name: typeof c.name === 'string' ? c.name : undefined,
+            cakeType: typeof c.cakeType === 'string' ? c.cakeType : undefined,
+          })
+        ) {
+          continue;
+        }
         const base = cakeMap.get(c.id);
         const norm = normalizeInventoryFields(
           {
@@ -3471,7 +3530,10 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
           stockQuantity: norm.stockQuantity,
           stockUnit: norm.stockUnit,
           soldOut: norm.soldOut,
-          weightOptions: parseWeightOptionsList(c.weightOptions) || base?.weightOptions,
+          weightOptions:
+            c.id === 'chocolate-truffle-cake' && base?.weightOptions
+              ? base.weightOptions
+              : parseWeightOptionsList(c.weightOptions) || base?.weightOptions,
           isPreOrderOnly:
             typeof c.isPreOrderOnly === 'boolean' ? c.isPreOrderOnly : base?.isPreOrderOnly,
           minAdvanceDays:
@@ -3488,6 +3550,13 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
     const qty = Math.round(Number(item.quantity) || 0);
     if (!meta || !meta.orderableOnline || qty < 1) {
       return { ok: false, status: 400, error: 'Order includes an unavailable or invalid item.' };
+    }
+    if (meta.soldOut) {
+      return {
+        ok: false,
+        status: 409,
+        error: `"${meta.name}" is currently sold out. Please remove it from your cart.`,
+      };
     }
     if (!meta.available) {
       return {
@@ -3537,8 +3606,15 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
   }
 
   for (const { meta, qty } of agg.values()) {
+    if (meta.soldOut) {
+      return {
+        ok: false,
+        status: 409,
+        error: `"${meta.name}" is currently sold out. Please remove it from your cart.`,
+      };
+    }
     if (meta.stockMode === 'limited') {
-      if (meta.soldOut || meta.stockQuantity <= 0) {
+      if (meta.stockQuantity <= 0) {
         return {
           ok: false,
           status: 409,

@@ -253,7 +253,7 @@ export function LoginPage() {
 
   const renderModeTabs = (compact = false) => (
     <div
-      className="grid grid-cols-2 p-1 bg-zinc-100 rounded-xl border border-zinc-200"
+      className="zk-auth-tabs grid grid-cols-2 p-1 bg-zinc-100 rounded-xl border border-zinc-200"
       role="tablist"
       aria-label="Account mode"
     >
@@ -264,7 +264,7 @@ export function LoginPage() {
         onClick={() => switchMode('login')}
         className={`${compact ? 'min-h-[40px] text-xs' : 'py-2 text-xs sm:text-sm'} font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 ${
           authMode === 'login'
-            ? 'bg-[#0A0A0B] text-white shadow-xs'
+            ? 'zk-auth-tab-active bg-[#0A0A0B] text-white shadow-xs'
             : 'text-zinc-600 hover:text-zinc-900'
         }`}
       >
@@ -278,7 +278,7 @@ export function LoginPage() {
         onClick={() => switchMode('register')}
         className={`${compact ? 'min-h-[40px] text-xs' : 'py-2 text-xs sm:text-sm'} font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 ${
           authMode === 'register'
-            ? 'bg-[#0A0A0B] text-white shadow-xs'
+            ? 'zk-auth-tab-active bg-[#0A0A0B] text-white shadow-xs'
             : 'text-zinc-600 hover:text-zinc-900'
         }`}
       >
@@ -291,8 +291,8 @@ export function LoginPage() {
   return (
     <>
       {/* Mobile Login / Create Account View (< 768px) */}
-      <div className="md:hidden px-3.5 pt-4 pb-8 space-y-4">
-        <div className="bg-[#0A0A0B] text-white rounded-2xl p-5 text-center border border-zinc-800">
+      <div className="zk-auth-shell md:hidden px-3.5 pt-4 pb-8 space-y-4">
+        <div className="zk-auth-header bg-[#0A0A0B] text-white rounded-2xl p-5 text-center border border-zinc-800">
           <BrandLogo className="h-14 w-auto mx-auto mb-2.5" />
           <h1 className="text-lg font-bold tracking-tight">
             {authMode === 'reset'
@@ -304,7 +304,7 @@ export function LoginPage() {
           <p className="text-[11px] tracking-widest text-[#E88D14] mt-0.5">{BRAND_TAGLINE}</p>
         </div>
 
-        <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-4">
+        <div className="zk-auth-card bg-white border border-zinc-200 rounded-2xl p-4 space-y-4">
           {renderModeTabs(true)}
 
           {authMode === 'reset' && (
@@ -347,7 +347,7 @@ export function LoginPage() {
                 <label htmlFor="m-customer-name" className="block text-xs font-semibold text-zinc-700 mb-1">
                   {authMode === 'reset' ? 'Registered Full Name *' : 'Full Name *'}
                 </label>
-                <div className="flex items-center border border-zinc-300 rounded-xl overflow-hidden focus-within:border-[#E88D14]">
+                <div className="zk-auth-input-wrap flex items-center border border-zinc-300 rounded-xl overflow-hidden focus-within:border-[#E88D14]">
                   <span className="pl-3 text-zinc-400">
                     <User className="w-4 h-4" />
                   </span>
@@ -369,8 +369,8 @@ export function LoginPage() {
               <label htmlFor="m-mobile-number" className="block text-xs font-semibold text-zinc-700 mb-1">
                 Indian Mobile Number (+91) *
               </label>
-              <div className="flex items-center border border-zinc-300 rounded-xl overflow-hidden focus-within:border-[#E88D14]">
-                <span className="px-3 min-h-[46px] bg-zinc-100 text-zinc-700 font-mono text-sm border-r border-zinc-300 select-none inline-flex items-center gap-1.5">
+              <div className="zk-auth-input-wrap flex items-center border border-zinc-300 rounded-xl overflow-hidden focus-within:border-[#E88D14]">
+                <span className="zk-auth-input-prefix px-3 min-h-[46px] bg-zinc-100 text-zinc-700 font-mono text-sm border-r border-zinc-300 select-none inline-flex items-center gap-1.5">
                   <Phone className="w-3.5 h-3.5 text-zinc-500" />
                   +91
                 </span>
@@ -393,7 +393,7 @@ export function LoginPage() {
                 <label htmlFor="m-customer-email" className="block text-xs font-semibold text-zinc-700 mb-1">
                   {authMode === 'reset' ? 'Registered Email Address *' : 'Email Address *'}
                 </label>
-                <div className="flex items-center border border-zinc-300 rounded-xl overflow-hidden focus-within:border-[#E88D14]">
+                <div className="zk-auth-input-wrap flex items-center border border-zinc-300 rounded-xl overflow-hidden focus-within:border-[#E88D14]">
                   <span className="pl-3 text-zinc-400">
                     <Mail className="w-4 h-4" />
                   </span>
@@ -425,7 +425,7 @@ export function LoginPage() {
                   <span>{showPin ? 'Hide' : 'Show'}</span>
                 </button>
               </div>
-              <div className="flex items-center border border-zinc-300 rounded-xl overflow-hidden focus-within:border-[#E88D14]">
+              <div className="zk-auth-input-wrap flex items-center border border-zinc-300 rounded-xl overflow-hidden focus-within:border-[#E88D14]">
                 <span className="pl-3 text-zinc-400">
                   <KeyRound className="w-4 h-4" />
                 </span>
@@ -519,9 +519,9 @@ export function LoginPage() {
       </div>
 
       {/* Desktop Login / Create Account View (>= 768px) */}
-      <div className="hidden md:flex min-h-[80vh] items-center justify-center px-4 py-12 bg-[#FAFAFA]">
-        <div className="max-w-md w-full bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-sm">
-          <div className="bg-[#0A0A0B] text-white p-7 text-center border-b border-zinc-800">
+      <div className="zk-auth-shell hidden md:flex min-h-[80vh] items-center justify-center px-4 py-12 bg-[#FAFAFA]">
+        <div className="zk-auth-card max-w-md w-full bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-sm">
+          <div className="zk-auth-header bg-[#0A0A0B] text-white p-7 text-center border-b border-zinc-800">
             <BrandLogo className="h-20 w-auto mx-auto mb-4" />
             <h1 className="text-xl font-bold tracking-tight">
               {authMode === 'reset'
@@ -592,7 +592,7 @@ export function LoginPage() {
                   <label htmlFor="customer-name" className="block text-xs font-semibold text-zinc-700 mb-1.5">
                     {authMode === 'reset' ? 'Registered Full Name *' : 'Full Name *'}
                   </label>
-                  <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
+                  <div className="zk-auth-input-wrap flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
                     <span className="pl-3.5 text-zinc-400">
                       <User className="w-4 h-4" />
                     </span>
@@ -614,8 +614,8 @@ export function LoginPage() {
                 <label htmlFor="mobile-number" className="block text-xs font-semibold text-zinc-700 mb-1.5">
                   Indian Mobile Number (+91) *
                 </label>
-                <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
-                  <span className="px-3.5 py-2.5 bg-zinc-100 text-zinc-700 font-mono text-sm border-r border-zinc-300 select-none inline-flex items-center gap-1.5">
+                <div className="zk-auth-input-wrap flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
+                  <span className="zk-auth-input-prefix px-3.5 py-2.5 bg-zinc-100 text-zinc-700 font-mono text-sm border-r border-zinc-300 select-none inline-flex items-center gap-1.5">
                     <Phone className="w-3.5 h-3.5 text-zinc-500" />
                     +91
                   </span>
@@ -638,7 +638,7 @@ export function LoginPage() {
                   <label htmlFor="customer-email" className="block text-xs font-semibold text-zinc-700 mb-1.5">
                     {authMode === 'reset' ? 'Registered Email Address *' : 'Email Address *'}
                   </label>
-                  <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
+                  <div className="zk-auth-input-wrap flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
                     <span className="pl-3.5 text-zinc-400">
                       <Mail className="w-4 h-4" />
                     </span>
@@ -670,7 +670,7 @@ export function LoginPage() {
                     <span>{showPin ? 'Hide Password' : 'Show Password'}</span>
                   </button>
                 </div>
-                <div className="flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
+                <div className="zk-auth-input-wrap flex items-center border border-zinc-300 rounded-lg overflow-hidden focus-within:border-[#E88D14]">
                   <span className="pl-3.5 text-zinc-400">
                     <KeyRound className="w-4 h-4" />
                   </span>

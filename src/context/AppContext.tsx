@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -13,12 +14,15 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  CHICKEN_TANDOORI_MASALA_IMAGE_URL,
   DEFAULT_AUTOMATIC_OFFER,
   DEFAULT_SETTINGS,
   INITIAL_CAKE_MENU,
   INITIAL_FOOD_MENU,
   buildFallbackCheckoutCharges,
   getCategoryImage,
+  isDiscontinuedCakeItem,
+  isDiscontinuedFoodItem,
   normalizeAutomaticOffer,
   normalizeCheckoutCharge,
   resolveCakeItemImage,
@@ -87,6 +91,17 @@ interface AppContextValue {
   isCustomerAuthenticated: boolean;
   customerProfile: CustomerProfile | null;
   addresses: CustomerAddress[];
+  addressesLoading: boolean;
+  refreshAddresses: () => Promise<void>;
+  saveCustomerAddress: (
+    payload: Omit<CustomerAddress, 'id' | 'customerId' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => Promise<{ ok: boolean; address?: CustomerAddress; error?: string }>;
+  updateCustomerAddress: (
+    addressId: string,
+    payload: Partial<Omit<CustomerAddress, 'id' | 'customerId' | 'createdAt' | 'updatedAt'>>
+  ) => Promise<{ ok: boolean; error?: string }>;
+  setDefaultCustomerAddress: (addressId: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteCustomerAddress: (addressId: string) => Promise<{ ok: boolean; error?: string }>;
   notifications: CustomerNotification[];
   orders: OrderRecord[];
   archivedOrders: CustomerHistoryArchiveRecord[];
@@ -230,6 +245,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
   const [phoneAccount, setPhoneAccount] = useState<PhoneAccountRecord | null>(null);
   const [addresses, setAddresses] = useState<CustomerAddress[]>([]);
+  const [addressesLoading, setAddressesLoading] = useState(false);
   const [notifications, setNotifications] = useState<CustomerNotification[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [archivedOrders, setArchivedOrders] = useState<CustomerHistoryArchiveRecord[]>([]);
@@ -585,7 +601,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const unsubAddresses = onSnapshot(
       collection(db, 'customers', uid, 'addresses'),
       (snap) => {
-        setAddresses(snap.docs.map((d) => d.data() as CustomerAddress));
+        // Fallback only when phone session vault isn't active yet
+        if (!dltPhoneSession?.sessionToken) {
+          setAddresses(snap.docs.map((d) => d.data() as CustomerAddress));
+        }
       },
       (err) => {
         if (isPermissionError(err)) {
@@ -688,7 +707,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unsubPayments();
       unsubAdmin();
     };
-  }, [authReady, user]);
+  }, [authReady, user, dltPhoneSession?.sessionToken]);
 
   const verifiedPhone =
     dltPhoneSession?.phone || customerProfile?.phone || user?.phoneNumber || '';
@@ -746,6 +765,278 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     return headers;
   };
+
+  const getVaultApiAuthHeaders = useCallback(
+    async (forceRefresh = false): Promise<Record<string, string>> => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      const activeUser = auth.currentUser || user;
+      if (activeUser) {
+        const idToken = await activeUser.getIdToken(Boolean(forceRefresh));
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+      if (dltPhoneSession?.sessionToken) {
+        headers['X-Zaikora-Session'] = dltPhoneSession.sessionToken;
+      }
+      return headers;
+    },
+    [user, dltPhoneSession?.sessionToken]
+  );
+
+  const refreshAddresses = useCallback(async () => {
+    if (!authReady || !user || !dltPhoneSession?.sessionToken) {
+      return;
+    }
+    setAddressesLoading(true);
+    try {
+      const headers = await getVaultApiAuthHeaders();
+      const res = await fetch('/api/customer/addresses', {
+        method: 'GET',
+        credentials: 'include',
+        headers,
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          addresses?: CustomerAddress[];
+        } | null;
+        if (Array.isArray(data?.addresses)) {
+          setAddresses(data.addresses);
+        }
+      }
+    } catch {
+      // Keep current addresses state on transient network failure
+    } finally {
+      setAddressesLoading(false);
+    }
+  }, [authReady, user, dltPhoneSession?.sessionToken, getVaultApiAuthHeaders]);
+
+  useEffect(() => {
+    if (!authReady || !user || !dltPhoneSession?.sessionToken) {
+      return;
+    }
+    void refreshAddresses();
+  }, [authReady, user, dltPhoneSession?.sessionToken, refreshAddresses]);
+
+  const mirrorAddressToLegacySubcollection = useCallback(
+    async (addr: CustomerAddress) => {
+      if (!user) return;
+      try {
+        await setDoc(doc(db, 'customers', user.uid, 'addresses', addr.id), {
+          id: addr.id,
+          customerId: user.uid,
+          label: addr.label || 'Home',
+          recipientName: addr.recipientName || customerName || 'Customer',
+          phone: addr.phone || verifiedPhone || '',
+          community: addr.community || addr.deliveryLocationName || addr.apartmentName || 'Delivery',
+          deliveryLocationId: addr.deliveryLocationId || '',
+          deliveryLocationName: addr.deliveryLocationName || addr.community || '',
+          apartmentName: addr.apartmentName || addr.community || '',
+          blockOrTower: addr.blockOrTower || '',
+          floorNumber: addr.floorNumber || '',
+          flatNumber: addr.flatNumber || '',
+          landmark: addr.landmark || '',
+          completeAddress: addr.completeAddress || '',
+          deliveryInstructions: addr.deliveryInstructions || '',
+          preferredDeliveryMode: addr.preferredDeliveryMode || 'Standard Delivery',
+          isDefault: Boolean(addr.isDefault),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Best-effort mirror for admin drawer; encrypted vault is source of truth
+      }
+    },
+    [user, customerName, verifiedPhone]
+  );
+
+  const saveCustomerAddress = useCallback(
+    async (
+      payload: Omit<CustomerAddress, 'id' | 'customerId' | 'createdAt' | 'updatedAt'> & {
+        id?: string;
+      }
+    ): Promise<{ ok: boolean; address?: CustomerAddress; error?: string }> => {
+      if (!user) {
+        return { ok: false, error: 'Please log in to save delivery addresses.' };
+      }
+      if (dltPhoneSession?.sessionToken) {
+        try {
+          const headers = await getVaultApiAuthHeaders();
+          const res = await fetch('/api/customer/addresses', {
+            method: 'POST',
+            credentials: 'include',
+            headers,
+            body: JSON.stringify(payload),
+          });
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            address?: CustomerAddress;
+            addresses?: CustomerAddress[];
+            error?: string;
+          } | null;
+          if (!res.ok) {
+            return { ok: false, error: data?.error || 'Could not save address right now.' };
+          }
+          if (Array.isArray(data?.addresses)) {
+            setAddresses(data.addresses);
+          }
+          if (data?.address) {
+            void mirrorAddressToLegacySubcollection(data.address);
+          }
+          return { ok: true, address: data?.address };
+        } catch {
+          return { ok: false, error: 'Network error while saving address. Please try again.' };
+        }
+      }
+      try {
+        const id = payload.id || `addr_${Date.now()}`;
+        const localAddr: CustomerAddress = {
+          ...payload,
+          id,
+          customerId: user.uid,
+        };
+        await mirrorAddressToLegacySubcollection(localAddr);
+        return { ok: true, address: localAddr };
+      } catch {
+        return { ok: false, error: 'Could not save address right now.' };
+      }
+    },
+    [user, dltPhoneSession?.sessionToken, getVaultApiAuthHeaders, mirrorAddressToLegacySubcollection]
+  );
+
+  const updateCustomerAddress = useCallback(
+    async (
+      addressId: string,
+      payload: Partial<Omit<CustomerAddress, 'id' | 'customerId' | 'createdAt' | 'updatedAt'>>
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!user) return { ok: false, error: 'Please log in to update addresses.' };
+      if (dltPhoneSession?.sessionToken) {
+        try {
+          const headers = await getVaultApiAuthHeaders();
+          const res = await fetch(`/api/customer/addresses/${encodeURIComponent(addressId)}`, {
+            method: 'PUT',
+            credentials: 'include',
+            headers,
+            body: JSON.stringify(payload),
+          });
+          const data = (await res.json().catch(() => null)) as {
+            addresses?: CustomerAddress[];
+            error?: string;
+          } | null;
+          if (!res.ok) {
+            return { ok: false, error: data?.error || 'Could not update address right now.' };
+          }
+          if (Array.isArray(data?.addresses)) {
+            setAddresses(data.addresses);
+            const updated = data.addresses.find((a) => a.id === addressId);
+            if (updated) void mirrorAddressToLegacySubcollection(updated);
+          }
+          return { ok: true };
+        } catch {
+          return { ok: false, error: 'Network error while updating address.' };
+        }
+      }
+      try {
+        await updateDoc(doc(db, 'customers', user.uid, 'addresses', addressId), {
+          ...payload,
+          updatedAt: serverTimestamp(),
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Could not update address right now.' };
+      }
+    },
+    [user, dltPhoneSession?.sessionToken, getVaultApiAuthHeaders, mirrorAddressToLegacySubcollection]
+  );
+
+  const setDefaultCustomerAddress = useCallback(
+    async (addressId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!user) return { ok: false, error: 'Please log in to update default address.' };
+      if (dltPhoneSession?.sessionToken) {
+        try {
+          const headers = await getVaultApiAuthHeaders();
+          const res = await fetch(
+            `/api/customer/addresses/${encodeURIComponent(addressId)}/default`,
+            {
+              method: 'POST',
+              credentials: 'include',
+              headers,
+            }
+          );
+          const data = (await res.json().catch(() => null)) as {
+            addresses?: CustomerAddress[];
+            error?: string;
+          } | null;
+          if (!res.ok) {
+            return { ok: false, error: data?.error || 'Could not set default address.' };
+          }
+          if (Array.isArray(data?.addresses)) {
+            setAddresses(data.addresses);
+          }
+          return { ok: true };
+        } catch {
+          return { ok: false, error: 'Network error while updating default address.' };
+        }
+      }
+      try {
+        await Promise.all(
+          addresses.map((a) =>
+            updateDoc(doc(db, 'customers', user.uid, 'addresses', a.id), {
+              isDefault: a.id === addressId,
+              updatedAt: serverTimestamp(),
+            })
+          )
+        );
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Could not set default address.' };
+      }
+    },
+    [user, dltPhoneSession?.sessionToken, getVaultApiAuthHeaders, addresses]
+  );
+
+  const deleteCustomerAddress = useCallback(
+    async (addressId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!user) return { ok: false, error: 'Please log in to delete addresses.' };
+      if (dltPhoneSession?.sessionToken) {
+        try {
+          const headers = await getVaultApiAuthHeaders();
+          const res = await fetch(`/api/customer/addresses/${encodeURIComponent(addressId)}`, {
+            method: 'DELETE',
+            credentials: 'include',
+            headers,
+          });
+          const data = (await res.json().catch(() => null)) as {
+            addresses?: CustomerAddress[];
+            error?: string;
+          } | null;
+          if (!res.ok) {
+            return { ok: false, error: data?.error || 'Could not delete address.' };
+          }
+          if (Array.isArray(data?.addresses)) {
+            setAddresses(data.addresses);
+          }
+          try {
+            await deleteDoc(doc(db, 'customers', user.uid, 'addresses', addressId));
+          } catch {
+            // Non-fatal mirror cleanup
+          }
+          return { ok: true };
+        } catch {
+          return { ok: false, error: 'Network error while deleting address.' };
+        }
+      }
+      try {
+        await deleteDoc(doc(db, 'customers', user.uid, 'addresses', addressId));
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Could not delete address.' };
+      }
+    },
+    [user, dltPhoneSession?.sessionToken, getVaultApiAuthHeaders]
+  );
 
   const currentUid = user?.uid ?? null;
   const getAdminApiAuthHeaders = useCallback(
@@ -849,10 +1140,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ['chicken-tikka-biryani', 3.5],
       ['veg-biryani', 3.7],
       ['chicken-tandoori-masala', 4],
+      ['paneer-butter-masala', 4.2],
       ['chapati', 5],
       ['white-rice-main', 6],
-      ['rice-roti-akki-roti', 6.5],
-      ['plain-rice-roti-akki-roti', 6.6],
     ]);
     const getSortKey = (item: FoodMenuItem) =>
       menuOrderOverrides.get(item.id) ?? item.sortOrder;
@@ -866,7 +1156,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ),
           ].sort((a, b) => getSortKey(a) - getSortKey(b))
         : INITIAL_FOOD_MENU
-    ).filter((item) => !deletedSet.has(item.id));
+    ).filter((item) => !deletedSet.has(item.id) && !isDiscontinuedFoodItem(item));
 
     return baseList.map((rawItem) => {
       let item = rawItem;
@@ -880,30 +1170,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ...(item.prepTimeMinutes === undefined && canonical.prepTimeMinutes
             ? { prepTimeMinutes: canonical.prepTimeMinutes }
             : {}),
-        };
-      }
-      if (item.id === 'fish-puli-munchi' || item.name === 'Fish Puli Munchi') {
-        const hasLegacyDesc =
-          !item.description || item.description.includes('Mangalorean coastal fish curry');
-        item = {
-          ...item,
-          name: 'Bangda Fish Pulimunchu',
-          ...(hasLegacyDesc
-            ? {
-                description:
-                  'Authentic tangy and spicy Mangalorean Bangda (mackerel) coastal fish curry.',
-              }
+          ...(item.isVeg === undefined && canonical.isVeg !== undefined
+            ? { isVeg: canonical.isVeg }
             : {}),
         };
-      } else if (
-        item.id === 'white-rice-seafood' &&
-        item.description?.includes('Fish Puli Munchi')
-      ) {
-        item = {
-          ...item,
-          description: 'Steamed white rice ideal alongside Bangda Fish Pulimunchu.',
-        };
-      } else if (
+      }
+      if (
         item.id === 'chicken-biryani' &&
         item.description?.toLowerCase().includes('basmati')
       ) {
@@ -911,6 +1183,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ...item,
           description:
             'Fragrant short-grain jeera samba rice layered with slow-cooked spiced chicken and caramelized onions.',
+        };
+      } else if (item.id === 'chicken-tandoori-masala') {
+        const hasLegacyQty =
+          !item.quantityLabel || item.quantityLabel.trim().toLowerCase() === '3 pieces';
+        const hasLegacyDesc =
+          !item.description ||
+          item.description.includes('Char-kissed tandoori chicken simmered');
+        const hasLegacyImg =
+          !item.imageUrl || item.imageUrl.includes('chicken_tandoori_masala_1795667456366');
+        item = {
+          ...item,
+          ...(hasLegacyQty ? { quantityLabel: '3 boneless pieces' } : {}),
+          ...(hasLegacyDesc
+            ? {
+                description:
+                  'Three tender boneless tandoori chicken pieces cooked in a flavorful masala gravy, freshly prepared to order.',
+              }
+            : {}),
+          ...(hasLegacyImg
+            ? {
+                imageUrl: CHICKEN_TANDOORI_MASALA_IMAGE_URL,
+                imageDerivativeUrl: undefined,
+              }
+            : {}),
         };
       }
       return resolveFoodItemImage(item);
@@ -928,13 +1224,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ),
           ].sort((a, b) => a.sortOrder - b.sortOrder)
         : INITIAL_CAKE_MENU
-    ).filter((cake) => !deletedCakeSet.has(cake.id));
+    ).filter((cake) => !deletedCakeSet.has(cake.id) && !isDiscontinuedCakeItem(cake));
 
     return baseList.map((rawCake) => {
       const canonical = INITIAL_CAKE_MENU.find((c) => c.id === rawCake.id);
+      const isLegacyBento =
+        rawCake.id === 'bento-cake' &&
+        (rawCake.originalPrice === 130 ||
+          (rawCake.flavours || []).some((f) => f.toLowerCase() === 'red velvet'));
+      const isLegacyTruffle =
+        rawCake.id === 'chocolate-truffle-cake' && rawCake.originalPrice === 800;
       const mergedCake = canonical
-          ? {
+        ? {
             ...rawCake,
+            ...(isLegacyBento
+              ? {
+                  originalPrice: canonical.originalPrice,
+                  quantityLabel: canonical.quantityLabel,
+                  priceUnit: canonical.priceUnit,
+                  flavours: canonical.flavours,
+                  description: canonical.description,
+                  imageUrl: canonical.imageUrl,
+                }
+              : {}),
+            ...(isLegacyTruffle
+              ? {
+                  originalPrice: canonical.originalPrice,
+                  weightOptions: canonical.weightOptions,
+                }
+              : {}),
+            ...(rawCake.id === 'chocolate-truffle-cake' && canonical.weightOptions
+              ? { weightOptions: canonical.weightOptions }
+              : {}),
             ...(rawCake.categories === undefined && canonical.categories
               ? { categories: canonical.categories }
               : {}),
@@ -998,6 +1319,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const addToCart = (item: Omit<CartItem, 'quantity'> & { quantity?: number }) => {
     if (!settings.isAcceptingOrders) {
       setStockNotice('ZAIKORA KITCHENS is currently CLOSED and not accepting new orders.');
+      return;
+    }
+    if (
+      item.productType !== 'cake' &&
+      isDiscontinuedFoodItem({ id: item.productId, name: item.name })
+    ) {
+      setStockNotice(`"${item.name}" is no longer available on our menu.`);
+      return;
+    }
+    if (
+      item.productType === 'cake' &&
+      isDiscontinuedCakeItem({ id: item.productId, name: item.name })
+    ) {
+      setStockNotice(`"${item.name}" is no longer available on our cake menu.`);
       return;
     }
     const qtyToAdd = Math.max(1, Math.round(Number(item.quantity ?? 1) || 1));
@@ -1188,6 +1523,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const logout = async () => {
     setDltPhoneSession(null);
     setAdminSessionToken(null);
+    setAddresses([]);
     try {
       await Promise.all([
         fetch('/api/auth/logout', {
@@ -1294,6 +1630,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     isCustomerAuthenticated,
     customerProfile,
     addresses,
+    addressesLoading,
+    refreshAddresses,
+    saveCustomerAddress,
+    updateCustomerAddress,
+    setDefaultCustomerAddress,
+    deleteCustomerAddress,
     notifications,
     orders,
     archivedOrders,

@@ -23,6 +23,7 @@ export interface InventoryUpdatePayload {
   stockUnit: string;
   lowStockThreshold: number;
   available: boolean;
+  soldOut?: boolean;
   actionType: StockHistoryAction;
   reason: string;
 }
@@ -37,6 +38,7 @@ export async function saveProductInventoryBatch(input: InventoryUpdatePayload): 
     stockUnit,
     lowStockThreshold,
     available,
+    soldOut,
     actionType,
     reason,
   } = input;
@@ -45,7 +47,10 @@ export async function saveProductInventoryBatch(input: InventoryUpdatePayload): 
   const nextQty = clampStockInt(stockQuantity, 0);
   const nextThreshold = clampStockInt(lowStockThreshold, prev.lowStockThreshold, 10000);
   const nextUnit = sanitizeStockUnit(stockUnit, item, { isCake: productType === 'cake' });
-  const nextSoldOut = stockMode === 'limited' && nextQty <= 0;
+  const nextSoldOut =
+    typeof soldOut === 'boolean'
+      ? soldOut || (stockMode === 'limited' && nextQty <= 0)
+      : stockMode === 'limited' && nextQty <= 0;
   const colName = productType === 'cake' ? 'cake_menu' : 'food_menu';
 
   const productRef = doc(db, colName, item.id);
@@ -156,8 +161,64 @@ export async function resetLimitedStockZero(params: {
     stockQuantity: 0,
     stockUnit: prev.stockUnit,
     lowStockThreshold: prev.lowStockThreshold,
-    available: prev.available,
+    available: false,
+    soldOut: true,
     actionType: 'admin_reset',
     reason: 'Manual admin stock reset to 0 (Marked Sold Out)',
+  });
+}
+
+export async function markProductSoldOut(params: {
+  item: FoodMenuItem | CakeMenuItem;
+  productType: 'food' | 'cake';
+  actorUid: string;
+  reason?: string;
+}): Promise<void> {
+  const prev = normalizeInventoryFields(params.item, {
+    isCake: params.productType === 'cake',
+  });
+  await saveProductInventoryBatch({
+    item: params.item,
+    productType: params.productType,
+    actorUid: params.actorUid,
+    stockMode: prev.stockMode,
+    stockQuantity: prev.stockMode === 'limited' ? 0 : prev.stockQuantity,
+    stockUnit: prev.stockUnit,
+    lowStockThreshold: prev.lowStockThreshold,
+    available: false,
+    soldOut: true,
+    actionType: 'availability_toggle',
+    reason: params.reason || 'Admin marked item as Sold Out',
+  });
+}
+
+export async function markProductAvailable(params: {
+  item: FoodMenuItem | CakeMenuItem;
+  productType: 'food' | 'cake';
+  actorUid: string;
+  reason?: string;
+}): Promise<void> {
+  const prev = normalizeInventoryFields(params.item, {
+    isCake: params.productType === 'cake',
+  });
+  // If limited stock was at 0, switch to unlimited so ordering is restored immediately
+  const nextStockMode: StockMode =
+    prev.stockMode === 'limited' && prev.stockQuantity <= 0 ? 'unlimited' : prev.stockMode;
+  await saveProductInventoryBatch({
+    item: params.item,
+    productType: params.productType,
+    actorUid: params.actorUid,
+    stockMode: nextStockMode,
+    stockQuantity: prev.stockQuantity,
+    stockUnit: prev.stockUnit,
+    lowStockThreshold: prev.lowStockThreshold,
+    available: true,
+    soldOut: false,
+    actionType: 'availability_toggle',
+    reason:
+      params.reason ||
+      (nextStockMode !== prev.stockMode
+        ? 'Admin marked item Available Again (switched to Unlimited stock)'
+        : 'Admin marked item Available Again'),
   });
 }

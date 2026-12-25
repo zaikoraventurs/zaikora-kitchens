@@ -150,6 +150,9 @@ export function Layout({
             <NavLink to="/cakes" className={navLinkClass}>
               Cakes
             </NavLink>
+            <NavLink to="/orders" className={navLinkClass}>
+              My Orders
+            </NavLink>
             <NavLink to="/track" className={navLinkClass}>
               Track Order
             </NavLink>
@@ -159,14 +162,14 @@ export function Layout({
           </nav>
 
           {/* Zone 3: Primary Action + Mobile Trigger */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <Link
               to={isCustomerAuthenticated ? '/account' : '/login'}
               className="hidden sm:inline-flex items-center gap-2 px-3 py-2 text-sm font-medium text-zinc-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               <User className="w-4 h-4 text-[#E88D14]" />
               <span>
-                {isCustomerAuthenticated ? customerName || 'My Account' : 'Login'}
+                {isCustomerAuthenticated ? customerName || 'Account' : 'Login'}
               </span>
               {unreadCount > 0 && (
                 <span className="text-xs font-mono tabular-nums text-[#E88D14]">({unreadCount})</span>
@@ -265,7 +268,7 @@ export function Layout({
             </div>
             <p className="text-xs tracking-widest text-[#E88D14] font-medium">{BRAND_TAGLINE}</p>
             <p className="text-sm text-zinc-400 leading-relaxed">
-              Freshly prepared Indian mains, coastal seafood, pizzas, snacks, and celebration cakes from {BRAND_NAME}.
+              Freshly prepared biryanis, chicken specials, Indian mains, pizzas, burgers, pasta, snacks, desserts, and celebration cakes from {BRAND_NAME}.
             </p>
           </div>
 

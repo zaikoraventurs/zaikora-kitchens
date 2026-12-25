@@ -34,6 +34,8 @@ import {
 } from '../../lib/inventory';
 import {
   adjustProductStockDelta,
+  markProductAvailable,
+  markProductSoldOut,
   resetLimitedStockZero,
   saveProductInventoryBatch,
 } from '../../lib/inventoryActions';
@@ -186,13 +188,13 @@ export function InventoryManagerTab({ onAudit, onNotify }: InventoryManagerTabPr
         productType: 'cake',
         item: cake,
         categoryLabel: `Cakes · ${
-          cake.cakeType === 'bento'
+          cake.id === 'chocolate-truffle-bento-cake'
+            ? 'Chocolate Truffle Bento Cake'
+            : cake.cakeType === 'bento'
             ? 'Bento Cake'
-            : cake.cakeType === 'sicle'
-            ? 'Cake Sicles'
             : cake.cakeType === 'truffle'
             ? 'Chocolate Truffle Cake (Pre-Order)'
-            : 'Party Cake'
+            : 'Cake'
         }`,
         imageUrl: cake.imageUrl || fallback,
         derivativeUrl: cake.imageDerivativeUrl,
@@ -370,33 +372,39 @@ export function InventoryManagerTab({ onAudit, onNotify }: InventoryManagerTabPr
     const prevNorm = normalizeInventoryFields(entry.item, {
       isCake: entry.productType === 'cake',
     });
-    const nextAvailable = !prevNorm.available;
+    const currentlyOrderable = prevNorm.available && !prevNorm.soldOut;
 
     await withBusy(entry.key, async () => {
       if (!user) return;
-      await saveProductInventoryBatch({
-        item: entry.item,
-        productType: entry.productType,
-        actorUid: user.uid,
-        stockMode: prevNorm.stockMode,
-        stockQuantity: prevNorm.stockQuantity,
-        stockUnit: prevNorm.stockUnit,
-        lowStockThreshold: prevNorm.lowStockThreshold,
-        available: nextAvailable,
-        actionType: 'availability_toggle',
-        reason: nextAvailable
-          ? 'Admin marked item Available'
-          : 'Admin marked item Manually Unavailable',
-      });
-      await onAudit(
-        'INVENTORY_AVAILABILITY',
-        `${entry.productType === 'cake' ? 'cake_menu' : 'food_menu'}/${entry.item.id}`,
-        `${entry.item.name} -> ${nextAvailable ? 'Available' : 'Manually Unavailable'}`
-      );
-      clearDraft(entry.key);
-      onNotify(
-        `"${entry.item.name}" marked ${nextAvailable ? 'Available' : 'Unavailable'}.`
-      );
+      if (currentlyOrderable) {
+        await markProductSoldOut({
+          item: entry.item,
+          productType: entry.productType,
+          actorUid: user.uid,
+          reason: 'Admin clicked Mark as Sold Out',
+        });
+        await onAudit(
+          'INVENTORY_SOLD_OUT',
+          `${entry.productType === 'cake' ? 'cake_menu' : 'food_menu'}/${entry.item.id}`,
+          `${entry.item.name} -> SOLD OUT`
+        );
+        clearDraft(entry.key);
+        onNotify(`"${entry.item.name}" marked SOLD OUT across all devices.`);
+      } else {
+        await markProductAvailable({
+          item: entry.item,
+          productType: entry.productType,
+          actorUid: user.uid,
+          reason: 'Admin clicked Mark as Available',
+        });
+        await onAudit(
+          'INVENTORY_AVAILABILITY',
+          `${entry.productType === 'cake' ? 'cake_menu' : 'food_menu'}/${entry.item.id}`,
+          `${entry.item.name} -> Available`
+        );
+        clearDraft(entry.key);
+        onNotify(`"${entry.item.name}" is now AVAILABLE for ordering.`);
+      }
     });
   };
 
@@ -640,15 +648,19 @@ export function InventoryManagerTab({ onAudit, onNotify }: InventoryManagerTabPr
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleQuickToggleAvailable(entry)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-colors ${
-                          norm.available
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900 hover:bg-emerald-100'
-                            : 'bg-zinc-900 border-zinc-900 text-white hover:bg-zinc-800'
-                        }`}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold border transition-colors ${
+                          norm.available && !norm.soldOut
+                            ? 'bg-red-600 border-red-600 text-white hover:bg-red-700'
+                            : 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
+                        } disabled:opacity-50`}
                       >
                         <Power className="w-3.5 h-3.5" />
                         <span>
-                          {norm.available ? 'Available (Click to Pause)' : 'Unavailable (Mark Available)'}
+                          {isBusy
+                            ? 'Updating...'
+                            : norm.available && !norm.soldOut
+                            ? 'Mark as Sold Out'
+                            : 'Mark as Available'}
                         </span>
                       </button>
 

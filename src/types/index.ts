@@ -2,7 +2,6 @@ export type FoodCategory =
   | 'Starters'
   | 'Main Course – Lunch & Dinner'
   | 'Indian Breads'
-  | 'Seafood Specials'
   | 'Evening Snacks – Pizza Corner'
   | 'Burger Corner'
   | 'Fries Corner'
@@ -53,6 +52,7 @@ export interface FoodMenuItem {
   imageDerivativeUrl?: string;
   mediaId?: string;
   available: boolean;
+  isVeg?: boolean;
   sortOrder: number;
   stockMode?: StockMode;
   stockQuantity?: number;
@@ -128,7 +128,6 @@ export type WebsiteSectionId =
   | 'promo_banner'
   | 'cat_starters'
   | 'cat_main_course'
-  | 'cat_seafood'
   | 'cat_pizza'
   | 'cat_burger'
   | 'cat_fries'
@@ -342,6 +341,13 @@ export type RefundStatus =
   | 'Refund Completed'
   | 'Refund Rejected';
 
+export type SpiceLevel =
+  | 'non_spicy'
+  | 'mild_spicy'
+  | 'medium_spicy'
+  | 'extra_spicy'
+  | 'chefs_standard';
+
 export interface OrderRecord {
   orderId: string;
   customerId: string;
@@ -361,6 +367,9 @@ export interface OrderRecord {
   landmark?: string;
   completeAddress?: string;
   deliveryInstructions?: string;
+  spiceLevel?: SpiceLevel;
+  spiceLevelLabel?: string;
+  cookingInstructions?: string;
   estimatedDeliveryTimeText?: string;
   deliveryAddressSummary: string;
   deliveryRuleAcknowledged: boolean;

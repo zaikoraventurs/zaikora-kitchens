@@ -1,4 +1,5 @@
 import type { CakeMenuItem, CartItem, FoodMenuItem, StockMode } from '../types/index.ts';
+import { isDiscontinuedCakeItem, isDiscontinuedFoodItem } from '../data/catalog.ts';
 
 export const STOCK_UNIT_OPTIONS = [
   'Plates',
@@ -106,7 +107,7 @@ export function normalizeInventoryFields(
     10000
   );
   const available = item.available !== false;
-  const soldOut = stockMode === 'limited' && stockQuantity <= 0;
+  const soldOut = item.soldOut === true || (stockMode === 'limited' && stockQuantity <= 0);
 
   return {
     available,
@@ -143,7 +144,7 @@ export function isItemOrderable(
   options?: { isCake?: boolean }
 ): boolean {
   const n = normalizeInventoryFields(item, options);
-  return n.available && (n.stockMode === 'unlimited' || n.stockQuantity > 0);
+  return n.available && !n.soldOut && (n.stockMode === 'unlimited' || n.stockQuantity > 0);
 }
 
 export function getMaxOrderableForProduct(
@@ -151,7 +152,7 @@ export function getMaxOrderableForProduct(
   options?: { isCake?: boolean }
 ): number {
   const n = normalizeInventoryFields(item, options);
-  if (!n.available) return 0;
+  if (!n.available || n.soldOut) return 0;
   if (n.stockMode === 'unlimited') return Number.POSITIVE_INFINITY;
   return n.stockQuantity;
 }
@@ -192,7 +193,7 @@ export function canAddAnotherUnitToCart(
   currentCartKey?: string
 ): boolean {
   const n = normalizeInventoryFields(item, { isCake: productType === 'cake' });
-  if (!n.available) return false;
+  if (!n.available || n.soldOut) return false;
   if (n.stockMode === 'unlimited') return desiredLineQty > 0;
   const otherQty = getCartQuantityForProduct(cart, productType, item.id, currentCartKey);
   return desiredLineQty > 0 && otherQty + desiredLineQty <= n.stockQuantity;
@@ -204,6 +205,17 @@ export function getInventoryStatusMeta(
 ): InventoryStatusMeta {
   const n = normalizeInventoryFields(item, options);
 
+  if (n.soldOut) {
+    return {
+      code: 'SOLD_OUT',
+      orderable: false,
+      customerBadge: 'SOLD OUT',
+      customerWarning: 'SOLD OUT',
+      adminBadge: 'SOLD OUT',
+      remainingLabel: n.stockMode === 'limited' ? `0 ${n.stockUnit}` : 'Sold Out (Manual)',
+    };
+  }
+
   if (!n.available) {
     return {
       code: 'UNAVAILABLE',
@@ -213,17 +225,6 @@ export function getInventoryStatusMeta(
       adminBadge: 'MANUALLY UNAVAILABLE',
       remainingLabel:
         n.stockMode === 'limited' ? `${n.stockQuantity} ${n.stockUnit}` : 'Unlimited (Paused)',
-    };
-  }
-
-  if (n.soldOut) {
-    return {
-      code: 'SOLD_OUT',
-      orderable: false,
-      customerBadge: 'SOLD OUT',
-      customerWarning: 'SOLD OUT',
-      adminBadge: 'SOLD OUT',
-      remainingLabel: `0 ${n.stockUnit}`,
     };
   }
 
@@ -266,6 +267,28 @@ export function clampCartToInventory(
   let changed = false;
 
   for (const line of cart) {
+    if (
+      line.productType === 'food' &&
+      isDiscontinuedFoodItem({ id: line.productId, name: line.name })
+    ) {
+      changed = true;
+      notices.push(
+        `"${line.name}" has been discontinued and was removed from your cart.`
+      );
+      continue;
+    }
+
+    if (
+      line.productType === 'cake' &&
+      isDiscontinuedCakeItem({ id: line.productId, name: line.name })
+    ) {
+      changed = true;
+      notices.push(
+        `"${line.name}" is no longer available and was removed from your cart.`
+      );
+      continue;
+    }
+
     const liveItem =
       line.productType === 'cake' ? cakeMap.get(line.productId) : foodMap.get(line.productId);
 

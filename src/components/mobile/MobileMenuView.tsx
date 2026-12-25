@@ -5,7 +5,9 @@ import { FoodImage } from '../BrandLogo';
 import { ChocolateTruffleCakeCard } from '../ChocolateTruffleCakeCard';
 import { FestiveOfferBanner } from '../FestiveOfferBanner';
 import { FssaiLicenceSection } from '../FssaiLicenceSection';
+import { OrderStepsBar } from '../OrderStepsBar';
 import { StockNoticeBanner } from '../StockNoticeBanner';
+import { VegBadge } from '../VegBadge';
 import { useApp } from '../../context/AppContext';
 import { getDishAuthenticDefaultImage } from '../../data/catalog';
 import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../../lib/inventory';
@@ -54,8 +56,8 @@ export function MobileMenuView({
             type="search"
             value={searchTerm}
             onChange={(e) => onSearchTermChange(e.target.value)}
-            placeholder="Search for food, dishes and more..."
-            aria-label="Search dishes in food menu"
+            placeholder="Search dishes, biryani, pizza..."
+            aria-label="Search dishes, biryani, pizza..."
             className="w-full min-h-[44px] pl-10 pr-10 py-2 bg-white border border-zinc-300 rounded-xl text-base text-zinc-900 placeholder:text-sm placeholder:text-zinc-400 focus:outline-none focus:border-[#E88D14]"
           />
           {searchTerm && (
@@ -84,7 +86,7 @@ export function MobileMenuView({
                     : 'bg-white text-zinc-700 border-zinc-200 active:border-zinc-400'
                 }`}
               >
-                {cat === 'Desserts' ? 'Dessert Corner' : cat}
+                {cat === 'All' ? 'All Items' : cat}
               </button>
             );
           })}
@@ -92,6 +94,7 @@ export function MobileMenuView({
       </div>
 
       <div className="px-3.5 pt-4 space-y-5">
+        <OrderStepsBar currentStep={1} />
         {!settings.isAcceptingOrders && (
           <div className="p-3.5 bg-red-50 text-red-950 rounded-xl border border-red-300 text-xs font-medium">
             ZAIKORA KITCHENS is currently CLOSED. Browse the menu normally — ordering is disabled until we reopen.
@@ -196,8 +199,9 @@ export function MobileMenuView({
                                 </span>
                               )}
                             </div>
-                            <h3 className="text-sm font-bold text-zinc-900 mt-0.5 leading-snug">
-                              {item.name}
+                            <h3 className="text-sm font-bold text-zinc-900 mt-0.5 leading-snug flex items-center gap-1.5">
+                              {item.isVeg && <VegBadge size="sm" />}
+                              <span className="truncate">{item.name}</span>
                             </h3>
                             {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                               <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
@@ -245,7 +249,7 @@ export function MobileMenuView({
                                     imageUrl: resolvedSrc,
                                   })
                                 }
-                                className="min-h-[38px] px-4 bg-[#0A0A0B] text-white text-xs font-bold rounded-lg active:bg-[#E88D14] active:text-black transition-colors whitespace-nowrap"
+                                className="min-h-[42px] px-5 bg-[#0A0A0B] text-white text-sm font-bold rounded-lg active:bg-[#E88D14] active:text-black transition-colors whitespace-nowrap"
                               >
                                 ADD
                               </button>
@@ -295,7 +299,7 @@ export function MobileMenuView({
               <div>
                 <p className="text-xs font-bold text-white">Looking for Cakes?</p>
                 <p className="text-[11px] text-zinc-400 mt-0.5">
-                  Visit our separate Cakes page for Bento Cakes, Cake Sicles, Chocolate Truffle Cake &amp; Party Cakes.
+                  Visit our separate Cakes page for Bento Cakes, Chocolate Truffle Bento Cake &amp; Chocolate Truffle Cake.
                 </p>
               </div>
             </div>

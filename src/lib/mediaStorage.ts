@@ -68,12 +68,6 @@ export const WEBSITE_MEDIA_SECTIONS: ReadonlyArray<{
     supportsVideo: false,
   },
   {
-    id: 'cat_seafood',
-    label: 'Category Image: Seafood Specials',
-    description: 'Category shortcut card & fallback dish image for Seafood Specials',
-    supportsVideo: false,
-  },
-  {
     id: 'cat_pizza',
     label: 'Category Image: Pizza Corner',
     description: 'Category shortcut card & fallback dish image for Pizza Corner',
@@ -114,7 +108,6 @@ export const WEBSITE_MEDIA_SECTIONS: ReadonlyArray<{
 export const CATEGORY_TO_SECTION_ID: Record<string, WebsiteSectionId> = {
   Starters: 'cat_starters',
   'Main Course – Lunch & Dinner': 'cat_main_course',
-  'Seafood Specials': 'cat_seafood',
   'Evening Snacks – Pizza Corner': 'cat_pizza',
   'Burger Corner': 'cat_burger',
   'Fries Corner': 'cat_fries',

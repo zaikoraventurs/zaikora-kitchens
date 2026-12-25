@@ -683,6 +683,22 @@ export function TrackOrderPage() {
                     {trackedOrder.deliveryInstructions}
                   </p>
                 )}
+                {(trackedOrder.spiceLevelLabel || trackedOrder.cookingInstructions) && (
+                  <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-amber-950 space-y-0.5">
+                    {trackedOrder.spiceLevelLabel && (
+                      <p>
+                        <span className="font-semibold">Spice Level:</span>{' '}
+                        {trackedOrder.spiceLevelLabel}
+                      </p>
+                    )}
+                    {trackedOrder.cookingInstructions && (
+                      <p className="break-words">
+                        <span className="font-semibold">Cooking Instructions:</span>{' '}
+                        {trackedOrder.cookingInstructions}
+                      </p>
+                    )}
+                  </div>
+                )}
                 {trackedOrder.hasPreOrderItems && trackedOrder.preOrderDatesSummary && (
                   <p className="text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
                     <span className="font-bold">Scheduled Pre-Order Delivery:</span>{' '}
@@ -1207,6 +1223,22 @@ export function TrackOrderPage() {
                     <span className="font-semibold text-zinc-900">Delivery Instructions:</span>{' '}
                     {trackedOrder.deliveryInstructions}
                   </p>
+                )}
+                {(trackedOrder.spiceLevelLabel || trackedOrder.cookingInstructions) && (
+                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-950 space-y-0.5">
+                    {trackedOrder.spiceLevelLabel && (
+                      <p>
+                        <span className="font-semibold">Spice Level:</span>{' '}
+                        {trackedOrder.spiceLevelLabel}
+                      </p>
+                    )}
+                    {trackedOrder.cookingInstructions && (
+                      <p className="break-words">
+                        <span className="font-semibold">Cooking Instructions:</span>{' '}
+                        {trackedOrder.cookingInstructions}
+                      </p>
+                    )}
+                  </div>
                 )}
                 {trackedOrder.hasPreOrderItems && trackedOrder.preOrderDatesSummary && (
                   <p className="text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 font-medium">

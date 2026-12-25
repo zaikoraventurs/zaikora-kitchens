@@ -4,6 +4,7 @@ import { doc, getDoc, getDocFromServer } from 'firebase/firestore';
 import { ArrowRight, Minus, Plus, ShoppingBag, Tag, Trash2 } from 'lucide-react';
 import { BrandLogo, FoodImage } from '../components/BrandLogo';
 import { FestiveOfferProgressBar } from '../components/FestiveOfferProgressBar';
+import { OrderStepsBar } from '../components/OrderStepsBar';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
 import { MobileCartView } from '../components/mobile/MobileCartView';
 import { useApp } from '../context/AppContext';
@@ -213,6 +214,8 @@ export function CartPage() {
         </div>
       </div>
 
+      <OrderStepsBar currentStep={2} />
+
       <StockNoticeBanner />
 
       {cart.length === 0 ? (
@@ -220,7 +223,7 @@ export function CartPage() {
           <ShoppingBag className="w-10 h-10 text-zinc-400 mx-auto" />
           <h2 className="text-xl font-semibold text-zinc-900">Your cart is empty</h2>
           <p className="text-sm text-zinc-600 max-w-md mx-auto">
-            Browse our freshly prepared Food Menu or visit our separate Cakes page to add Bento Cakes and Cake Sicles.
+            Browse our freshly prepared Food Menu or visit our separate Cakes page to add Bento Cakes and Chocolate Truffle Cake.
           </p>
           <div className="pt-2 flex justify-center gap-3">
             <Link

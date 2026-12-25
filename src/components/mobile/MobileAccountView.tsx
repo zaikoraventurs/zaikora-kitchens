@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
   AlertCircle,
   Bell,
@@ -22,7 +21,6 @@ import {
   formatDeliveryModeLabel,
   OTHER_NEARBY_LOCATION_ID,
 } from '../../lib/deliveryLocations';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { formatDateTime, formatRupees } from '../../lib/pricing';
 import type { CommunityType, CustomerAddress } from '../../types';
 
@@ -140,11 +138,15 @@ export function MobileAccountView({
     customerEmail,
     customerProfile,
     addresses,
+    updateCustomerAddress,
+    setDefaultCustomerAddress,
     deliveryLocations,
     deliverySettings,
     notifications,
     payments,
   } = useApp();
+  const [settingDefaultId, setSettingDefaultId] = useState<string | null>(null);
+  const [addrErrorMsg, setAddrErrorMsg] = useState('');
 
   const [editingAddr, setEditingAddr] = useState<CustomerAddress | null>(null);
   const [editLabel, setEditLabel] = useState('Home');
@@ -182,6 +184,7 @@ export function MobileAccountView({
     e.preventDefault();
     if (!user || !editingAddr || !editApartment.trim()) return;
     setSavingEdit(true);
+    setAddrErrorMsg('');
     const matched =
       editLocationId === OTHER_NEARBY_LOCATION_ID
         ? { name: deliverySettings.otherNearbyLabel, zoneType: 'outside_eldorado' as CommunityType }
@@ -193,7 +196,7 @@ export function MobileAccountView({
             };
           })();
     try {
-      await updateDoc(doc(db, 'customers', user.uid, 'addresses', editingAddr.id), {
+      const res = await updateCustomerAddress(editingAddr.id, {
         label: editLabel.trim().slice(0, 40) || 'Home',
         recipientName: (customerProfile?.name || nameInput || 'Customer').slice(0, 100),
         phone: (verifiedPhone || customerProfile?.phone || '').slice(0, 20),
@@ -209,17 +212,27 @@ export function MobileAccountView({
         deliveryInstructions: editInstructions.trim().slice(0, 240),
         preferredDeliveryMode: editPreferredMode,
         isDefault: Boolean(editingAddr.isDefault),
-        updatedAt: serverTimestamp(),
       });
+      if (!res.ok) {
+        setAddrErrorMsg(res.error || 'Could not update address.');
+        return;
+      }
       setEditingAddr(null);
-    } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.UPDATE,
-        `customers/${user.uid}/addresses/${editingAddr.id}`
-      );
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const handleSetDefault = async (id: string) => {
+    setSettingDefaultId(id);
+    setAddrErrorMsg('');
+    try {
+      const res = await setDefaultCustomerAddress(id);
+      if (!res.ok) {
+        setAddrErrorMsg(res.error || 'Could not update default address.');
+      }
+    } finally {
+      setSettingDefaultId(null);
     }
   };
 
@@ -240,14 +253,16 @@ export function MobileAccountView({
               <p className="text-[11px] text-zinc-400 truncate mt-0.5">{customerEmail}</p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="min-h-[40px] px-3 bg-zinc-900 border border-zinc-700 text-zinc-100 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 shrink-0 active:bg-red-700"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Logout</span>
-          </button>
+          <div className="flex flex-col items-end gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onLogout}
+              className="min-h-[40px] px-3 bg-zinc-900 border border-zinc-700 text-zinc-100 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 active:bg-red-700"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Logout</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-zinc-800 text-xs">
@@ -457,17 +472,26 @@ export function MobileAccountView({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <MapPin className="w-4 h-4 text-[#D97706]" />
-            <h2 className="text-sm font-bold text-zinc-900">Saved Addresses</h2>
+            <div>
+              <h2 className="text-sm font-bold text-zinc-900">Saved Addresses</h2>
+              <p className="text-[11px] text-zinc-500">Synced securely across your devices</p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onToggleAddressForm}
-            className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 bg-zinc-100 text-zinc-900 text-xs font-semibold rounded-lg"
+            className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 bg-zinc-100 text-zinc-900 text-xs font-semibold rounded-lg shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add</span>
           </button>
         </div>
+
+        {addrErrorMsg && (
+          <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+            {addrErrorMsg}
+          </p>
+        )}
 
         {showAddressForm && (
           <form
@@ -475,7 +499,25 @@ export function MobileAccountView({
             className="p-3.5 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2.5"
           >
             <div>
-              <label className="block text-xs font-semibold text-zinc-700 mb-1">Label</label>
+              <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                Address Label
+              </label>
+              <div className="flex items-center gap-1.5 mb-2">
+                {(['Home', 'Work', 'Other'] as const).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => onAddrLabelChange(preset)}
+                    className={`zk-addr-chip min-h-[34px] px-3 rounded-full text-xs font-semibold border ${
+                      addrLabel === preset
+                        ? 'bg-[#171210] text-white border-[#171210]'
+                        : 'bg-white text-zinc-700 border-zinc-300'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
               <input
                 type="text"
                 maxLength={40}
@@ -626,11 +668,16 @@ export function MobileAccountView({
         )}
 
         {addresses.length === 0 ? (
-          <p className="text-xs text-zinc-500">No saved addresses yet.</p>
+          <p className="text-xs text-zinc-500">No saved addresses yet. Add one for faster checkout.</p>
         ) : (
           <div className="space-y-2.5">
             {addresses.map((addr) => (
-              <div key={addr.id} className="p-3 border border-zinc-200 rounded-xl">
+              <div
+                key={addr.id}
+                className={`p-3 border rounded-xl ${
+                  addr.isDefault ? 'border-emerald-300 bg-emerald-50/20' : 'border-zinc-200'
+                }`}
+              >
                 {editingAddr?.id === addr.id ? (
                   <form onSubmit={handleSaveEdit} className="space-y-2.5">
                     <p className="text-xs font-bold text-zinc-900">Edit Address</p>
@@ -763,16 +810,23 @@ export function MobileAccountView({
                 ) : (
                   <div className="flex items-start justify-between gap-2">
                     <div className="text-xs space-y-0.5 min-w-0">
-                      <p className="font-bold text-zinc-900">
-                        {addr.label} ·{' '}
-                        {addr.deliveryLocationName ||
-                          (addr.community === 'brigade_eldorado'
-                            ? 'Brigade Eldorado'
-                            : 'Nearby Community')}
-                        {addr.preferredDeliveryMode
-                          ? ` (${formatDeliveryModeLabel(addr.preferredDeliveryMode)})`
-                          : ''}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-bold text-zinc-900">
+                          {addr.label} ·{' '}
+                          {addr.deliveryLocationName ||
+                            (addr.community === 'brigade_eldorado'
+                              ? 'Brigade Eldorado'
+                              : 'Nearby Community')}
+                          {addr.preferredDeliveryMode
+                            ? ` (${formatDeliveryModeLabel(addr.preferredDeliveryMode)})`
+                            : ''}
+                        </p>
+                        {addr.isDefault && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            Default
+                          </span>
+                        )}
+                      </div>
                       <p className="text-zinc-600">
                         {addr.apartmentName}
                         {addr.blockOrTower ? `, ${addr.blockOrTower}` : ''}
@@ -788,6 +842,16 @@ export function MobileAccountView({
                           Instructions: {addr.deliveryInstructions}
                         </p>
                       )}
+                      {!addr.isDefault && (
+                        <button
+                          type="button"
+                          disabled={settingDefaultId === addr.id}
+                          onClick={() => handleSetDefault(addr.id)}
+                          className="mt-1 inline-flex items-center min-h-[32px] text-[11px] font-semibold text-[#D97706] underline"
+                        >
+                          {settingDefaultId === addr.id ? 'Updating...' : 'Set as Default'}
+                        </button>
+                      )}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       <button
@@ -801,7 +865,7 @@ export function MobileAccountView({
                       <button
                         type="button"
                         onClick={() => onDeleteAddress(addr.id)}
-                        aria-label="Delete address"
+                        aria-label="Delete"
                         className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-400 active:text-red-600"
                       >
                         <Trash2 className="w-4 h-4" />

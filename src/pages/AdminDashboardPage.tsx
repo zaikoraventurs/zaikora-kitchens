@@ -32,6 +32,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Flame,
   Gift,
   Image as ImageIcon,
   KeyRound,
@@ -60,6 +61,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { BrandLogo, FoodImage } from '../components/BrandLogo';
+import { VegBadge } from '../components/VegBadge';
 import { AdminWakeLockControl } from '../components/admin/AdminWakeLockControl';
 import { AdvertisementManagementTab } from '../components/admin/AdvertisementManagementTab';
 import { AutomaticOffersManager } from '../components/admin/AutomaticOffersManager';
@@ -1282,6 +1284,7 @@ export function AdminDashboardPage() {
       quantityLabel: (merged.quantityLabel || '1 serving').trim().slice(0, 60),
       originalPrice: Math.min(50000, Math.max(1, Math.round(Number(merged.originalPrice || 100)))),
       prepTimeMinutes: prepMinutes,
+      ...(typeof merged.isVeg === 'boolean' ? { isVeg: merged.isVeg } : {}),
       ...(typeof merged.isPreOrderOnly === 'boolean'
         ? { isPreOrderOnly: merged.isPreOrderOnly }
         : {}),
@@ -1611,28 +1614,40 @@ export function AdminDashboardPage() {
   const handleToggleFoodAvailability = async (item: FoodMenuItem) => {
     setFoodListError('');
     setBusyFoodId(item.id);
-    const nextAvailable = !item.available;
+    const isCurrentlyOrderable = item.available !== false && item.soldOut !== true && !(item.stockMode === 'limited' && (item.stockQuantity ?? 0) <= 0);
+    const nextAvailable = !isCurrentlyOrderable;
+    const nextSoldOut = !nextAvailable;
     try {
       const ref = doc(db, 'food_menu', item.id);
       const snap = await getDoc(ref);
+      const stockFix: Record<string, unknown> =
+        nextAvailable && item.stockMode === 'limited' && (item.stockQuantity ?? 0) <= 0
+          ? { stockMode: 'unlimited' }
+          : {};
       if (snap.exists()) {
         await updateDoc(ref, {
           available: nextAvailable,
+          soldOut: nextSoldOut,
+          ...stockFix,
           updatedAt: serverTimestamp(),
         });
       } else {
         await setDoc(
           ref,
-          buildSanitizedFoodDocPayload(item, { available: nextAvailable }),
+          {
+            ...buildSanitizedFoodDocPayload(item, { available: nextAvailable }),
+            soldOut: nextSoldOut,
+            ...stockFix,
+          },
           { merge: true }
         );
       }
       await recordAdminAudit(
         'TOGGLE_FOOD_STOCK',
         `food_menu/${item.id}`,
-        `Set ${item.name} availability to ${nextAvailable ? 'In Stock' : 'Hidden'}`
+        `Set ${item.name} status to ${nextAvailable ? 'Available' : 'Sold Out'}`
       );
-      showNotice(`"${item.name}" is now ${nextAvailable ? 'IN STOCK (visible to customers)' : 'HIDDEN (out of stock)'}.`);
+      showNotice(`"${item.name}" is now ${nextAvailable ? 'AVAILABLE (customers can order)' : 'SOLD OUT (ordering blocked)'}.`);
     } catch (err) {
       const msg = extractFriendlyError(err, `Unable to update stock status for "${item.name}".`);
       setFoodListError(msg);
@@ -1944,28 +1959,40 @@ export function AdminDashboardPage() {
   const handleToggleCakeAvailability = async (cake: CakeMenuItem) => {
     setCakeListError('');
     setBusyCakeId(cake.id);
-    const nextAvailable = !cake.available;
+    const isCurrentlyOrderable = cake.available !== false && cake.soldOut !== true && !(cake.stockMode === 'limited' && (cake.stockQuantity ?? 0) <= 0);
+    const nextAvailable = !isCurrentlyOrderable;
+    const nextSoldOut = !nextAvailable;
     try {
       const ref = doc(db, 'cake_menu', cake.id);
       const snap = await getDoc(ref);
+      const stockFix: Record<string, unknown> =
+        nextAvailable && cake.stockMode === 'limited' && (cake.stockQuantity ?? 0) <= 0
+          ? { stockMode: 'unlimited' }
+          : {};
       if (snap.exists()) {
         await updateDoc(ref, {
           available: nextAvailable,
+          soldOut: nextSoldOut,
+          ...stockFix,
           updatedAt: serverTimestamp(),
         });
       } else {
         await setDoc(
           ref,
-          buildSanitizedCakeDocPayload(cake, { available: nextAvailable }),
+          {
+            ...buildSanitizedCakeDocPayload(cake, { available: nextAvailable }),
+            soldOut: nextSoldOut,
+            ...stockFix,
+          },
           { merge: true }
         );
       }
       await recordAdminAudit(
         'TOGGLE_CAKE_STOCK',
         `cake_menu/${cake.id}`,
-        `Set ${cake.name} status to ${nextAvailable ? 'Active' : 'Hidden'}`
+        `Set ${cake.name} status to ${nextAvailable ? 'Available' : 'Sold Out'}`
       );
-      showNotice(`Cake "${cake.name}" is now ${nextAvailable ? 'ACTIVE' : 'HIDDEN'}.`);
+      showNotice(`Cake "${cake.name}" is now ${nextAvailable ? 'AVAILABLE (customers can order)' : 'SOLD OUT (ordering blocked)'}.`);
     } catch (err) {
       const msg = extractFriendlyError(err, `Unable to update "${cake.name}".`);
       setCakeListError(msg);
@@ -2965,6 +2992,29 @@ export function AdminDashboardPage() {
                         )}
                       </div>
 
+                      {(order.spiceLevelLabel || order.cookingInstructions) && (
+                        <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-xs space-y-1">
+                          <p className="font-bold text-amber-950 flex items-center gap-1.5">
+                            <Flame className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span>Cooking Preferences</span>
+                          </p>
+                          {order.spiceLevelLabel && (
+                            <p className="text-amber-900">
+                              <span className="font-semibold">Spice Level:</span>{' '}
+                              <span className="inline-block px-1.5 py-0.5 bg-amber-200/80 text-amber-950 font-bold rounded text-[11px]">
+                                {order.spiceLevelLabel}
+                              </span>
+                            </p>
+                          )}
+                          {order.cookingInstructions && (
+                            <p className="text-amber-950 font-medium break-words">
+                              <span className="font-bold">Special Instructions:</span>{' '}
+                              {order.cookingInstructions}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-600">
                         <span>
                           Total Paid:{' '}
@@ -3625,11 +3675,34 @@ export function AdminDashboardPage() {
                         )}
                         {order.deliveryInstructions && (
                           <p className="text-[11px] text-amber-800">
-                            Instructions: {order.deliveryInstructions}
+                            Delivery Instructions: {order.deliveryInstructions}
                           </p>
                         )}
                       </div>
                     </div>
+
+                    {(order.spiceLevelLabel || order.cookingInstructions) && (
+                      <div className="p-3 bg-amber-50 border border-amber-300 rounded-lg text-xs space-y-1">
+                        <p className="font-bold text-amber-950 flex items-center gap-1.5">
+                          <Flame className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>Cooking Preferences</span>
+                        </p>
+                        {order.spiceLevelLabel && (
+                          <p className="text-amber-900">
+                            <span className="font-semibold">Spice Level:</span>{' '}
+                            <span className="inline-block px-2 py-0.5 bg-amber-200/80 text-amber-950 font-bold rounded text-[11px]">
+                              {order.spiceLevelLabel}
+                            </span>
+                          </p>
+                        )}
+                        {order.cookingInstructions && (
+                          <p className="text-amber-950 font-semibold break-words">
+                            <span className="font-bold">Special Instructions:</span>{' '}
+                            {order.cookingInstructions}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     {(order.rejectionReason || order.refundId || order.refundStatus) && (
                       <div className="p-3.5 bg-zinc-50 border border-zinc-200 rounded-lg text-xs space-y-1.5">
@@ -4308,8 +4381,9 @@ export function AdminDashboardPage() {
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="space-y-0.5">
-                          <p className="text-sm font-semibold text-zinc-900">
-                            {item.name}{' '}
+                          <p className="text-sm font-semibold text-zinc-900 flex items-center gap-1.5 flex-wrap">
+                            {item.isVeg && <VegBadge size="sm" />}
+                            <span>{item.name}</span>
                             <span className="text-xs font-normal text-zinc-500">
                               ({item.quantityLabel})
                             </span>
@@ -4340,12 +4414,20 @@ export function AdminDashboardPage() {
                             disabled={rowBusy}
                             onClick={() => handleToggleFoodAvailability(item)}
                             className={`px-2.5 py-1.5 text-xs font-semibold rounded-md disabled:opacity-50 ${
-                              item.available
-                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
-                                : 'bg-zinc-100 text-zinc-700 border border-zinc-300 hover:bg-zinc-200'
+                              item.available !== false &&
+                              item.soldOut !== true &&
+                              !(item.stockMode === 'limited' && (item.stockQuantity ?? 0) <= 0)
+                                ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
+                                : 'bg-emerald-600 text-white border border-emerald-600 hover:bg-emerald-700'
                             }`}
                           >
-                            {rowBusy ? 'Saving...' : item.available ? 'In Stock' : 'Hidden'}
+                            {rowBusy
+                              ? 'Saving...'
+                              : item.available !== false &&
+                                item.soldOut !== true &&
+                                !(item.stockMode === 'limited' && (item.stockQuantity ?? 0) <= 0)
+                              ? 'Mark Sold Out'
+                              : 'Mark Available'}
                           </button>
                           <button
                             type="button"
@@ -4804,12 +4886,20 @@ export function AdminDashboardPage() {
                             disabled={rowBusy}
                             onClick={() => handleToggleCakeAvailability(cake)}
                             className={`px-2.5 py-1.5 text-xs font-semibold rounded-md disabled:opacity-50 ${
-                              cake.available
-                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
-                                : 'bg-zinc-100 text-zinc-700 border border-zinc-300 hover:bg-zinc-200'
+                              cake.available !== false &&
+                              cake.soldOut !== true &&
+                              !(cake.stockMode === 'limited' && (cake.stockQuantity ?? 0) <= 0)
+                                ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
+                                : 'bg-emerald-600 text-white border border-emerald-600 hover:bg-emerald-700'
                             }`}
                           >
-                            {rowBusy ? 'Saving...' : cake.available ? 'Active' : 'Hidden'}
+                            {rowBusy
+                              ? 'Saving...'
+                              : cake.available !== false &&
+                                cake.soldOut !== true &&
+                                !(cake.stockMode === 'limited' && (cake.stockQuantity ?? 0) <= 0)
+                              ? 'Mark Sold Out'
+                              : 'Mark Available'}
                           </button>
                           <button
                             type="button"

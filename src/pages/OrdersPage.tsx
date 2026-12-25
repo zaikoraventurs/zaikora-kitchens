@@ -1,15 +1,151 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Package } from 'lucide-react';
+import { collection, getDocs } from 'firebase/firestore';
+import { ArrowRight, CheckCircle2, Package, RotateCcw, ShoppingBag } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { useApp } from '../context/AppContext';
-import { BRAND_NAME, isOrderCompletedOrClosed } from '../data/catalog';
+import {
+  BRAND_NAME,
+  isDiscontinuedFoodItem,
+  isOrderCompletedOrClosed,
+} from '../data/catalog';
 import { formatDeliveryModeLabel } from '../lib/deliveryLocations';
+import { db } from '../lib/firebase';
+import { isItemOrderable } from '../lib/inventory';
 import { formatPrepTimeLabel } from '../lib/prepTime';
 import { formatDateTime, formatRupees } from '../lib/pricing';
+import type { OrderItemRecord } from '../types';
 
 export function OrdersPage() {
-  const { isCustomerAuthenticated, orders, archivedOrders, customerName, verifiedPhone, phoneAccount } =
-    useApp();
+  const {
+    isCustomerAuthenticated,
+    orders,
+    archivedOrders,
+    customerName,
+    verifiedPhone,
+    phoneAccount,
+    foodMenu,
+    cakeMenu,
+    addToCart,
+    settings,
+  } = useApp();
+  const [reorderingOrderId, setReorderingOrderId] = useState<string | null>(null);
+  const [reorderFeedback, setReorderFeedback] = useState<{
+    orderId: string;
+    addedNames: string[];
+    unavailableNames: string[];
+    message: string;
+  } | null>(null);
+
+  const handleOrderAgain = async (orderId: string) => {
+    if (!settings.isAcceptingOrders) {
+      setReorderFeedback({
+        orderId,
+        addedNames: [],
+        unavailableNames: [],
+        message: 'ZAIKORA KITCHENS is currently closed. Please try again when we reopen.',
+      });
+      return;
+    }
+    setReorderingOrderId(orderId);
+    setReorderFeedback(null);
+    try {
+      const snap = await getDocs(collection(db, 'orders', orderId, 'items'));
+      const orderItems = snap.docs.map((d) => d.data() as OrderItemRecord);
+      if (orderItems.length === 0) {
+        setReorderFeedback({
+          orderId,
+          addedNames: [],
+          unavailableNames: [],
+          message: 'No items found in this order to reorder.',
+        });
+        return;
+      }
+      const addedNames: string[] = [];
+      const unavailableNames: string[] = [];
+
+      for (const oldItem of orderItems) {
+        const qty = Math.max(1, Math.min(20, Math.round(Number(oldItem.quantity) || 1)));
+        if (oldItem.productType === 'cake') {
+          const liveCake = cakeMenu.find((c) => c.id === oldItem.productId);
+          if (!liveCake || !isItemOrderable(liveCake, { isCake: true })) {
+            unavailableNames.push(oldItem.name);
+            continue;
+          }
+          const matchedWeight = liveCake.weightOptions?.find(
+            (w) =>
+              (oldItem.selectedWeightGrams && w.grams === oldItem.selectedWeightGrams) ||
+              (oldItem.selectedWeightLabel && w.label === oldItem.selectedWeightLabel)
+          );
+          const unitPrice = Math.round(
+            liveCake.originalPrice * (matchedWeight?.multiplier ?? 1)
+          );
+          const weightLabel = matchedWeight?.label ?? oldItem.selectedWeightLabel;
+          const weightGrams = matchedWeight?.grams ?? oldItem.selectedWeightGrams;
+          addToCart({
+            cartKey: `cake:${liveCake.id}:${weightGrams ? `${weightGrams}g` : 'std'}`,
+            productId: liveCake.id,
+            productType: 'cake',
+            name: liveCake.name,
+            quantityLabel: weightLabel || oldItem.quantityLabel || liveCake.quantityLabel,
+            originalPrice: unitPrice,
+            eligibleForAutoDiscount: true,
+            selectedFlavour: oldItem.selectedFlavour,
+            selectedWeightLabel: weightLabel,
+            selectedWeightGrams: weightGrams,
+            prepTimeMinutes: liveCake.prepTimeMinutes,
+            isPreOrderOnly: liveCake.isPreOrderOnly,
+            minAdvanceDays: liveCake.minAdvanceDays,
+            imageUrl: liveCake.imageUrl,
+            quantity: qty,
+          });
+          addedNames.push(liveCake.name);
+        } else {
+          if (isDiscontinuedFoodItem({ id: oldItem.productId, name: oldItem.name })) {
+            unavailableNames.push(oldItem.name);
+            continue;
+          }
+          const liveFood = foodMenu.find((f) => f.id === oldItem.productId);
+          if (!liveFood || !isItemOrderable(liveFood, { isCake: false })) {
+            unavailableNames.push(oldItem.name);
+            continue;
+          }
+          addToCart({
+            cartKey: `food:${liveFood.id}`,
+            productId: liveFood.id,
+            productType: 'food',
+            name: liveFood.name,
+            quantityLabel: liveFood.quantityLabel,
+            originalPrice: liveFood.originalPrice,
+            eligibleForAutoDiscount: true,
+            prepTimeMinutes: liveFood.prepTimeMinutes,
+            imageUrl: liveFood.imageUrl,
+            quantity: qty,
+          });
+          addedNames.push(liveFood.name);
+        }
+      }
+
+      setReorderFeedback({
+        orderId,
+        addedNames,
+        unavailableNames,
+        message:
+          addedNames.length > 0
+            ? 'Items from your previous order have been added to your cart.'
+            : 'None of the items from this order are currently available.',
+      });
+    } catch {
+      setReorderFeedback({
+        orderId,
+        addedNames: [],
+        unavailableNames: [],
+        message: 'No items found in this order to reorder.',
+      });
+    } finally {
+      setReorderingOrderId(null);
+    }
+  };
 
   const currentOrders = orders.filter((o) => !isOrderCompletedOrClosed(o.status));
   const pastOrders = orders.filter((o) => isOrderCompletedOrClosed(o.status));
@@ -98,6 +234,21 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      {(order.spiceLevelLabel || order.cookingInstructions) && (
+                        <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-950 space-y-0.5">
+                          {order.spiceLevelLabel && (
+                            <p>
+                              <span className="font-semibold">Spice:</span> {order.spiceLevelLabel}
+                            </p>
+                          )}
+                          {order.cookingInstructions && (
+                            <p className="break-words">
+                              <span className="font-semibold">Cooking Note:</span>{' '}
+                              {order.cookingInstructions}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <p className="text-[11px] text-zinc-500 truncate">
                         {order.fulfillmentType === 'collection'
                           ? 'Self-Collection'
@@ -182,6 +333,21 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      {(order.spiceLevelLabel || order.cookingInstructions) && (
+                        <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-950 space-y-0.5">
+                          {order.spiceLevelLabel && (
+                            <p>
+                              <span className="font-semibold">Spice:</span> {order.spiceLevelLabel}
+                            </p>
+                          )}
+                          {order.cookingInstructions && (
+                            <p className="break-words">
+                              <span className="font-semibold">Cooking Note:</span>{' '}
+                              {order.cookingInstructions}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       {(order.festiveDiscountAmount || 0) > 0 && (
                         <p className="text-[11px] font-semibold text-emerald-700">
                           {order.festiveOfferName || 'Christmas & Moonlight Special Offer'} ({order.festiveDiscountPercent || 0}% OFF): −{formatRupees(order.festiveDiscountAmount || 0)}
@@ -200,18 +366,62 @@ export function OrdersPage() {
                           </Link>
                         </p>
                       )}
-                      <div className="pt-2.5 border-t border-zinc-100 flex items-center justify-between gap-2">
+                      <div className="pt-2.5 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono font-bold text-sm text-zinc-900 tabular-nums">
                           {formatRupees(order.finalAmount)}
                         </span>
-                        <Link
-                          to={`/track/${order.orderId}`}
-                          className="min-h-[36px] px-3 bg-zinc-100 text-zinc-900 rounded-lg inline-flex items-center gap-1 text-xs font-semibold"
-                        >
-                          <span>View Order</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </Link>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={reorderingOrderId === order.orderId}
+                            onClick={() => void handleOrderAgain(order.orderId)}
+                            className="min-h-[38px] px-3.5 bg-[#E88D14] text-black rounded-lg inline-flex items-center gap-1.5 text-xs font-bold active:bg-[#d97706] disabled:opacity-60"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>
+                              {reorderingOrderId === order.orderId
+                                ? 'Adding...'
+                                : 'Order Again'}
+                            </span>
+                          </button>
+                          <Link
+                            to={`/track/${order.orderId}`}
+                            className="min-h-[38px] px-3 bg-zinc-100 text-zinc-900 rounded-lg inline-flex items-center gap-1 text-xs font-semibold"
+                          >
+                            <span>View</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </Link>
+                        </div>
                       </div>
+                      {reorderFeedback?.orderId === order.orderId && (
+                        <div
+                          className={`mt-2 p-2.5 rounded-lg border text-xs space-y-1.5 ${
+                            reorderFeedback.addedNames.length > 0
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                              : 'bg-amber-50 border-amber-200 text-amber-950'
+                          }`}
+                        >
+                          <p className="font-semibold flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>{reorderFeedback.message}</span>
+                          </p>
+                          {reorderFeedback.unavailableNames.length > 0 && (
+                            <p className="text-[11px]">
+                              Currently unavailable:{' '}
+                              <strong>{reorderFeedback.unavailableNames.join(', ')}</strong>
+                            </p>
+                          )}
+                          {reorderFeedback.addedNames.length > 0 && (
+                            <Link
+                              to="/cart"
+                              className="inline-flex items-center gap-1.5 font-bold text-[#065f46] underline"
+                            >
+                              <ShoppingBag className="w-3.5 h-3.5" />
+                              <span>View Cart</span>
+                            </Link>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -327,6 +537,21 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      {(order.spiceLevelLabel || order.cookingInstructions) && (
+                        <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-950 space-y-0.5">
+                          {order.spiceLevelLabel && (
+                            <p>
+                              <span className="font-semibold">Spice:</span> {order.spiceLevelLabel}
+                            </p>
+                          )}
+                          {order.cookingInstructions && (
+                            <p className="break-words">
+                              <span className="font-semibold">Cooking Note:</span>{' '}
+                              {order.cookingInstructions}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <p className="text-[11px] text-zinc-500 truncate">
                         {order.fulfillmentType === 'collection'
                           ? 'Self-Collection'
@@ -411,6 +636,21 @@ export function OrdersPage() {
                         )}
                       </div>
                       <p className="text-xs text-zinc-600 line-clamp-2">{order.itemsPreview}</p>
+                      {(order.spiceLevelLabel || order.cookingInstructions) && (
+                        <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-950 space-y-0.5">
+                          {order.spiceLevelLabel && (
+                            <p>
+                              <span className="font-semibold">Spice:</span> {order.spiceLevelLabel}
+                            </p>
+                          )}
+                          {order.cookingInstructions && (
+                            <p className="break-words">
+                              <span className="font-semibold">Cooking Note:</span>{' '}
+                              {order.cookingInstructions}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       {(order.festiveDiscountAmount || 0) > 0 && (
                         <p className="text-[11px] font-semibold text-emerald-700">
                           {order.festiveOfferName || 'Christmas & Moonlight Special Offer'} ({order.festiveDiscountPercent || 0}% OFF): −{formatRupees(order.festiveDiscountAmount || 0)}
@@ -430,18 +670,62 @@ export function OrdersPage() {
                         </p>
                       )}
                     </div>
-                    <div className="pt-3 border-t border-zinc-100 flex items-center justify-between">
+                    <div className="pt-3 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono font-bold text-sm text-zinc-900">
                         {formatRupees(order.finalAmount)}
                       </span>
-                      <Link
-                        to={`/track/${order.orderId}`}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-700 hover:text-[#D97706]"
-                      >
-                        <span>View Receipt</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </Link>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={reorderingOrderId === order.orderId}
+                          onClick={() => void handleOrderAgain(order.orderId)}
+                          className="px-3.5 py-2 bg-[#E88D14] text-black rounded-lg inline-flex items-center gap-1.5 text-xs font-bold hover:bg-[#f39c25] transition-colors disabled:opacity-60"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>
+                            {reorderingOrderId === order.orderId
+                              ? 'Adding...'
+                              : 'Order Again'}
+                          </span>
+                        </button>
+                        <Link
+                          to={`/track/${order.orderId}`}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-700 hover:text-[#D97706]"
+                        >
+                          <span>View Receipt</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </Link>
+                      </div>
                     </div>
+                    {reorderFeedback?.orderId === order.orderId && (
+                      <div
+                        className={`p-3 rounded-lg border text-xs space-y-1.5 ${
+                          reorderFeedback.addedNames.length > 0
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : 'bg-amber-50 border-amber-200 text-amber-950'
+                        }`}
+                      >
+                        <p className="font-semibold flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{reorderFeedback.message}</span>
+                        </p>
+                        {reorderFeedback.unavailableNames.length > 0 && (
+                          <p className="text-[11px]">
+                            Currently unavailable:{' '}
+                            <strong>{reorderFeedback.unavailableNames.join(', ')}</strong>
+                          </p>
+                        )}
+                        {reorderFeedback.addedNames.length > 0 && (
+                          <Link
+                            to="/cart"
+                            className="inline-flex items-center gap-1.5 font-bold text-[#065f46] underline"
+                          >
+                            <ShoppingBag className="w-3.5 h-3.5" />
+                            <span>View Cart</span>
+                          </Link>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

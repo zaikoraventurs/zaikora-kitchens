@@ -26,6 +26,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
+import { CookingPreferencesSection } from '../components/CookingPreferencesSection';
+import { OrderStepsBar } from '../components/OrderStepsBar';
 import { FestiveOfferProgressBar } from '../components/FestiveOfferProgressBar';
 import { FreshPrepNotice } from '../components/FreshPrepNotice';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
@@ -38,6 +40,12 @@ import {
   normalizeCheckoutCharge,
 } from '../data/catalog';
 import { buildUnexpectedApiResponseError, parseApiResponse } from '../lib/api';
+import {
+  COOKING_INSTRUCTIONS_MAX_LENGTH,
+  DEFAULT_SPICE_LEVEL,
+  getSpiceLevelLabel,
+  hasSpiceEligibleItems,
+} from '../lib/cookingPreferences';
 import { auth, db } from '../lib/firebase';
 import {
   buildDeliveryAddressSummary,
@@ -239,6 +247,7 @@ export function CheckoutPage() {
     isCustomerAuthenticated,
     customerProfile,
     addresses,
+    saveCustomerAddress,
     cart,
     updateCartQuantity,
     updateCartDeliveryDate,
@@ -272,7 +281,11 @@ export function CheckoutPage() {
   const [landmark, setLandmark] = useState('');
   const [completeAddress, setCompleteAddress] = useState('');
   const [deliveryInstructions, setDeliveryInstructions] = useState('');
+  const [spiceLevel, setSpiceLevel] = useState<import('../types').SpiceLevel>(DEFAULT_SPICE_LEVEL);
+  const [cookingInstructions, setCookingInstructions] = useState('');
   const [saveAddressForFuture, setSaveAddressForFuture] = useState(true);
+  const [saveAddressLabel, setSaveAddressLabel] = useState<'Home' | 'Work' | 'Other'>('Home');
+  const showSpiceLevels = hasSpiceEligibleItems(cart, foodMenu);
 
   const [couponInput, setCouponInput] = useState(appliedCoupon?.code || '');
   const [couponMessage, setCouponMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
@@ -1236,6 +1249,15 @@ export function CheckoutPage() {
             ...(snapDeliveryInstructions
               ? { deliveryInstructions: snapDeliveryInstructions.slice(0, 240) }
               : {}),
+            ...(showSpiceLevels
+              ? {
+                  spiceLevel,
+                  spiceLevelLabel: getSpiceLevelLabel(spiceLevel),
+                }
+              : {}),
+            ...(cookingInstructions.trim()
+              ? { cookingInstructions: cookingInstructions.trim().slice(0, COOKING_INSTRUCTIONS_MAX_LENGTH) }
+              : {}),
             deliveryAddressSummary,
             customerName: cleanName.slice(0, 100),
             customerPhone: cleanPhone.slice(0, 20),
@@ -1422,13 +1444,9 @@ export function CheckoutPage() {
             (selectedAddressId === 'new' || addresses.length === 0) &&
             saveAddressForFuture
           ) {
-            const newAddrId = `addr_${nowStamp}`;
             try {
-              const addrBatch = writeBatch(db);
-              addrBatch.set(doc(db, 'customers', activeUser.uid, 'addresses', newAddrId), {
-                id: newAddrId,
-                customerId: activeUser.uid,
-                label: (freshDeliveryEval.locationName || apartmentName.trim()).slice(0, 40),
+              await saveCustomerAddress({
+                label: (saveAddressLabel || freshDeliveryEval.locationName || 'Home').slice(0, 40),
                 recipientName: cleanName.slice(0, 100),
                 phone: cleanPhone.slice(0, 20),
                 community:
@@ -1448,12 +1466,9 @@ export function CheckoutPage() {
                   ? { preferredDeliveryMode: resolvedMode }
                   : {}),
                 isDefault: addresses.length === 0,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
               });
-              await addrBatch.commit();
             } catch {
-              // Non-blocking bookmark save
+              // Non-blocking permanent vault save
             }
           }
 
@@ -1931,6 +1946,11 @@ export function CheckoutPage() {
         setCompleteAddress={setCompleteAddress}
         deliveryInstructions={deliveryInstructions}
         setDeliveryInstructions={setDeliveryInstructions}
+        spiceLevel={spiceLevel}
+        setSpiceLevel={setSpiceLevel}
+        cookingInstructions={cookingInstructions}
+        setCookingInstructions={setCookingInstructions}
+        showSpiceLevels={showSpiceLevels}
         saveAddressForFuture={saveAddressForFuture}
         setSaveAddressForFuture={setSaveAddressForFuture}
         couponInput={couponInput}
@@ -1964,6 +1984,8 @@ export function CheckoutPage() {
           </h1>
         </div>
       </div>
+
+      <OrderStepsBar currentStep={3} />
 
       <StockNoticeBanner />
 
@@ -2592,14 +2614,38 @@ export function CheckoutPage() {
                         </div>
                       </div>
 
-                      <label className="flex items-center gap-2 text-xs text-zinc-700">
-                        <input
-                          type="checkbox"
-                          checked={saveAddressForFuture}
-                          onChange={(e) => setSaveAddressForFuture(e.target.checked)}
-                        />
-                        <span>Save this address to my account</span>
-                      </label>
+                      <div className="space-y-2 pt-1">
+                        <label className="flex items-center gap-2 text-xs font-medium text-zinc-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={saveAddressForFuture}
+                            onChange={(e) => setSaveAddressForFuture(e.target.checked)}
+                            className="h-4 w-4 accent-[#E88D14]"
+                          />
+                          <span>Save this address for future orders</span>
+                        </label>
+                        {saveAddressForFuture && (
+                          <div className="flex flex-wrap items-center gap-2 pl-6">
+                            <span className="text-[11px] font-semibold text-zinc-500">
+                              Address Label:
+                            </span>
+                            {(['Home', 'Work', 'Other'] as const).map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => setSaveAddressLabel(preset)}
+                                className={`zk-addr-chip px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                                  saveAddressLabel === preset
+                                    ? 'bg-[#171210] text-white border-[#171210]'
+                                    : 'bg-white text-zinc-700 border-zinc-300 hover:border-zinc-500'
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -2967,6 +3013,15 @@ export function CheckoutPage() {
                   )}
                 </div>
               )}
+
+              <CookingPreferencesSection
+                spiceLevel={spiceLevel}
+                onSpiceLevelChange={setSpiceLevel}
+                cookingInstructions={cookingInstructions}
+                onCookingInstructionsChange={setCookingInstructions}
+                showSpiceLevels={showSpiceLevels}
+                disabled={submitting || !settings.isAcceptingOrders}
+              />
 
               <button
                 type="submit"

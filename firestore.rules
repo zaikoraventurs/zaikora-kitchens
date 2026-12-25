@@ -286,7 +286,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'name', 'category', 'categories', 'quantityLabel', 'originalPrice',
           'prepTimeMinutes', 'isPreOrderOnly', 'minAdvanceDays', 'description',
-          'imageUrl', 'imageDerivativeUrl', 'mediaId', 'available', 'sortOrder',
+          'imageUrl', 'imageDerivativeUrl', 'mediaId', 'available', 'isVeg', 'sortOrder',
           'stockMode', 'stockQuantity', 'stockUnit', 'lowStockThreshold', 'soldOut',
           'lastStockUpdatedAt', 'lastStockUpdatedBy', 'lastStockOrderId',
           'updatedAt'
@@ -305,6 +305,7 @@ service cloud.firestore {
         && (!('imageDerivativeUrl' in data) || (data.imageDerivativeUrl is string && data.imageDerivativeUrl.size() <= 1000))
         && (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() <= 128))
         && data.available is bool
+        && (!('isVeg' in data) || data.isVeg is bool)
         && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
         && (!('stockMode' in data) || data.stockMode in ['unlimited', 'limited'])
         && (!('stockQuantity' in data) || (data.stockQuantity is int && data.stockQuantity >= 0 && data.stockQuantity <= 100000))
@@ -508,7 +509,7 @@ service cloud.firestore {
           'idempotencyKey', 'fulfillmentType',
           'deliveryCommunity', 'deliveryLocationId', 'deliveryLocationName', 'deliveryMode',
           'apartmentName', 'blockOrTower', 'floorNumber', 'flatNumber', 'landmark',
-          'completeAddress', 'deliveryInstructions', 'estimatedDeliveryTimeText',
+          'completeAddress', 'deliveryInstructions', 'spiceLevel', 'spiceLevelLabel', 'cookingInstructions', 'estimatedDeliveryTimeText',
           'deliveryAddressSummary', 'deliveryRuleAcknowledged',
           'displayedSubtotal', 'autoDiscountTotal', 'couponCode', 'couponDiscount',
           'festiveOfferId', 'festiveOfferName', 'festiveDiscountPercent', 'festiveDiscountAmount',
@@ -545,6 +546,9 @@ service cloud.firestore {
         && (!('landmark' in data) || (data.landmark is string && data.landmark.size() <= 120))
         && (!('completeAddress' in data) || (data.completeAddress is string && data.completeAddress.size() <= 240))
         && (!('deliveryInstructions' in data) || (data.deliveryInstructions is string && data.deliveryInstructions.size() <= 240))
+        && (!('spiceLevel' in data) || data.spiceLevel in ['non_spicy', 'mild_spicy', 'medium_spicy', 'extra_spicy', 'chefs_standard'])
+        && (!('spiceLevelLabel' in data) || (data.spiceLevelLabel is string && data.spiceLevelLabel.size() <= 60))
+        && (!('cookingInstructions' in data) || (data.cookingInstructions is string && data.cookingInstructions.size() <= 400))
         && (!('estimatedDeliveryTimeText' in data) || (data.estimatedDeliveryTimeText is string && data.estimatedDeliveryTimeText.size() <= 60))
         && data.deliveryAddressSummary is string && data.deliveryAddressSummary.size() >= 1 && data.deliveryAddressSummary.size() <= 350
         && data.deliveryRuleAcknowledged is bool && data.deliveryRuleAcknowledged == true
@@ -1828,6 +1832,28 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(offerId) && isAdmin();
     }
+
+    // Encrypted Cross-Device Customer Address Vaults (server-encrypted AES-256-GCM ciphertext only; no plaintext PII)
+    function isValidAddressVault(data) {
+      return data.keys().hasAll(['vaultId', 'version', 'iv', 'authTag', 'ciphertext', 'count', 'updatedAt'])
+        && data.keys().hasOnly(['vaultId', 'version', 'iv', 'authTag', 'ciphertext', 'count', 'updatedAt'])
+        && isValidId(data.vaultId)
+        && data.version is int && data.version == 1
+        && data.iv is string && data.iv.size() >= 12 && data.iv.size() <= 64
+        && data.authTag is string && data.authTag.size() >= 16 && data.authTag.size() <= 64
+        && data.ciphertext is string && data.ciphertext.size() >= 2 && data.ciphertext.size() <= 60000
+        && data.count is int && data.count >= 0 && data.count <= 25
+        && data.updatedAt is timestamp;
+    }
+
+    match /customer_address_vaults/{vaultId} {
+      allow get: if isValidId(vaultId) && isSignedIn();
+      allow list: if false;
+      allow create, update: if isValidId(vaultId) && isSignedIn()
+        && isValidAddressVault(incoming())
+        && incoming().vaultId == vaultId
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
   }
 }
-

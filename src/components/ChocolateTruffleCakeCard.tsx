@@ -17,6 +17,7 @@ import type { CakeMenuItem, CakeWeightOption } from '../types';
 const DEFAULT_TRUFFLE_WEIGHTS: CakeWeightOption[] = [
   { label: '500 grams', grams: 500, multiplier: 0.5 },
   { label: '1 kilogram', grams: 1000, multiplier: 1 },
+  { label: '1.5 kilograms', grams: 1500, multiplier: 1.5 },
   { label: '2 kilograms', grams: 2000, multiplier: 2 },
 ];
 
@@ -165,7 +166,7 @@ export function ChocolateTruffleCakeCard({
         {/* Weight Options */}
         <div className="space-y-1.5">
           <p className="text-xs font-semibold text-zinc-800">Select Weight:</p>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             {weightOptions.map((opt) => {
               const optPrice = computeCakeWeightPrice(cake.originalPrice, opt.multiplier);
               const selected = activeWeight.grams === opt.grams;
@@ -228,15 +229,17 @@ export function ChocolateTruffleCakeCard({
           </div>
 
           {!canOrder ? (
-            <span
-              className={`text-xs font-bold ${
-                !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
-                  ? 'text-red-600'
-                  : 'text-zinc-400'
+            <button
+              type="button"
+              disabled
+              className={`min-h-[38px] px-3 text-xs font-bold rounded-lg border cursor-not-allowed ${
+                stockMeta.code === 'SOLD_OUT'
+                  ? 'bg-red-50 text-red-700 border-red-200'
+                  : 'bg-zinc-200 text-zinc-600 border-zinc-300'
               }`}
             >
-              {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
-            </span>
+              {!settings.isAcceptingOrders ? 'CLOSED' : stockMeta.customerBadge}
+            </button>
           ) : qty === 0 ? (
             remainingForSelected <= 0 ? (
               <span className="text-xs font-semibold text-amber-800">Max stock in cart</span>
@@ -343,7 +346,7 @@ export function ChocolateTruffleCakeCard({
           {/* Weight Selector */}
           <div className="space-y-2">
             <label className="block text-xs font-semibold text-zinc-800">Select Weight:</label>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {weightOptions.map((opt) => {
                 const optPrice = computeCakeWeightPrice(cake.originalPrice, opt.multiplier);
                 const selected = activeWeight.grams === opt.grams;
@@ -408,15 +411,17 @@ export function ChocolateTruffleCakeCard({
         </div>
 
         {!canOrder ? (
-          <span
-            className={`text-xs font-bold whitespace-nowrap ${
-              !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
-                ? 'text-red-600'
-                : 'text-zinc-500'
+          <button
+            type="button"
+            disabled
+            className={`px-4 py-2.5 text-xs font-bold rounded-lg border cursor-not-allowed whitespace-nowrap ${
+              stockMeta.code === 'SOLD_OUT'
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : 'bg-zinc-200 text-zinc-600 border-zinc-300'
             }`}
           >
-            {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
-          </span>
+            {!settings.isAcceptingOrders ? 'CLOSED' : stockMeta.customerBadge}
+          </button>
         ) : qty === 0 ? (
           remainingForSelected <= 0 ? (
             <span className="text-xs font-semibold text-amber-800">Max stock in cart</span>

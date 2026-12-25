@@ -1,46 +1,37 @@
-import { AlertCircle, Clock, MessageCircle, Minus, Plus } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, Clock, Minus, Plus } from 'lucide-react';
 import { FoodImage, SiteMediaDisplay } from '../BrandLogo';
 import { ChocolateTruffleCakeCard } from '../ChocolateTruffleCakeCard';
 import { FssaiLicenceSection } from '../FssaiLicenceSection';
+import { OrderStepsBar } from '../OrderStepsBar';
 import { StockNoticeBanner } from '../StockNoticeBanner';
 import { useApp } from '../../context/AppContext';
 import {
   BENTO_CAKE_IMAGE_URL,
   CAKES_CELEBRATION_IMAGE_URL,
-  CAKE_SICLES_IMAGE_URL,
-  CUSTOM_PARTY_CAKE_IMAGE_URL,
-  PARTY_CAKE_WHATSAPP_MESSAGE,
-  getDishAuthenticDefaultImage,
+  CHOCOLATE_TRUFFLE_BENTO_CAKE_IMAGE_URL,
 } from '../../data/catalog';
 import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../../lib/inventory';
 import { formatPrepTimeLabel } from '../../lib/prepTime';
 import { formatRupees } from '../../lib/pricing';
-import type { CakeMenuItem, FoodMenuItem } from '../../types';
+import type { CakeMenuItem } from '../../types';
 
 interface MobileCakesViewProps {
   bentoCakes: CakeMenuItem[];
-  cakeSicles: CakeMenuItem[];
   truffleCakes: CakeMenuItem[];
-  cakeCategoryFoodItems: FoodMenuItem[];
-  partyCakes: CakeMenuItem[];
   selectedFlavours: Record<string, string>;
+  flavourErrors: Record<string, string>;
   onSelectFlavour: (cakeId: string, flavour: string) => void;
-  whatsappUrl: string | null;
-  copiedPrompt: boolean;
-  onCopyMessage: () => void;
+  onFlavourError: (cakeId: string, message: string) => void;
 }
 
 export function MobileCakesView({
   bentoCakes,
-  cakeSicles,
   truffleCakes,
-  cakeCategoryFoodItems,
-  partyCakes,
   selectedFlavours,
+  flavourErrors,
   onSelectFlavour,
-  whatsappUrl,
-  copiedPrompt,
-  onCopyMessage,
+  onFlavourError,
 }: MobileCakesViewProps) {
   const {
     cart,
@@ -65,16 +56,16 @@ export function MobileCakesView({
                 mediaUrl={cakesHeroMedia.mediaUrl}
                 derivativeUrl={cakesHeroMedia.derivativeUrl}
                 mediaType="video"
-                alt="ZAIKORA KITCHENS Bento Cake and Cake Sicles"
+                alt="ZAIKORA KITCHENS Fresh Bento Cakes and Chocolate Truffle Cake"
                 className="w-full h-full object-cover"
               />
             </div>
             <div className="px-4 pt-3">
               <p className="text-[11px] font-semibold tracking-widest text-[#E88D14]">
-                ARTISAN CAKES SECTION
+                FRESH CAKES
               </p>
               <h1 className="text-lg font-bold text-white leading-snug mt-0.5">
-                Bento Cakes, Cake Sicles &amp; Party Cakes
+                Bento Cakes &amp; Chocolate Truffle Cake
               </h1>
             </div>
           </>
@@ -83,7 +74,7 @@ export function MobileCakesView({
             <FoodImage
               src={cakesHeroMedia.mediaUrl}
               derivativeSrc={cakesHeroMedia.derivativeUrl}
-              alt="ZAIKORA KITCHENS Bento Cake and Cake Sicles"
+              alt="ZAIKORA KITCHENS Fresh Bento Cakes and Chocolate Truffle Cake"
               priority="high"
               loading="eager"
               className="w-full h-full object-contain"
@@ -91,10 +82,10 @@ export function MobileCakesView({
             <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0B] via-[#0A0A0B]/40 to-transparent" />
             <div className="absolute bottom-3 left-4 right-4">
               <p className="text-[11px] font-semibold tracking-widest text-[#E88D14]">
-                ARTISAN CAKES SECTION
+                FRESH CAKES
               </p>
               <h1 className="text-lg font-bold text-white leading-snug mt-0.5">
-                Bento Cakes, Cake Sicles &amp; Party Cakes
+                Bento Cakes &amp; Chocolate Truffle Cake
               </h1>
             </div>
           </div>
@@ -108,50 +99,77 @@ export function MobileCakesView({
             <Clock className="w-3.5 h-3.5 text-[#E88D14] shrink-0" />
             <span>Chocolate Truffle Cake: pre-order at least 1 day in advance</span>
           </p>
-          <p className="flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5 text-[#E88D14] shrink-0" />
-            <span>Party &amp; Birthday Cakes: order 1 day before (WhatsApp only)</span>
-          </p>
         </div>
       </section>
 
+      <OrderStepsBar currentStep={1} />
       <StockNoticeBanner compact />
 
-      {/* Online Orderable Cakes */}
+      {/* Exactly 3 Active Cake Cards */}
       <section className="space-y-3">
-        <h2 className="text-base font-bold text-zinc-900">Order Online</h2>
+        <div className="space-y-0.5">
+          <h2 className="text-base font-bold text-zinc-900">Cakes Menu</h2>
+          <p className="text-xs text-zinc-500">
+            Add any cake message in Additional Cooking Instructions at checkout.
+          </p>
+        </div>
 
-        {/* Bento Cakes */}
+        {/* Bento Cakes (₹250 multi-flavor & ₹350 Chocolate Truffle Bento) */}
         {bentoCakes.map((cake) => {
-          const flavours = cake.flavours?.length
-            ? cake.flavours
-            : ['Red Velvet', 'Chocolate', 'Pineapple', 'Vanilla'];
-          const activeFlavour = selectedFlavours[cake.id] || flavours[0];
-          const cartKey = `cake:${cake.id}:${activeFlavour}`;
-          const qty = getCartQty(cartKey);
+          const isTruffleBento = cake.id === 'chocolate-truffle-bento-cake';
+          const flavours =
+            cake.flavours && cake.flavours.length > 0
+              ? cake.flavours
+              : isTruffleBento
+              ? ['Chocolate Truffle']
+              : ['Vanilla', 'Chocolate', 'Pineapple'];
+          const needsSelection = flavours.length > 1;
+          const activeFlavour = needsSelection
+            ? selectedFlavours[cake.id] || ''
+            : flavours[0];
+          const cartKey = activeFlavour ? `cake:${cake.id}:${activeFlavour}` : '';
+          const qty = cartKey ? getCartQty(cartKey) : 0;
           const stockMeta = getInventoryStatusMeta(cake, { isCake: true });
           const remainingForSelected = getRemainingAddableQuantity(
             cart,
             cake,
             'cake',
-            cartKey
+            cartKey || undefined
           );
           const canOrder = stockMeta.orderable && settings.isAcceptingOrders;
+          const fallbackImg = isTruffleBento
+            ? CHOCOLATE_TRUFFLE_BENTO_CAKE_IMAGE_URL
+            : BENTO_CAKE_IMAGE_URL;
+          const flavourErr = flavourErrors[cake.id];
 
           return (
             <div
               key={cake.id}
+              data-testid={`mobile-cake-card-${cake.id}`}
               className="bg-white border border-zinc-200 rounded-xl p-3.5 space-y-3"
             >
               <div className="flex items-start gap-3">
-                <div className="w-24 h-24 rounded-lg overflow-hidden bg-zinc-100 shrink-0">
+                <div className="w-24 h-24 rounded-lg overflow-hidden bg-zinc-100 shrink-0 relative">
                   <FoodImage
-                    src={cake.imageUrl || BENTO_CAKE_IMAGE_URL}
+                    src={cake.imageUrl || fallbackImg}
                     derivativeSrc={cake.imageDerivativeUrl}
-                    fallbackSrc={BENTO_CAKE_IMAGE_URL}
+                    fallbackSrc={fallbackImg}
                     alt={cake.name}
-                    className="w-full h-full object-contain"
+                    className="w-full h-full object-cover"
                   />
+                  {stockMeta.code !== 'AVAILABLE' && (
+                    <span
+                      className={`absolute top-1 left-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        stockMeta.code === 'SOLD_OUT'
+                          ? 'bg-red-600 text-white'
+                          : stockMeta.code === 'UNAVAILABLE'
+                          ? 'bg-zinc-900 text-white'
+                          : 'bg-amber-400 text-black'
+                      }`}
+                    >
+                      {stockMeta.code === 'SOLD_OUT' ? 'SOLD OUT' : stockMeta.customerBadge}
+                    </span>
+                  )}
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-[11px] text-zinc-500">
@@ -177,48 +195,59 @@ export function MobileCakesView({
                       {stockMeta.customerWarning || stockMeta.customerBadge}
                     </p>
                   )}
-                  <p className="text-xs text-zinc-600 mt-1 line-clamp-2">
-                    {cake.description || '250g handcrafted celebration bento cake.'}
-                  </p>
+                  <p className="text-xs text-zinc-600 mt-1">{cake.description}</p>
                   <p className="text-base font-bold font-mono tabular-nums text-zinc-900 mt-1.5">
-                    {formatRupees(cake.originalPrice)}
+                    {formatRupees(cake.originalPrice)}{' '}
+                    <span className="text-[11px] font-sans font-normal text-zinc-500">
+                      {cake.priceUnit || 'per cake'}
+                    </span>
                   </p>
                 </div>
               </div>
 
               <div className="space-y-1.5">
-                <p className="text-xs font-semibold text-zinc-800">Select Flavour:</p>
-                <div className="grid grid-cols-2 gap-2">
+                <p className="text-xs font-semibold text-zinc-800">
+                  {needsSelection ? 'Select Flavor *' : 'Flavor'}
+                </p>
+                <div className="flex flex-wrap gap-2">
                   {flavours.map((flav) => (
                     <button
                       key={flav}
                       type="button"
+                      disabled={!canOrder}
                       onClick={() => onSelectFlavour(cake.id, flav)}
-                      className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+                      className={`min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
                         activeFlavour === flav
                           ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
-                          : 'bg-zinc-50 text-zinc-700 border-zinc-200'
-                      }`}
+                          : 'bg-zinc-50 text-zinc-800 border-zinc-300'
+                      } disabled:opacity-50 disabled:cursor-not-allowed`}
                     >
                       {flav}
                     </button>
                   ))}
                 </div>
+                {flavourErr && (
+                  <p className="text-xs font-semibold text-red-600">{flavourErr}</p>
+                )}
               </div>
 
               <div className="pt-2 border-t border-zinc-100 flex items-center justify-between gap-3">
-                <span className="text-xs text-zinc-500">Flavour: {activeFlavour}</span>
+                <span className="text-xs text-zinc-500">
+                  {activeFlavour ? `Flavor: ${activeFlavour}` : 'Choose a flavor'}
+                </span>
 
                 {!canOrder ? (
-                  <span
-                    className={`text-xs font-bold ${
-                      !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
-                        ? 'text-red-600'
-                        : 'text-zinc-400'
+                  <button
+                    type="button"
+                    disabled
+                    className={`min-h-[38px] px-3 text-xs font-bold rounded-lg border cursor-not-allowed ${
+                      stockMeta.code === 'SOLD_OUT'
+                        ? 'bg-red-50 text-red-700 border-red-200'
+                        : 'bg-zinc-200 text-zinc-600 border-zinc-300'
                     }`}
                   >
-                    {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
-                  </span>
+                    {!settings.isAcceptingOrders ? 'CLOSED' : stockMeta.customerBadge}
+                  </button>
                 ) : qty === 0 ? (
                   remainingForSelected <= 0 ? (
                     <span className="text-xs font-semibold text-amber-800">
@@ -227,7 +256,14 @@ export function MobileCakesView({
                   ) : (
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        if (needsSelection && !activeFlavour) {
+                          onFlavourError(
+                            cake.id,
+                            `Please select a flavor (${flavours.join(', ')}) before adding.`
+                          );
+                          return;
+                        }
                         addToCart({
                           cartKey,
                           productId: cake.id,
@@ -240,12 +276,16 @@ export function MobileCakesView({
                             : {}),
                           originalPrice: cake.originalPrice,
                           eligibleForAutoDiscount: cake.eligibleForAutoDiscount,
-                          imageUrl: cake.imageUrl || BENTO_CAKE_IMAGE_URL,
-                        })
-                      }
+                          imageUrl: cake.imageUrl || fallbackImg,
+                        });
+                      }}
                       className="min-h-[42px] px-4 bg-[#E88D14] text-black text-xs font-bold rounded-lg active:bg-[#f39c25] whitespace-nowrap"
                     >
-                      Add {activeFlavour}
+                      {needsSelection
+                        ? activeFlavour
+                          ? `ADD (${activeFlavour})`
+                          : 'ADD'
+                        : 'ADD'}
                     </button>
                   )
                 ) : (
@@ -275,323 +315,25 @@ export function MobileCakesView({
           );
         })}
 
-        {/* Cake Sicles */}
-        {cakeSicles.map((cake) => {
-          const cartKey = `cake:${cake.id}`;
-          const qty = getCartQty(cartKey);
-          const stockMeta = getInventoryStatusMeta(cake, { isCake: true });
-          const remainingAddable = getRemainingAddableQuantity(cart, cake, 'cake', cartKey);
-          const canOrder = stockMeta.orderable && settings.isAcceptingOrders;
-
-          return (
-            <div
-              key={cake.id}
-              className="bg-white border border-zinc-200 rounded-xl p-3.5 flex items-center gap-3"
-            >
-              <div className="w-24 h-24 rounded-lg overflow-hidden bg-zinc-100 shrink-0">
-                <FoodImage
-                  src={cake.imageUrl || CAKE_SICLES_IMAGE_URL}
-                  derivativeSrc={cake.imageDerivativeUrl}
-                  fallbackSrc={CAKE_SICLES_IMAGE_URL}
-                  alt={cake.name}
-                  className="w-full h-full object-contain"
-                />
-              </div>
-
-              <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
-                <div>
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
-                    <span>{cake.quantityLabel}</span>
-                    {stockMeta.code !== 'AVAILABLE' && (
-                      <span
-                        className={`font-bold shrink-0 ${
-                          stockMeta.code === 'SOLD_OUT'
-                            ? 'text-red-600'
-                            : stockMeta.code === 'LOW_STOCK'
-                            ? 'text-amber-700'
-                            : 'text-zinc-500'
-                        }`}
-                      >
-                        {stockMeta.customerBadge}
-                      </span>
-                    )}
-                  </div>
-                  <h3 className="text-base font-bold text-zinc-900 mt-0.5">{cake.name}</h3>
-                  {typeof cake.prepTimeMinutes === 'number' && cake.prepTimeMinutes > 0 && (
-                    <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
-                      <Clock className="w-3 h-3 text-[#D97706]" />
-                      <span>Prep time: {formatPrepTimeLabel(cake.prepTimeMinutes)}</span>
-                    </p>
-                  )}
-                  <p className="text-xs text-zinc-600 mt-0.5 line-clamp-2">
-                    {cake.description || 'Chocolate-coated artisan cake sicle.'}
-                  </p>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-base font-bold font-mono tabular-nums text-zinc-900">
-                    {formatRupees(cake.originalPrice)}
-                  </span>
-
-                  {!canOrder ? (
-                    <span
-                      className={`text-xs font-bold ${
-                        !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
-                          ? 'text-red-600'
-                          : 'text-zinc-400'
-                      }`}
-                    >
-                      {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
-                    </span>
-                  ) : qty === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        addToCart({
-                          cartKey,
-                          productId: cake.id,
-                          productType: 'cake',
-                          name: cake.name,
-                          quantityLabel: cake.quantityLabel,
-                          ...(typeof cake.prepTimeMinutes === 'number'
-                            ? { prepTimeMinutes: cake.prepTimeMinutes }
-                            : {}),
-                          originalPrice: cake.originalPrice,
-                          eligibleForAutoDiscount: cake.eligibleForAutoDiscount,
-                          imageUrl: cake.imageUrl || CAKE_SICLES_IMAGE_URL,
-                        })
-                      }
-                      className="min-h-[40px] px-4 bg-[#E88D14] text-black text-xs font-bold rounded-lg active:bg-[#f39c25]"
-                    >
-                      ADD
-                    </button>
-                  ) : (
-                    <div className="inline-flex items-center border border-zinc-300 rounded-lg bg-zinc-50">
-                      <button
-                        type="button"
-                        onClick={() => updateCartQuantity(cartKey, qty - 1)}
-                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800"
-                        aria-label={`Decrease ${cake.name}`}
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="px-2 text-xs font-mono tabular-nums font-bold">{qty}</span>
-                      <button
-                        type="button"
-                        disabled={qty >= remainingAddable}
-                        onClick={() => updateCartQuantity(cartKey, qty + 1)}
-                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800 disabled:opacity-35"
-                        aria-label={`Increase ${cake.name}`}
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-
-        {/* Chocolate Truffle Cake (Pre-order Only) */}
+        {/* Chocolate Truffle Cake (₹1,200/kg Pre-order Only) */}
         {truffleCakes.map((cake) => (
           <ChocolateTruffleCakeCard key={cake.id} cake={cake} variant="mobile" />
         ))}
-
-        {/* Cakes-Category Food Items (e.g. Brownie Bites with Chocolate Dip) */}
-        {cakeCategoryFoodItems.map((item) => {
-          const cartKey = `food:${item.id}`;
-          const qty = getCartQty(cartKey);
-          const stockMeta = getInventoryStatusMeta(item);
-          const remainingAddable = getRemainingAddableQuantity(cart, item, 'food', cartKey);
-          const canOrder = stockMeta.orderable && settings.isAcceptingOrders;
-          const fallbackImg =
-            getDishAuthenticDefaultImage(item.id, item.name, item.category) ||
-            BENTO_CAKE_IMAGE_URL;
-          const resolvedSrc = item.imageUrl || fallbackImg;
-
-          return (
-            <div
-              key={item.id}
-              className="bg-white border border-zinc-200 rounded-xl p-3.5 flex items-center gap-3"
-            >
-              <div className="w-24 h-24 rounded-lg overflow-hidden bg-zinc-100 shrink-0">
-                <FoodImage
-                  src={resolvedSrc}
-                  derivativeSrc={item.imageDerivativeUrl}
-                  fallbackSrc={fallbackImg}
-                  alt={item.name}
-                  className="w-full h-full object-contain"
-                />
-              </div>
-
-              <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
-                <div>
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
-                    <span>{item.quantityLabel}</span>
-                    {stockMeta.code !== 'AVAILABLE' && (
-                      <span
-                        className={`font-bold shrink-0 ${
-                          stockMeta.code === 'SOLD_OUT'
-                            ? 'text-red-600'
-                            : stockMeta.code === 'LOW_STOCK'
-                            ? 'text-amber-700'
-                            : 'text-zinc-500'
-                        }`}
-                      >
-                        {stockMeta.customerBadge}
-                      </span>
-                    )}
-                  </div>
-                  <h3 className="text-base font-bold text-zinc-900 mt-0.5">{item.name}</h3>
-                  {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
-                    <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
-                      <Clock className="w-3 h-3 text-[#D97706]" />
-                      <span>Prep time: {formatPrepTimeLabel(item.prepTimeMinutes)}</span>
-                    </p>
-                  )}
-                  {item.description && (
-                    <p className="text-xs text-zinc-600 mt-0.5 line-clamp-2">{item.description}</p>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-base font-bold font-mono tabular-nums text-zinc-900">
-                    {formatRupees(item.originalPrice)}
-                  </span>
-
-                  {!canOrder ? (
-                    <span
-                      className={`text-xs font-bold ${
-                        !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
-                          ? 'text-red-600'
-                          : 'text-zinc-400'
-                      }`}
-                    >
-                      {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
-                    </span>
-                  ) : qty === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        addToCart({
-                          cartKey,
-                          productId: item.id,
-                          productType: 'food',
-                          name: item.name,
-                          quantityLabel: item.quantityLabel,
-                          ...(typeof item.prepTimeMinutes === 'number'
-                            ? { prepTimeMinutes: item.prepTimeMinutes }
-                            : {}),
-                          originalPrice: item.originalPrice,
-                          eligibleForAutoDiscount: true,
-                          imageUrl: resolvedSrc,
-                        })
-                      }
-                      className="min-h-[40px] px-4 bg-[#E88D14] text-black text-xs font-bold rounded-lg active:bg-[#f39c25]"
-                    >
-                      ADD
-                    </button>
-                  ) : (
-                    <div className="inline-flex items-center border border-zinc-300 rounded-lg bg-zinc-50">
-                      <button
-                        type="button"
-                        onClick={() => updateCartQuantity(cartKey, qty - 1)}
-                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800"
-                        aria-label={`Decrease ${item.name}`}
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="px-2 text-xs font-mono tabular-nums font-bold">{qty}</span>
-                      <button
-                        type="button"
-                        disabled={qty >= remainingAddable}
-                        onClick={() => updateCartQuantity(cartKey, qty + 1)}
-                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800 disabled:opacity-35"
-                        aria-label={`Increase ${item.name}`}
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
       </section>
 
-      {/* Customizable Party Cakes — WhatsApp Enquiry Only */}
-      <section className="space-y-3">
-        {partyCakes.map((partyCake) => (
-          <div
-            key={partyCake.id}
-            className="bg-[#0A0A0B] text-white border border-zinc-800 rounded-2xl p-4 space-y-4"
-          >
-            <div className="aspect-[4/3] rounded-xl overflow-hidden border border-zinc-800 bg-zinc-900">
-              <FoodImage
-                src={partyCake.imageUrl || CUSTOM_PARTY_CAKE_IMAGE_URL}
-                derivativeSrc={partyCake.imageDerivativeUrl}
-                fallbackSrc={CUSTOM_PARTY_CAKE_IMAGE_URL}
-                alt={partyCake.name}
-                className="w-full h-full object-contain"
-              />
-            </div>
+      <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3.5 flex items-center justify-between gap-3">
+        <p className="text-xs text-zinc-700">
+          Looking for <strong>Brownie Bites</strong> or <strong>Choco Lava Cake</strong>?
+        </p>
+        <Link
+          to="/menu"
+          className="inline-flex items-center gap-1 text-xs font-bold text-[#D97706] whitespace-nowrap"
+        >
+          <span>Desserts</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </Link>
+      </div>
 
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-semibold tracking-wider text-[#E88D14]">
-                WHATSAPP ENQUIRY ONLY · ORDER 1 DAY BEFORE
-              </p>
-              <h2 className="text-lg font-bold text-white">
-                {partyCake.name} — {formatRupees(partyCake.originalPrice)}{' '}
-                {partyCake.priceUnit || 'per kg'}
-              </h2>
-              <p className="text-xs text-zinc-300 leading-relaxed">{partyCake.description}</p>
-            </div>
-
-            <ul className="space-y-1 text-xs text-zinc-300">
-              <li>• Order at least 1 day in advance.</li>
-              <li>• Share design references &amp; occasion details on WhatsApp.</li>
-              <li>• No online cart/checkout for custom party cakes.</li>
-            </ul>
-
-            <div className="space-y-2.5">
-              {whatsappUrl ? (
-                <a
-                  href={whatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full min-h-[46px] px-4 py-3 bg-[#E88D14] text-black font-bold text-sm rounded-xl flex items-center justify-center gap-2"
-                >
-                  <MessageCircle className="w-4 h-4" />
-                  <span>Contact on WhatsApp</span>
-                </a>
-              ) : (
-                <div className="p-3 bg-zinc-900 border border-zinc-700 rounded-xl flex items-start gap-2.5 text-xs">
-                  <AlertCircle className="w-4 h-4 text-[#E88D14] shrink-0 mt-0.5" />
-                  <p className="text-zinc-300">
-                    WhatsApp number not configured yet in{' '}
-                    <span className="text-[#E88D14] font-semibold">Admin Settings</span>
-                    .
-                  </p>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={onCopyMessage}
-                className="w-full min-h-[42px] px-4 py-2 bg-zinc-900 border border-zinc-700 text-zinc-200 text-xs font-semibold rounded-xl"
-              >
-                {copiedPrompt ? 'Enquiry Message Copied' : 'Copy Enquiry Template'}
-              </button>
-            </div>
-
-            <pre className="text-[11px] text-zinc-300 font-sans whitespace-pre-wrap leading-relaxed bg-black/50 p-3 rounded-lg border border-zinc-800">
-              {PARTY_CAKE_WHATSAPP_MESSAGE}
-            </pre>
-          </div>
-        ))}
-      </section>
       {/* Dedicated Food Licence Section — Compact Black Logo & Number Only */}
       <FssaiLicenceSection
         id="food-licence-mobile"

@@ -28,8 +28,13 @@ const MOBILE_CATEGORY_DEFS: Array<{
 }> = [
   { label: 'All', to: '/menu', sectionKey: 'homepage_hero', fallbackUrl: HERO_IMAGE_URL },
   {
-    label: 'Starters',
-    to: `/menu?category=${encodeURIComponent('Starters')}`,
+    label: 'Biryani',
+    to: `/menu?category=${encodeURIComponent('Biryani')}`,
+    categoryKey: 'Main Course – Lunch & Dinner',
+  },
+  {
+    label: 'Chicken Specials',
+    to: `/menu?category=${encodeURIComponent('Chicken Specials')}`,
     categoryKey: 'Starters',
   },
   {
@@ -38,37 +43,32 @@ const MOBILE_CATEGORY_DEFS: Array<{
     categoryKey: 'Main Course – Lunch & Dinner',
   },
   {
-    label: 'Seafood Specials',
-    to: `/menu?category=${encodeURIComponent('Seafood Specials')}`,
-    categoryKey: 'Seafood Specials',
-  },
-  {
-    label: 'Pizza Corner',
+    label: 'Pizza',
     to: `/menu?category=${encodeURIComponent('Evening Snacks – Pizza Corner')}`,
     categoryKey: 'Evening Snacks – Pizza Corner',
   },
   {
-    label: 'Burger Corner',
+    label: 'Burgers',
     to: `/menu?category=${encodeURIComponent('Burger Corner')}`,
     categoryKey: 'Burger Corner',
   },
   {
-    label: 'Fries Corner',
+    label: 'Fries',
     to: `/menu?category=${encodeURIComponent('Fries Corner')}`,
     categoryKey: 'Fries Corner',
   },
   {
-    label: 'Pasta Corner',
+    label: 'Pasta',
     to: `/menu?category=${encodeURIComponent('Pasta Corner')}`,
     categoryKey: 'Pasta Corner',
   },
   {
-    label: 'Additional Snacks',
+    label: 'Snacks',
     to: `/menu?category=${encodeURIComponent('Additional Snacks')}`,
     categoryKey: 'Additional Snacks',
   },
   {
-    label: 'Dessert Corner',
+    label: 'Desserts',
     to: `/menu?category=${encodeURIComponent('Desserts')}`,
     categoryKey: 'Desserts',
   },
@@ -104,7 +104,7 @@ export function MobileHomeView() {
   const signatureIds = [
     'chicken-biryani',
     'chicken-tandoori-strips',
-    'bangude-fish-tawa-fry',
+    'paneer-butter-masala',
     'chicken-pizza',
     'loaded-chicken-fries',
     'gajar-ka-halwa',
@@ -167,7 +167,7 @@ export function MobileHomeView() {
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search for food, dishes and more..."
+            placeholder="Search dishes, biryani, pizza..."
             aria-label="Search for food, dishes and more"
             className="w-full min-h-[46px] pl-10 pr-10 py-2.5 bg-white border border-zinc-300 rounded-xl text-base text-zinc-900 placeholder:text-sm placeholder:text-zinc-400 focus:outline-none focus:border-[#E88D14]"
           />
@@ -372,13 +372,13 @@ export function MobileHomeView() {
         )}
         <div className="p-4 pt-2 flex items-center justify-between gap-3">
           <p className="text-xs text-zinc-300 leading-relaxed">
-            Biryanis, coastal seafood, pizzas, snacks &amp; homestyle mains.
+            Biryanis, chicken specials, pizzas, burgers, pasta, snacks &amp; homestyle mains.
           </p>
           <Link
             to="/menu"
             className="shrink-0 min-h-[44px] px-4 py-2.5 bg-[#E88D14] text-black text-xs font-bold tracking-wide rounded-lg inline-flex items-center gap-1.5 active:bg-[#f39c25] whitespace-nowrap"
           >
-            <span>ORDER NOW</span>
+            <span>Order Now</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
@@ -632,7 +632,7 @@ export function MobileHomeView() {
                     : CAKES_CELEBRATION_IMAGE_URL
                 }
                 derivativeSrc={cakesBannerMedia.derivativeUrl}
-                alt="Bento Cakes, Cake Sicles & Custom Party Cakes"
+                alt="Bento Cakes & Chocolate Truffle Cake"
                 className="w-full h-full object-contain"
               />
             </div>
@@ -643,10 +643,10 @@ export function MobileHomeView() {
                   <span>SEPARATE CAKES SECTION</span>
                 </div>
                 <h2 className="text-sm font-bold text-white mt-0.5">
-                  Bento Cakes, Cake Sicles &amp; Party Cakes
+                  Bento Cakes &amp; Chocolate Truffle Cake
                 </h2>
                 <p className="text-xs text-zinc-300 mt-1 line-clamp-2">
-                  250g Bento Cakes (₹130), Cake Sicles (₹40), and WhatsApp Custom Party Cakes (₹500/kg).
+                  Bento Cake (₹250), Chocolate Truffle Bento (₹350), and Chocolate Truffle Cake (₹1,200/kg).
                 </p>
               </div>
               <span className="inline-flex items-center gap-1 text-xs font-bold text-[#E88D14] mt-2">

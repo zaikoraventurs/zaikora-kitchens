@@ -3946,6 +3946,9 @@ export function createApiApp(): express.Express {
       landmark?: unknown;
       completeAddress?: unknown;
       deliveryInstructions?: unknown;
+      spiceLevel?: unknown;
+      spiceLevelLabel?: unknown;
+      cookingInstructions?: unknown;
       deliveryAddressSummary?: unknown;
       customerName?: unknown;
       customerPhone?: unknown;
@@ -4325,6 +4328,23 @@ export function createApiApp(): express.Express {
         if (typeof rawVal === 'string' && rawVal.trim()) {
           orderFields[fsKey] = { stringValue: rawVal.trim().slice(0, maxLen) };
         }
+      }
+
+      const SPICE_LEVEL_LABELS: Record<string, string> = {
+        non_spicy: 'Non-Spicy — No added heat',
+        mild_spicy: '🌶️ Mild Spicy',
+        medium_spicy: '🌶️🌶️ Medium Spicy',
+        extra_spicy: '🌶️🌶️🌶️ Extra Spicy',
+        chefs_standard: "Chef's Standard (Regular Taste)",
+      };
+      if (typeof body.spiceLevel === 'string' && body.spiceLevel in SPICE_LEVEL_LABELS) {
+        orderFields.spiceLevel = { stringValue: body.spiceLevel };
+        orderFields.spiceLevelLabel = { stringValue: SPICE_LEVEL_LABELS[body.spiceLevel] };
+      }
+      if (typeof body.cookingInstructions === 'string' && body.cookingInstructions.trim()) {
+        orderFields.cookingInstructions = {
+          stringValue: body.cookingInstructions.trim().slice(0, 400),
+        };
       }
 
       if (pricing.hasPreOrderItems) {
@@ -7691,6 +7711,9 @@ export function createApiApp(): express.Express {
               landmark: orderData.landmark || null,
               completeAddress: orderData.completeAddress || null,
               deliveryInstructions: orderData.deliveryInstructions || null,
+              spiceLevel: orderData.spiceLevel || null,
+              spiceLevelLabel: orderData.spiceLevelLabel || null,
+              cookingInstructions: orderData.cookingInstructions || null,
               estimatedDeliveryTimeText: orderData.estimatedDeliveryTimeText || null,
               deliveryAddressSummary: orderData.deliveryAddressSummary,
               finalAmountRupees: orderData.finalAmount,
@@ -7805,6 +7828,543 @@ ${orderContextSummary}`;
         escalationSuggested: true,
         contact: supportContact,
       });
+    }
+  });
+
+  // --- Permanent Cross-Device Saved Customer Addresses (AES-256-GCM Encrypted Firestore Vault) ---
+  const ADDRESS_VAULT_MAX_COUNT = 25;
+
+  const getAddressVaultSecret = (): string => {
+    const explicit = process.env.ADDRESS_VAULT_SECRET?.trim();
+    if (explicit) return explicit;
+    if (HAS_EXPLICIT_SESSION_SECRET) return SESSION_SECRET;
+    const rzpSecret = process.env.RAZORPAY_KEY_SECRET?.trim();
+    if (rzpSecret) return rzpSecret;
+    return SESSION_SECRET;
+  };
+
+  const deriveVaultDocId = (phoneId: string): string =>
+    `av_${crypto
+      .createHmac('sha256', getAddressVaultSecret())
+      .update(`zk_addr_doc_v1:${phoneId}`)
+      .digest('hex')
+      .slice(0, 48)}`;
+
+  const deriveVaultAesKey = (phoneId: string): Buffer =>
+    crypto
+      .createHmac('sha256', getAddressVaultSecret())
+      .update(`zk_addr_key_v1:${phoneId}`)
+      .digest();
+
+  interface VaultStoredAddress {
+    id: string;
+    label: string;
+    recipientName: string;
+    phone: string;
+    community: 'brigade_eldorado' | 'outside_eldorado';
+    deliveryLocationId: string;
+    deliveryLocationName: string;
+    apartmentName: string;
+    blockOrTower: string;
+    floorNumber: string;
+    flatNumber: string;
+    landmark: string;
+    completeAddress: string;
+    deliveryInstructions: string;
+    preferredDeliveryMode: 'doorstep' | 'main_gate';
+    isDefault: boolean;
+    createdAtIso: string;
+    updatedAtIso: string;
+  }
+
+  const encryptAddressList = (
+    phoneId: string,
+    list: VaultStoredAddress[]
+  ): { iv: string; authTag: string; ciphertext: string } => {
+    const key = deriveVaultAesKey(phoneId);
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const plaintext = JSON.stringify(list);
+    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    return {
+      iv: iv.toString('base64url'),
+      authTag: authTag.toString('base64url'),
+      ciphertext: encrypted.toString('base64url'),
+    };
+  };
+
+  const decryptAddressList = (
+    phoneId: string,
+    vaultData: Record<string, unknown>
+  ): VaultStoredAddress[] => {
+    try {
+      const ivB64 = typeof vaultData.iv === 'string' ? vaultData.iv : '';
+      const tagB64 = typeof vaultData.authTag === 'string' ? vaultData.authTag : '';
+      const ctB64 = typeof vaultData.ciphertext === 'string' ? vaultData.ciphertext : '';
+      if (!ivB64 || !tagB64 || !ctB64) return [];
+      const key = deriveVaultAesKey(phoneId);
+      const decipher = crypto.createDecipheriv(
+        'aes-256-gcm',
+        key,
+        Buffer.from(ivB64, 'base64url')
+      );
+      decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(ctB64, 'base64url')),
+        decipher.final(),
+      ]).toString('utf8');
+      const parsed = JSON.parse(decrypted);
+      return Array.isArray(parsed) ? (parsed as VaultStoredAddress[]) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const sanitizeIncomingVaultAddress = (
+    raw: Record<string, unknown>,
+    fallbackPhone: string,
+    fallbackName: string,
+    existingId?: string,
+    existingCreatedAtIso?: string
+  ): VaultStoredAddress | null => {
+    const apartmentName =
+      typeof raw.apartmentName === 'string' ? raw.apartmentName.trim().slice(0, 120) : '';
+    if (!apartmentName) return null;
+    const nowIso = new Date().toISOString();
+    const rawId =
+      existingId ||
+      (typeof raw.id === 'string' && SAFE_ID_REGEX.test(raw.id.trim())
+        ? raw.id.trim().slice(0, 64)
+        : `addr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
+    const labelRaw = typeof raw.label === 'string' ? raw.label.trim().slice(0, 40) : 'Home';
+    const community =
+      raw.community === 'outside_eldorado' ? 'outside_eldorado' : 'brigade_eldorado';
+    const deliveryMode =
+      raw.preferredDeliveryMode === 'main_gate' ? 'main_gate' : 'doorstep';
+    return {
+      id: rawId,
+      label: labelRaw || 'Home',
+      recipientName: (
+        (typeof raw.recipientName === 'string' && raw.recipientName.trim()) ||
+        fallbackName ||
+        'Customer'
+      ).slice(0, 100),
+      phone: (
+        (typeof raw.phone === 'string' && raw.phone.trim()) ||
+        fallbackPhone
+      ).slice(0, 20),
+      community,
+      deliveryLocationId: (
+        typeof raw.deliveryLocationId === 'string' && raw.deliveryLocationId.trim()
+          ? raw.deliveryLocationId.trim()
+          : community === 'brigade_eldorado'
+            ? 'brigade_eldorado'
+            : 'other_nearby'
+      ).slice(0, 128),
+      deliveryLocationName: (
+        typeof raw.deliveryLocationName === 'string' ? raw.deliveryLocationName.trim() : ''
+      ).slice(0, 120),
+      apartmentName,
+      blockOrTower: (typeof raw.blockOrTower === 'string' ? raw.blockOrTower.trim() : '').slice(
+        0,
+        60
+      ),
+      floorNumber: (typeof raw.floorNumber === 'string' ? raw.floorNumber.trim() : '').slice(
+        0,
+        30
+      ),
+      flatNumber: (typeof raw.flatNumber === 'string' ? raw.flatNumber.trim() : '').slice(0, 40),
+      landmark: (typeof raw.landmark === 'string' ? raw.landmark.trim() : '').slice(0, 120),
+      completeAddress: (
+        typeof raw.completeAddress === 'string' ? raw.completeAddress.trim() : ''
+      ).slice(0, 240),
+      deliveryInstructions: (
+        typeof raw.deliveryInstructions === 'string' ? raw.deliveryInstructions.trim() : ''
+      ).slice(0, 240),
+      preferredDeliveryMode: deliveryMode,
+      isDefault: Boolean(raw.isDefault),
+      createdAtIso: existingCreatedAtIso || nowIso,
+      updatedAtIso: nowIso,
+    };
+  };
+
+  const normalizeVaultDefaults = (list: VaultStoredAddress[]): VaultStoredAddress[] => {
+    if (list.length === 0) return list;
+    const defaultIdx = list.findIndex((a) => a.isDefault);
+    if (defaultIdx === -1) {
+      return list.map((a, idx) => ({ ...a, isDefault: idx === 0 }));
+    }
+    return list.map((a, idx) => ({ ...a, isDefault: idx === defaultIdx }));
+  };
+
+  const resolveCustomerVaultAuth = async (
+    req: express.Request
+  ): Promise<
+    | { ok: true; phone: string; phoneId: string; name: string; uid: string; idToken: string }
+    | { ok: false; status: number; error: string }
+  > => {
+    const authHeader = req.headers.authorization || '';
+    const fbToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!fbToken || fbToken.startsWith('zks_')) {
+      return { ok: false, status: 401, error: 'Firebase authentication token required.' };
+    }
+    const headerPinSession =
+      typeof req.headers['x-zaikora-session'] === 'string'
+        ? req.headers['x-zaikora-session'].trim()
+        : '';
+    const cookies = parseCookies(req.headers.cookie);
+    const cookiePinSession = cookies[SESSION_COOKIE_NAME] || '';
+    const pinVerified =
+      verifyPinSessionToken(headerPinSession) || verifyPinSessionToken(cookiePinSession);
+    if (!pinVerified || !pinVerified.phone) {
+      return { ok: false, status: 401, error: 'Please sign in with your mobile number and PIN.' };
+    }
+    const fbUser = await verifyFirebaseBearerToken(fbToken);
+    if (!fbUser || !fbUser.firebaseUid || !fbUser.firebaseIdToken) {
+      return { ok: false, status: 401, error: 'Invalid or expired authentication session.' };
+    }
+    const phoneId = pinVerified.phone.replace(/\D/g, '');
+    if (!/^91[6-9]\d{9}$/.test(phoneId)) {
+      return { ok: false, status: 400, error: 'Invalid registered mobile number.' };
+    }
+    return {
+      ok: true,
+      phone: pinVerified.phone,
+      phoneId,
+      name: pinVerified.name || 'Customer',
+      uid: fbUser.firebaseUid,
+      idToken: fbUser.firebaseIdToken,
+    };
+  };
+
+  const saveVaultAddressList = async (
+    idToken: string,
+    phoneId: string,
+    list: VaultStoredAddress[]
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const vaultId = deriveVaultDocId(phoneId);
+    const normalized = normalizeVaultDefaults(list).slice(0, ADDRESS_VAULT_MAX_COUNT);
+    const enc = encryptAddressList(phoneId, normalized);
+    const docResourcePath = `projects/${projectId}/databases/${databaseId}/documents/customer_address_vaults/${vaultId}`;
+    const res = await fsCommitWrites(idToken, [
+      {
+        update: {
+          name: docResourcePath,
+          fields: {
+            vaultId: { stringValue: vaultId },
+            version: { integerValue: '1' },
+            iv: { stringValue: enc.iv },
+            authTag: { stringValue: enc.authTag },
+            ciphertext: { stringValue: enc.ciphertext },
+            count: { integerValue: String(normalized.length) },
+          },
+        },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+    ]);
+    return res;
+  };
+
+  const loadVaultAddressList = async (
+    idToken: string,
+    phoneId: string
+  ): Promise<{ ok: true; addresses: VaultStoredAddress[]; exists: boolean } | { ok: false; error: string }> => {
+    const vaultId = deriveVaultDocId(phoneId);
+    const docRes = await fsGetDocument(idToken, `customer_address_vaults/${vaultId}`);
+    if (!docRes.ok) {
+      if (docRes.status === 404) {
+        return { ok: true, addresses: [], exists: false };
+      }
+      return { ok: false, error: docRes.error || 'Unable to read saved addresses.' };
+    }
+    return {
+      ok: true,
+      addresses: decryptAddressList(phoneId, docRes.data),
+      exists: true,
+    };
+  };
+
+  const serializeAddressesForClient = (uid: string, list: VaultStoredAddress[]) =>
+    list.map((a) => ({
+      ...a,
+      customerId: uid,
+      createdAt: a.createdAtIso,
+      updatedAt: a.updatedAtIso,
+    }));
+
+  app.get('/api/customer/addresses', async (req, res) => {
+    const authCtx = await resolveCustomerVaultAuth(req);
+    if (authCtx.ok === false) {
+      res.status(authCtx.status).json({ error: authCtx.error });
+      return;
+    }
+    try {
+      const vault = await loadVaultAddressList(authCtx.idToken, authCtx.phoneId);
+      if (vault.ok === false) {
+        res.status(502).json({ error: vault.error });
+        return;
+      }
+      let addresses = vault.addresses;
+
+      // Seamless one-time migration from legacy customers/{uid}/addresses if vault doesn't exist yet
+      if (!vault.exists && addresses.length === 0) {
+        const projectId = firebaseConfig.projectId;
+        const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+        if (projectId) {
+          const legacyUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/customers/${encodeURIComponent(authCtx.uid)}/addresses?pageSize=25`;
+          const legacyRes = await fetchWithServerTimeout(
+            legacyUrl,
+            { headers: { Authorization: `Bearer ${authCtx.idToken}` } },
+            5000
+          ).catch(() => null);
+          if (legacyRes && legacyRes.ok) {
+            const legacyJson = (await legacyRes.json().catch(() => null)) as {
+              documents?: Array<{ fields?: Record<string, { stringValue?: string; booleanValue?: boolean }> }>;
+            } | null;
+            const migrated: VaultStoredAddress[] = [];
+            for (const docItem of legacyJson?.documents || []) {
+              const f = docItem.fields || {};
+              const candidate = sanitizeIncomingVaultAddress(
+                {
+                  id: f.id?.stringValue,
+                  label: f.label?.stringValue,
+                  recipientName: f.recipientName?.stringValue,
+                  phone: f.phone?.stringValue,
+                  community: f.community?.stringValue,
+                  deliveryLocationId: f.deliveryLocationId?.stringValue,
+                  deliveryLocationName: f.deliveryLocationName?.stringValue,
+                  apartmentName: f.apartmentName?.stringValue,
+                  blockOrTower: f.blockOrTower?.stringValue,
+                  floorNumber: f.floorNumber?.stringValue,
+                  flatNumber: f.flatNumber?.stringValue,
+                  landmark: f.landmark?.stringValue,
+                  completeAddress: f.completeAddress?.stringValue,
+                  deliveryInstructions: f.deliveryInstructions?.stringValue,
+                  preferredDeliveryMode: f.preferredDeliveryMode?.stringValue,
+                  isDefault: f.isDefault?.booleanValue,
+                },
+                authCtx.phone,
+                authCtx.name
+              );
+              if (candidate) migrated.push(candidate);
+            }
+            if (migrated.length > 0) {
+              const normalizedMigrated = normalizeVaultDefaults(migrated);
+              const saveRes = await saveVaultAddressList(
+                authCtx.idToken,
+                authCtx.phoneId,
+                normalizedMigrated
+              );
+              if (saveRes.ok) {
+                addresses = normalizedMigrated;
+              }
+            }
+          }
+        }
+      }
+
+      res.json({
+        ok: true,
+        addresses: serializeAddressesForClient(authCtx.uid, normalizeVaultDefaults(addresses)),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load saved addresses right now.' });
+    }
+  });
+
+  app.post('/api/customer/addresses', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const authCtx = await resolveCustomerVaultAuth(req);
+    if (authCtx.ok === false) {
+      res.status(authCtx.status).json({ error: authCtx.error });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const newAddr = sanitizeIncomingVaultAddress(body, authCtx.phone, authCtx.name);
+    if (!newAddr) {
+      res.status(400).json({ error: 'Please enter a valid apartment or society name.' });
+      return;
+    }
+    try {
+      const vault = await loadVaultAddressList(authCtx.idToken, authCtx.phoneId);
+      if (vault.ok === false) {
+        res.status(502).json({ error: vault.error });
+        return;
+      }
+      if (vault.addresses.length >= ADDRESS_VAULT_MAX_COUNT) {
+        res.status(400).json({
+          error: `You can save up to ${ADDRESS_VAULT_MAX_COUNT} delivery addresses.`,
+        });
+        return;
+      }
+      const makeDefault = vault.addresses.length === 0 || Boolean(body.isDefault);
+      const nextList = normalizeVaultDefaults([
+        ...(makeDefault
+          ? vault.addresses.map((a) => ({ ...a, isDefault: false }))
+          : vault.addresses),
+        { ...newAddr, isDefault: makeDefault },
+      ]);
+      const saveRes = await saveVaultAddressList(authCtx.idToken, authCtx.phoneId, nextList);
+      if (!saveRes.ok) {
+        res.status(502).json({ error: saveRes.error || 'Unable to save address.' });
+        return;
+      }
+      res.status(201).json({
+        ok: true,
+        address: serializeAddressesForClient(authCtx.uid, [
+          nextList.find((a) => a.id === newAddr.id) || newAddr,
+        ])[0],
+        addresses: serializeAddressesForClient(authCtx.uid, nextList),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to save address right now.' });
+    }
+  });
+
+  app.put('/api/customer/addresses/:addressId', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const authCtx = await resolveCustomerVaultAuth(req);
+    if (authCtx.ok === false) {
+      res.status(authCtx.status).json({ error: authCtx.error });
+      return;
+    }
+    const addressId = String(req.params.addressId || '').trim();
+    if (!SAFE_ID_REGEX.test(addressId)) {
+      res.status(400).json({ error: 'Invalid address ID.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    try {
+      const vault = await loadVaultAddressList(authCtx.idToken, authCtx.phoneId);
+      if (vault.ok === false) {
+        res.status(502).json({ error: vault.error });
+        return;
+      }
+      const idx = vault.addresses.findIndex((a) => a.id === addressId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Saved address not found.' });
+        return;
+      }
+      const prev = vault.addresses[idx];
+      const updated = sanitizeIncomingVaultAddress(
+        { ...prev, ...body },
+        authCtx.phone,
+        authCtx.name,
+        prev.id,
+        prev.createdAtIso
+      );
+      if (!updated) {
+        res.status(400).json({ error: 'Please enter a valid apartment or society name.' });
+        return;
+      }
+      const wantsDefault =
+        typeof body.isDefault === 'boolean' ? body.isDefault : prev.isDefault;
+      const nextList = normalizeVaultDefaults(
+        vault.addresses.map((a, i) => {
+          if (i === idx) return { ...updated, isDefault: wantsDefault };
+          return wantsDefault ? { ...a, isDefault: false } : a;
+        })
+      );
+      const saveRes = await saveVaultAddressList(authCtx.idToken, authCtx.phoneId, nextList);
+      if (!saveRes.ok) {
+        res.status(502).json({ error: saveRes.error || 'Unable to update address.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        addresses: serializeAddressesForClient(authCtx.uid, nextList),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to update address right now.' });
+    }
+  });
+
+  app.post('/api/customer/addresses/:addressId/default', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const authCtx = await resolveCustomerVaultAuth(req);
+    if (authCtx.ok === false) {
+      res.status(authCtx.status).json({ error: authCtx.error });
+      return;
+    }
+    const addressId = String(req.params.addressId || '').trim();
+    if (!SAFE_ID_REGEX.test(addressId)) {
+      res.status(400).json({ error: 'Invalid address ID.' });
+      return;
+    }
+    try {
+      const vault = await loadVaultAddressList(authCtx.idToken, authCtx.phoneId);
+      if (vault.ok === false) {
+        res.status(502).json({ error: vault.error });
+        return;
+      }
+      if (!vault.addresses.some((a) => a.id === addressId)) {
+        res.status(404).json({ error: 'Saved address not found.' });
+        return;
+      }
+      const nextList = vault.addresses.map((a) => ({
+        ...a,
+        isDefault: a.id === addressId,
+      }));
+      const saveRes = await saveVaultAddressList(authCtx.idToken, authCtx.phoneId, nextList);
+      if (!saveRes.ok) {
+        res.status(502).json({ error: saveRes.error || 'Unable to update default address.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        addresses: serializeAddressesForClient(authCtx.uid, nextList),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to update default address right now.' });
+    }
+  });
+
+  app.delete('/api/customer/addresses/:addressId', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const authCtx = await resolveCustomerVaultAuth(req);
+    if (authCtx.ok === false) {
+      res.status(authCtx.status).json({ error: authCtx.error });
+      return;
+    }
+    const addressId = String(req.params.addressId || '').trim();
+    if (!SAFE_ID_REGEX.test(addressId)) {
+      res.status(400).json({ error: 'Invalid address ID.' });
+      return;
+    }
+    try {
+      const vault = await loadVaultAddressList(authCtx.idToken, authCtx.phoneId);
+      if (vault.ok === false) {
+        res.status(502).json({ error: vault.error });
+        return;
+      }
+      const remaining = vault.addresses.filter((a) => a.id !== addressId);
+      const nextList = normalizeVaultDefaults(remaining);
+      const saveRes = await saveVaultAddressList(authCtx.idToken, authCtx.phoneId, nextList);
+      if (!saveRes.ok) {
+        res.status(502).json({ error: saveRes.error || 'Unable to delete address.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        addresses: serializeAddressesForClient(authCtx.uid, nextList),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete address right now.' });
     }
   });
 

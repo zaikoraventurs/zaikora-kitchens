@@ -324,13 +324,12 @@ export function RefundPolicyPage() {
 
           <section className="space-y-2.5 pt-6 border-t border-zinc-100">
             <h2 className="text-base sm:text-lg font-bold text-zinc-900">
-              13. Bento Cakes, Cake Sicles &amp; Party Cake Enquires
+              13. Bento Cakes &amp; Chocolate Truffle Cake Pre-Orders
             </h2>
             <p>
-              Bento Cakes (1-hour notice) and Cake Sicles ordered online follow our pre-preparation
-              (90% refund) and post-preparation (55% refund) rules unless the cake was rejected by the
-              kitchen (100% refund) or arrived damaged/incorrect. Customizable Party Cakes arranged
-              via WhatsApp follow the weight/design confirmation terms agreed prior to preparation.
+              Bento Cakes (1-hour notice) and pre-ordered Chocolate Truffle Cakes (minimum 1-day advance notice)
+              ordered online follow our pre-preparation (90% refund) and post-preparation (55% refund) rules unless
+              the cake was rejected by the kitchen (100% refund) or arrived damaged/incorrect.
             </p>
           </section>
 

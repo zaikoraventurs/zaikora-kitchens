@@ -25,7 +25,8 @@ export const CHICKEN_HARIYALI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_har
 export const CHICKEN_SHAMI_KEBAB_IMAGE_URL = '/src/assets/images/chicken_shami_kebab_onion_only_1797421515698.jpg';
 export const CHICKEN_POPCORN_IMAGE_URL = '/src/assets/images/chicken_popcorn_no_mayo_1797421515715.jpg';
 export const WHITE_RICE_IMAGE_URL = '/src/assets/images/plain_white_rice_1795667454574.jpg';
-export const CHICKEN_TANDOORI_MASALA_IMAGE_URL = '/src/assets/images/chicken_tandoori_masala_1795667456366.jpg';
+export const CHICKEN_TANDOORI_MASALA_IMAGE_URL = '/src/assets/images/chicken_tandoori_masala_boneless_1798138379006.jpg';
+export const PANEER_BUTTER_MASALA_IMAGE_URL = '/src/assets/images/paneer_butter_masala_1798138378069.jpg';
 export const CHAPATI_IMAGE_URL = '/src/assets/images/plain_wheat_chapati_1795667456286.jpg';
 export const RICE_ROTI_IMAGE_URL = '/src/assets/images/rice_roti_akki_roti_1797318533761.jpg';
 export const PLAIN_RICE_ROTI_IMAGE_URL = '/src/assets/images/plain_white_rice_roti_1797318689968.jpg';
@@ -52,7 +53,8 @@ export const SHAHI_FIRNI_IMAGE_URL = '/src/assets/images/shahi_firni_bowl_179566
 export const ANDE_KI_MITHAI_IMAGE_URL = '/src/assets/images/ande_ki_mithai_1795667554561.jpg';
 export const BROWNIE_IMAGE_URL = '/src/assets/images/food_chocolate_brownie_1795631356094.jpg';
 export const CAKES_CELEBRATION_IMAGE_URL = '/src/assets/images/cakes_bento_celebration_1795258915347.jpg';
-export const BENTO_CAKE_IMAGE_URL = '/src/assets/images/single_bento_cake_1795667464007.jpg';
+export const BENTO_CAKE_IMAGE_URL = '/src/assets/images/bento_cake_frosting_1798207154823.jpg';
+export const CHOCOLATE_TRUFFLE_BENTO_CAKE_IMAGE_URL = '/src/assets/images/chocolate_truffle_bento_cake_1798207152106.jpg';
 export const CAKE_SICLES_IMAGE_URL = '/src/assets/images/chocolate_cake_sicles_1795667555228.jpg';
 export const CUSTOM_PARTY_CAKE_IMAGE_URL = '/src/assets/images/bespoke_party_cake_1795667583679.jpg';
 export const BROWNIE_BITES_DIP_IMAGE_URL = '/src/assets/images/brownie_bites_dip_1796117671453.jpg';
@@ -86,6 +88,10 @@ const NO_THUMB_IMAGES = new Set([
   'veg_biryani_no_paneer_1797403267638',
   'chicken_shami_kebab_onion_only_1797421515698',
   'chicken_popcorn_no_mayo_1797421515715',
+  'chicken_tandoori_masala_boneless_1798138379006',
+  'paneer_butter_masala_1798138378069',
+  'bento_cake_frosting_1798207154823',
+  'chocolate_truffle_bento_cake_1798207152106',
 ]);
 
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
@@ -148,33 +154,17 @@ export function getDishAuthenticDefaultImage(
   if (lowerId === 'chicken-biryani' || lowerName.includes('biryani')) {
     return BIRYANI_TANDOORI_IMAGE_URL;
   }
-  if (
-    lowerId === 'white-rice-main' ||
-    lowerId === 'white-rice-seafood' ||
-    lowerName.includes('white rice')
-  ) {
+  if (lowerId === 'white-rice-main' || lowerName.includes('white rice')) {
     return WHITE_RICE_IMAGE_URL;
   }
   if (lowerId === 'chicken-tandoori-masala' || lowerName.includes('tandoori masala')) {
     return CHICKEN_TANDOORI_MASALA_IMAGE_URL;
   }
+  if (lowerId === 'paneer-butter-masala' || lowerName.includes('paneer butter masala')) {
+    return PANEER_BUTTER_MASALA_IMAGE_URL;
+  }
   if (lowerId === 'chapati' || lowerName.includes('chapati')) {
     return CHAPATI_IMAGE_URL;
-  }
-
-  // Seafood Specials
-  if (lowerId === 'bangude-fish-tawa-fry' || lowerName.includes('bangude')) {
-    return BANGUDE_FISH_TAWA_FRY_IMAGE_URL;
-  }
-  if (
-    lowerId === 'fish-puli-munchi' ||
-    lowerName.includes('puli munchi') ||
-    lowerName.includes('pulimunchu')
-  ) {
-    return FISH_PULI_MUNCHI_IMAGE_URL;
-  }
-  if (lowerId === 'neer-dosa' || lowerName.includes('neer dosa')) {
-    return NEER_DOSA_IMAGE_URL;
   }
 
   // Pizza Corner (check mini variants before full-size variants)
@@ -246,31 +236,13 @@ export function getDishAuthenticDefaultImage(
     return ANDE_KI_MITHAI_IMAGE_URL;
   }
 
-  // Indian Breads
-  if (
-    lowerId === 'plain-rice-roti-akki-roti' ||
-    lowerName.includes('plain rice roti') ||
-    lowerName.includes('plain akki roti')
-  ) {
-    return PLAIN_RICE_ROTI_IMAGE_URL;
-  }
-  if (
-    lowerId === 'rice-roti-akki-roti' ||
-    lowerName.includes('rice roti') ||
-    lowerName.includes('akki roti')
-  ) {
-    return RICE_ROTI_IMAGE_URL;
-  }
-
   // Category-level fallbacks for any custom admin items
   if (category === 'Starters') return TANDOORI_STRIPS_IMAGE_URL;
-  if (category === 'Indian Breads') return RICE_ROTI_IMAGE_URL;
   if (category === 'Fries Corner') return SALTED_FRIES_IMAGE_URL;
   if (category === 'Burger Corner') return MINI_CHICKEN_BURGER_IMAGE_URL;
   if (category === 'Pasta Corner') return CHICKEN_PASTA_IMAGE_URL;
   if (category === 'Additional Snacks') return VADA_PAV_IMAGE_URL;
   if (category === 'Evening Snacks – Pizza Corner') return CHICKEN_PIZZA_IMAGE_URL;
-  if (category === 'Seafood Specials') return BANGUDE_FISH_TAWA_FRY_IMAGE_URL;
   if (category === 'Desserts') return GAJAR_HALWA_IMAGE_URL;
   if (category === 'Cakes') return CHOCOLATE_TRUFFLE_CAKE_IMAGE_URL;
 
@@ -495,11 +467,88 @@ Delivery or collection:
 
 I will share my cake reference pictures and other requirements here.`;
 
+export const DISCONTINUED_FOOD_IDS = new Set<string>([
+  'rice-roti-akki-roti',
+  'plain-rice-roti-akki-roti',
+  'bangude-fish-tawa-fry',
+  'fish-puli-munchi',
+  'neer-dosa',
+  'white-rice-seafood',
+]);
+
+export function isDiscontinuedFoodItem(item: {
+  id?: string;
+  productId?: string;
+  name?: string;
+  category?: string;
+  categories?: string[];
+}): boolean {
+  const id = String(item.id || item.productId || '').trim().toLowerCase();
+  if (id && DISCONTINUED_FOOD_IDS.has(id)) return true;
+
+  const name = String(item.name || '').trim().toLowerCase();
+  if (
+    name.includes('rice roti') ||
+    name.includes('akki roti') ||
+    name.includes('bangda') ||
+    name.includes('bangude') ||
+    name.includes('pulimunchi') ||
+    name.includes('pulimunchu') ||
+    name.includes('puli munchi') ||
+    name.includes('neer dosa')
+  ) {
+    return true;
+  }
+
+  const primaryCat = String(item.category || '').trim().toLowerCase();
+  if (primaryCat === 'seafood specials') return true;
+  if (Array.isArray(item.categories)) {
+    for (const c of item.categories) {
+      if (String(c || '').trim().toLowerCase() === 'seafood specials') return true;
+    }
+  }
+  return false;
+}
+
+export const ACTIVE_CAKE_IDS = new Set<string>([
+  'bento-cake',
+  'chocolate-truffle-bento-cake',
+  'chocolate-truffle-cake',
+]);
+
+export const DISCONTINUED_CAKE_IDS = new Set<string>([
+  'cake-sicles',
+  'customizable-party-cakes',
+]);
+
+export function isDiscontinuedCakeItem(item: {
+  id?: string;
+  productId?: string;
+  name?: string;
+  cakeType?: string;
+}): boolean {
+  const id = String(item.id || item.productId || '').trim().toLowerCase();
+  if (id && ACTIVE_CAKE_IDS.has(id)) return false;
+  if (id && DISCONTINUED_CAKE_IDS.has(id)) return true;
+
+  const cakeType = String(item.cakeType || '').trim().toLowerCase();
+  if (cakeType === 'sicle' || cakeType === 'party') return true;
+
+  const name = String(item.name || '').trim().toLowerCase();
+  if (
+    name.includes('cake sicle') ||
+    name.includes('cakesicle') ||
+    name.includes('party cake') ||
+    name.includes('customizable party')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export const FOOD_CATEGORIES: FoodCategory[] = [
   'Starters',
   'Main Course – Lunch & Dinner',
-  'Indian Breads',
-  'Seafood Specials',
   'Evening Snacks – Pizza Corner',
   'Burger Corner',
   'Fries Corner',
@@ -773,10 +822,6 @@ export function getCategoryImage(category: string): string {
   switch (category) {
     case 'Starters':
       return TANDOORI_STRIPS_IMAGE_URL;
-    case 'Indian Breads':
-      return RICE_ROTI_IMAGE_URL;
-    case 'Seafood Specials':
-      return BANGUDE_FISH_TAWA_FRY_IMAGE_URL;
     case 'Fries Corner':
       return SALTED_FRIES_IMAGE_URL;
     case 'Evening Snacks – Pizza Corner':
@@ -903,13 +948,29 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     id: 'chicken-tandoori-masala',
     name: 'Chicken Tandoori Masala',
     category: 'Main Course – Lunch & Dinner',
-    quantityLabel: '3 pieces',
-    originalPrice: 140,
+    quantityLabel: '3 boneless pieces',
+    originalPrice: 170,
     prepTimeMinutes: 35,
-    description: 'Char-kissed tandoori chicken simmered in a rich aromatic masala.',
+    description:
+      'Three tender boneless tandoori chicken pieces cooked in a flavorful masala gravy, freshly prepared to order.',
     imageUrl: CHICKEN_TANDOORI_MASALA_IMAGE_URL,
     available: true,
     sortOrder: 5,
+  },
+  {
+    id: 'paneer-butter-masala',
+    name: 'Paneer Butter Masala',
+    category: 'Main Course – Lunch & Dinner',
+    categories: ['Main Course – Lunch & Dinner', 'Vegetarian'],
+    quantityLabel: '1 bowl',
+    originalPrice: 170,
+    prepTimeMinutes: 30,
+    isVeg: true,
+    description:
+      'Soft paneer cubes cooked in a rich, creamy tomato and butter gravy, freshly prepared to order.',
+    imageUrl: PANEER_BUTTER_MASALA_IMAGE_URL,
+    available: true,
+    sortOrder: 5.2,
   },
   {
     id: 'chapati',
@@ -934,84 +995,6 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     imageUrl: WHITE_RICE_IMAGE_URL,
     available: true,
     sortOrder: 7,
-  },
-
-  // Indian Breads
-  {
-    id: 'rice-roti-akki-roti',
-    name: 'Rice Roti (Akki Roti)',
-    category: 'Indian Breads',
-    quantityLabel: '1 piece',
-    originalPrice: 20,
-    prepTimeMinutes: 15,
-    description:
-      'Freshly prepared, soft and delicious traditional rice roti made with rice flour. Perfect to enjoy with vegetable palya, dal, chicken curry or other gravies.',
-    imageUrl: RICE_ROTI_IMAGE_URL,
-    available: true,
-    sortOrder: 8,
-  },
-  {
-    id: 'plain-rice-roti-akki-roti',
-    name: 'Plain Rice Roti (Akki Roti)',
-    category: 'Indian Breads',
-    quantityLabel: '1 piece',
-    originalPrice: 20,
-    prepTimeMinutes: 15,
-    description:
-      'Freshly prepared, soft, traditional plain rice roti made with rice flour. Perfectly paired with vegetable palya, dal, chicken curry and other gravies.',
-    imageUrl: PLAIN_RICE_ROTI_IMAGE_URL,
-    available: true,
-    sortOrder: 9,
-  },
-
-  // Seafood Specials
-  {
-    id: 'bangude-fish-tawa-fry',
-    name: 'Bangude Fish Tawa Fry',
-    category: 'Seafood Specials',
-    quantityLabel: '1 serving',
-    originalPrice: 130,
-    prepTimeMinutes: 30,
-    description: 'Fresh mackerel marinated in coastal red masala and pan-seared on a hot tawa.',
-    imageUrl: BANGUDE_FISH_TAWA_FRY_IMAGE_URL,
-    available: true,
-    sortOrder: 7,
-  },
-  {
-    id: 'fish-puli-munchi',
-    name: 'Bangda Fish Pulimunchu',
-    category: 'Seafood Specials',
-    quantityLabel: '1 serving',
-    originalPrice: 150,
-    prepTimeMinutes: 35,
-    description: 'Authentic tangy and spicy Mangalorean Bangda (mackerel) coastal fish curry.',
-    imageUrl: FISH_PULI_MUNCHI_IMAGE_URL,
-    available: true,
-    sortOrder: 8,
-  },
-  {
-    id: 'neer-dosa',
-    name: 'Neer Dosa',
-    category: 'Seafood Specials',
-    quantityLabel: '1 piece',
-    originalPrice: 12,
-    prepTimeMinutes: 20,
-    description: 'Delicate, paper-thin lacy rice crepes pairing effortlessly with coastal curries.',
-    imageUrl: NEER_DOSA_IMAGE_URL,
-    available: true,
-    sortOrder: 9,
-  },
-  {
-    id: 'white-rice-seafood',
-    name: 'White Rice',
-    category: 'Seafood Specials',
-    quantityLabel: '1 plate',
-    originalPrice: 60,
-    prepTimeMinutes: 20,
-    description: 'Steamed white rice ideal alongside Bangda Fish Pulimunchu.',
-    imageUrl: WHITE_RICE_IMAGE_URL,
-    available: true,
-    sortOrder: 10,
   },
 
   // Evening Snacks – Pizza Corner
@@ -1251,53 +1234,37 @@ export const INITIAL_CAKE_MENU: CakeMenuItem[] = [
     id: 'bento-cake',
     name: 'Bento Cake',
     cakeType: 'bento',
-    quantityLabel: '250 grams',
-    originalPrice: 130,
-    priceUnit: '250g cake',
+    quantityLabel: '1 cake',
+    originalPrice: 250,
+    priceUnit: 'per cake',
     prepTimeMinutes: 60,
-    flavours: ['Red Velvet', 'Chocolate', 'Pineapple', 'Vanilla'],
+    flavours: ['Vanilla', 'Chocolate', 'Pineapple'],
     notice: 'Minimum ordering notice: one hour before.',
     orderableOnline: true,
     eligibleForAutoDiscount: true,
-    description: 'Handcrafted 250g celebration bento cake finished fresh to order in your choice of flavour.',
+    description:
+      'A freshly prepared mini celebration cake with smooth frosting, available in vanilla, chocolate and pineapple flavors.',
     imageUrl: BENTO_CAKE_IMAGE_URL,
     available: true,
     sortOrder: 1,
   },
   {
-    id: 'cake-sicles',
-    name: 'Cake Sicles',
-    cakeType: 'sicle',
-    quantityLabel: '1 piece',
-    originalPrice: 40,
-    priceUnit: 'per piece',
-    prepTimeMinutes: 45,
-    flavours: [],
-    notice: 'Freshly coated artisan cake popsicles ready for online ordering.',
+    id: 'chocolate-truffle-bento-cake',
+    name: 'Chocolate Truffle Bento Cake',
+    cakeType: 'bento',
+    quantityLabel: '1 cake',
+    originalPrice: 350,
+    priceUnit: 'per cake',
+    prepTimeMinutes: 60,
+    flavours: ['Chocolate Truffle'],
+    notice: 'Minimum ordering notice: one hour before.',
     orderableOnline: true,
     eligibleForAutoDiscount: true,
-    description: 'Rich sponge truffle coated in crisp chocolate shell with delicate garnish.',
-    imageUrl: CAKE_SICLES_IMAGE_URL,
+    description:
+      'A rich chocolate bento cake layered with smooth chocolate truffle and finished with chocolate ganache.',
+    imageUrl: CHOCOLATE_TRUFFLE_BENTO_CAKE_IMAGE_URL,
     available: true,
     sortOrder: 2,
-  },
-  {
-    id: 'customizable-party-cakes',
-    name: 'Customizable Party Cakes',
-    cakeType: 'party',
-    quantityLabel: 'Custom weight (per kg)',
-    originalPrice: 500,
-    priceUnit: 'per kg',
-    prepTimeMinutes: 180,
-    flavours: [],
-    notice: 'Party cakes and birthday cakes: order one day before.',
-    orderableOnline: false,
-    eligibleForAutoDiscount: false,
-    description:
-      'Bespoke birthday and celebration cakes crafted to your weight, flavour, and design references. Discussed and confirmed exclusively via WhatsApp.',
-    imageUrl: CUSTOM_PARTY_CAKE_IMAGE_URL,
-    available: true,
-    sortOrder: 3,
   },
   {
     id: 'chocolate-truffle-cake',
@@ -1305,12 +1272,13 @@ export const INITIAL_CAKE_MENU: CakeMenuItem[] = [
     cakeType: 'truffle',
     categories: ['Cakes', 'Desserts'],
     quantityLabel: 'per kg',
-    originalPrice: 800,
+    originalPrice: 1200,
     priceUnit: 'per kg',
     prepTimeMinutes: 180,
     weightOptions: [
       { label: '500 grams', grams: 500, multiplier: 0.5 },
       { label: '1 kilogram', grams: 1000, multiplier: 1 },
+      { label: '1.5 kilograms', grams: 1500, multiplier: 1.5 },
       { label: '2 kilograms', grams: 2000, multiplier: 2 },
     ],
     isPreOrderOnly: true,
@@ -1323,6 +1291,6 @@ export const INITIAL_CAKE_MENU: CakeMenuItem[] = [
       'A rich, smooth chocolate truffle cake with chocolate ganache and a luxurious chocolate flavour. Made fresh upon advance order.',
     imageUrl: CHOCOLATE_TRUFFLE_CAKE_IMAGE_URL,
     available: true,
-    sortOrder: 4,
+    sortOrder: 3,
   },
 ];

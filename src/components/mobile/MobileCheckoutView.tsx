@@ -23,6 +23,8 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
+import { CookingPreferencesSection } from '../CookingPreferencesSection';
+import { OrderStepsBar } from '../OrderStepsBar';
 import {
   buildChromeIntentUrl,
   copyCheckoutUrlToClipboard,
@@ -91,6 +93,11 @@ interface MobileCheckoutViewProps {
   setCompleteAddress: (val: string) => void;
   deliveryInstructions: string;
   setDeliveryInstructions: (val: string) => void;
+  spiceLevel: import('../../types').SpiceLevel;
+  setSpiceLevel: (val: import('../../types').SpiceLevel) => void;
+  cookingInstructions: string;
+  setCookingInstructions: (val: string) => void;
+  showSpiceLevels: boolean;
   saveAddressForFuture: boolean;
   setSaveAddressForFuture: (val: boolean) => void;
   couponInput: string;
@@ -146,6 +153,11 @@ export function MobileCheckoutView({
   setCompleteAddress,
   deliveryInstructions,
   setDeliveryInstructions,
+  spiceLevel,
+  setSpiceLevel,
+  cookingInstructions,
+  setCookingInstructions,
+  showSpiceLevels,
   saveAddressForFuture,
   setSaveAddressForFuture,
   couponInput,
@@ -171,6 +183,8 @@ export function MobileCheckoutView({
     verifiedPhone,
     isCustomerAuthenticated,
     addresses,
+    saveCustomerAddress,
+    updateCustomerAddress,
     cart,
     updateCartQuantity,
     updateCartDeliveryDate,
@@ -289,7 +303,7 @@ export function MobileCheckoutView({
     setSavingEdit(true);
     const locMeta = resolveLocMeta(editLocationId);
     try {
-      await updateDoc(doc(db, 'customers', user.uid, 'addresses', editingAddr.id), {
+      const res = await updateCustomerAddress(editingAddr.id, {
         label: editLabel.trim().slice(0, 40) || 'Home',
         recipientName: (customerName || 'Customer').slice(0, 100),
         phone: (customerPhone || verifiedPhone || '').slice(0, 20),
@@ -308,16 +322,11 @@ export function MobileCheckoutView({
           ? { deliveryInstructions: editInstructions.trim().slice(0, 240) }
           : {}),
         isDefault: Boolean(editingAddr.isDefault),
-        updatedAt: serverTimestamp(),
       });
-      setSelectedAddressId(editingAddr.id);
-      setEditingAddr(null);
-    } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.UPDATE,
-        `customers/${user.uid}/addresses/${editingAddr.id}`
-      );
+      if (res.ok) {
+        setSelectedAddressId(editingAddr.id);
+        setEditingAddr(null);
+      }
     } finally {
       setSavingEdit(false);
     }
@@ -326,13 +335,10 @@ export function MobileCheckoutView({
   const handleSaveNewAddressNow = async () => {
     if (!user || !apartmentName.trim()) return;
     setAddingInlineAddr(true);
-    const id = `addr_${Date.now()}`;
     const locMeta = resolveLocMeta(deliveryLocationId);
     try {
-      await setDoc(doc(db, 'customers', user.uid, 'addresses', id), {
-        id,
-        customerId: user.uid,
-        label: newLabel.trim().slice(0, 40) || locMeta.name.slice(0, 40) || 'Home',
+      const res = await saveCustomerAddress({
+        label: newLabel.trim().slice(0, 40) || 'Home',
         recipientName: (customerName || 'Customer').slice(0, 100),
         phone: (customerPhone || verifiedPhone || '').slice(0, 20),
         community: locMeta.zoneType === 'brigade_eldorado' ? 'brigade_eldorado' : community,
@@ -353,12 +359,10 @@ export function MobileCheckoutView({
           ? { preferredDeliveryMode: deliveryMode }
           : {}),
         isDefault: addresses.length === 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
-      setSelectedAddressId(id);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `customers/${user.uid}/addresses/${id}`);
+      if (res.ok && res.address?.id) {
+        setSelectedAddressId(res.address.id);
+      }
     } finally {
       setAddingInlineAddr(false);
     }
@@ -489,6 +493,8 @@ export function MobileCheckoutView({
           Complete your delivery details and pay securely via Razorpay
         </p>
       </div>
+
+      <OrderStepsBar currentStep={3} />
 
       <StockNoticeBanner compact />
 
@@ -1296,27 +1302,48 @@ export function MobileCheckoutView({
                           />
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pt-1">
-                          <label className="flex items-center gap-2 text-xs text-zinc-700">
-                            <input
-                              type="checkbox"
-                              checked={saveAddressForFuture}
-                              onChange={(e) => setSaveAddressForFuture(e.target.checked)}
-                            />
-                            <span>Save address to account</span>
-                          </label>
-                          {addresses.length > 0 && apartmentName.trim() && (
-                            <button
-                              type="button"
-                              disabled={addingInlineAddr}
-                              onClick={() => {
-                                setNewLabel(newLabel || 'Home');
-                                handleSaveNewAddressNow();
-                              }}
-                              className="text-xs font-semibold text-[#D97706] underline shrink-0"
-                            >
-                              {addingInlineAddr ? 'Saving...' : 'Save Now'}
-                            </button>
+                        <div className="space-y-2 pt-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="flex items-center gap-2 text-xs font-medium text-zinc-800">
+                              <input
+                                type="checkbox"
+                                checked={saveAddressForFuture}
+                                onChange={(e) => setSaveAddressForFuture(e.target.checked)}
+                                className="h-4 w-4 accent-[#E88D14]"
+                              />
+                              <span>Save this address for future orders</span>
+                            </label>
+                            {addresses.length > 0 && apartmentName.trim() && (
+                              <button
+                                type="button"
+                                disabled={addingInlineAddr}
+                                onClick={() => {
+                                  setNewLabel(newLabel || 'Home');
+                                  handleSaveNewAddressNow();
+                                }}
+                                className="text-xs font-semibold text-[#D97706] underline shrink-0"
+                              >
+                                {addingInlineAddr ? 'Saving...' : 'Save'}
+                              </button>
+                            )}
+                          </div>
+                          {saveAddressForFuture && (
+                            <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                              {(['Home', 'Work', 'Other'] as const).map((preset) => (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  onClick={() => setNewLabel(preset)}
+                                  className={`zk-addr-chip min-h-[30px] px-2.5 rounded-full text-[11px] font-semibold border ${
+                                    newLabel === preset
+                                      ? 'bg-[#171210] text-white border-[#171210]'
+                                      : 'bg-white text-zinc-700 border-zinc-300'
+                                  }`}
+                                >
+                                  {preset}
+                                </button>
+                              ))}
+                            </div>
                           )}
                         </div>
                       </div>
@@ -1776,6 +1803,16 @@ export function MobileCheckoutView({
                     )}
                   </div>
                 )}
+
+                <CookingPreferencesSection
+                  spiceLevel={spiceLevel}
+                  onSpiceLevelChange={setSpiceLevel}
+                  cookingInstructions={cookingInstructions}
+                  onCookingInstructionsChange={setCookingInstructions}
+                  showSpiceLevels={showSpiceLevels}
+                  disabled={submitting || !settings.isAcceptingOrders}
+                  compact
+                />
 
                 <button
                   type="submit"

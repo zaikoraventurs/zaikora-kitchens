@@ -5,12 +5,13 @@ import { FoodImage } from '../components/BrandLogo';
 import { ChocolateTruffleCakeCard } from '../components/ChocolateTruffleCakeCard';
 import { FestiveOfferBanner } from '../components/FestiveOfferBanner';
 import { FssaiLicenceSection } from '../components/FssaiLicenceSection';
+import { OrderStepsBar } from '../components/OrderStepsBar';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
+import { VegBadge } from '../components/VegBadge';
 import { MobileMenuView } from '../components/mobile/MobileMenuView';
 import { useApp } from '../context/AppContext';
 import {
   BRAND_NAME,
-  FOOD_CATEGORIES,
   getDishAuthenticDefaultImage,
   getProductCategories,
   productBelongsToCategory,
@@ -23,6 +24,70 @@ import type { CakeMenuItem, FoodMenuItem } from '../types';
 export type MenuDisplayEntry =
   | { kind: 'food'; item: FoodMenuItem }
   | { kind: 'cake'; item: CakeMenuItem };
+
+const FRIENDLY_CATEGORY_ORDER = [
+  'Biryani',
+  'Chicken Specials',
+  'Main Course',
+  'Pizza',
+  'Burgers',
+  'Fries',
+  'Pasta',
+  'Snacks',
+  'Desserts',
+  'Cakes',
+] as const;
+
+function matchesFriendlyCategory(
+  item: FoodMenuItem | CakeMenuItem,
+  kind: 'food' | 'cake',
+  selectedCategory: string
+): boolean {
+  if (selectedCategory === 'All') return true;
+  const nameLower = item.name.toLowerCase();
+  const cats =
+    kind === 'food'
+      ? getProductCategories(item as FoodMenuItem)
+      : (item as CakeMenuItem).categories || [];
+  const catsLower = cats.map((c) => c.toLowerCase());
+
+  if (selectedCategory === 'Biryani') {
+    return nameLower.includes('biryani') || catsLower.some((c) => c.includes('biryani'));
+  }
+  if (selectedCategory === 'Chicken Specials') {
+    return (
+      catsLower.some((c) => c === 'starters') ||
+      (kind === 'food' &&
+        (item as FoodMenuItem).isVeg === false &&
+        (nameLower.includes('chicken') || nameLower.includes('tandoori') || nameLower.includes('kebab')))
+    );
+  }
+  if (selectedCategory === 'Main Course') {
+    return catsLower.some((c) => c.includes('main course') || c.includes('indian breads'));
+  }
+  if (selectedCategory === 'Pizza') {
+    return catsLower.some((c) => c.includes('pizza')) || nameLower.includes('pizza');
+  }
+  if (selectedCategory === 'Burgers') {
+    return catsLower.some((c) => c.includes('burger')) || nameLower.includes('burger');
+  }
+  if (selectedCategory === 'Fries') {
+    return catsLower.some((c) => c.includes('fries')) || nameLower.includes('fries');
+  }
+  if (selectedCategory === 'Pasta') {
+    return catsLower.some((c) => c.includes('pasta')) || nameLower.includes('pasta');
+  }
+  if (selectedCategory === 'Snacks') {
+    return catsLower.some((c) => c.includes('additional snacks') || c === 'snacks');
+  }
+  if (selectedCategory === 'Desserts') {
+    return catsLower.some((c) => c.includes('dessert'));
+  }
+  if (selectedCategory === 'Cakes') {
+    return kind === 'cake' || catsLower.some((c) => c.includes('cake'));
+  }
+  return productBelongsToCategory(item, selectedCategory);
+}
 
 export function MenuPage() {
   const {
@@ -60,40 +125,39 @@ export function MenuPage() {
     [cakeMenu]
   );
 
+  const totalMenuCount = foodMenu.length + menuEligibleCakes.length;
+
   const categories = useMemo(() => {
-    const presentSet = new Set<string>();
-    for (const item of foodMenu) {
-      for (const cat of getProductCategories(item)) {
-        presentSet.add(cat);
-      }
-    }
-    for (const cake of menuEligibleCakes) {
-      for (const cat of cake.categories || []) {
-        if (cat.trim()) presentSet.add(cat.trim());
-      }
-    }
-    const present = Array.from(presentSet);
-    const ordered = FOOD_CATEGORIES.filter((c) => present.includes(c));
-    const extras = present.filter((c) => !ordered.includes(c as (typeof FOOD_CATEGORIES)[number]));
-    return ['All', ...ordered, ...extras];
+    const presentFriendly = FRIENDLY_CATEGORY_ORDER.filter(
+      (cat) =>
+        foodMenu.some((item) => matchesFriendlyCategory(item, 'food', cat)) ||
+        menuEligibleCakes.some((cake) => matchesFriendlyCategory(cake, 'cake', cat))
+    );
+    return ['All', ...presentFriendly];
   }, [foodMenu, menuEligibleCakes]);
 
   const groupedByCategory = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const groups: Record<string, MenuDisplayEntry[]> = {};
 
-    const matchesFoodSearch = (item: FoodMenuItem) =>
-      !q ||
-      item.name.toLowerCase().includes(q) ||
-      getProductCategories(item).some((cat) => cat.toLowerCase().includes(q)) ||
-      item.quantityLabel.toLowerCase().includes(q) ||
-      (item.description || '').toLowerCase().includes(q);
+    const matchesFoodSearch = (item: FoodMenuItem) => {
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        getProductCategories(item).some((cat) => cat.toLowerCase().includes(q)) ||
+        item.quantityLabel.toLowerCase().includes(q) ||
+        (item.description || '').toLowerCase().includes(q)
+      );
+    };
 
-    const matchesCakeSearch = (cake: CakeMenuItem) =>
-      !q ||
-      cake.name.toLowerCase().includes(q) ||
-      (cake.categories || []).some((cat) => cat.toLowerCase().includes(q)) ||
-      (cake.description || '').toLowerCase().includes(q);
+    const matchesCakeSearch = (cake: CakeMenuItem) => {
+      if (!q) return true;
+      return (
+        cake.name.toLowerCase().includes(q) ||
+        (cake.categories || []).some((cat) => cat.toLowerCase().includes(q)) ||
+        (cake.description || '').toLowerCase().includes(q)
+      );
+    };
 
     if (selectedCategory === 'All') {
       for (const item of foodMenu) {
@@ -110,11 +174,15 @@ export function MenuPage() {
     } else {
       const bucket: MenuDisplayEntry[] = [];
       for (const item of foodMenu) {
-        if (!productBelongsToCategory(item, selectedCategory) || !matchesFoodSearch(item)) continue;
+        if (!matchesFriendlyCategory(item, 'food', selectedCategory) || !matchesFoodSearch(item)) {
+          continue;
+        }
         bucket.push({ kind: 'food', item });
       }
       for (const cake of menuEligibleCakes) {
-        if (!productBelongsToCategory(cake, selectedCategory) || !matchesCakeSearch(cake)) continue;
+        if (!matchesFriendlyCategory(cake, 'cake', selectedCategory) || !matchesCakeSearch(cake)) {
+          continue;
+        }
         bucket.push({ kind: 'cake', item: cake });
       }
       if (bucket.length > 0) {
@@ -143,13 +211,13 @@ export function MenuPage() {
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-6 border-b border-zinc-200">
         <div>
           <p className="text-xs font-medium tracking-widest text-[#D97706] mb-1">
-            {BRAND_NAME} · FOOD MENU
+            {BRAND_NAME} · {totalMenuCount} ACTIVE DISHES
           </p>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-zinc-900">
             Freshly Prepared Kitchen Menu
           </h1>
           <p className="text-sm text-zinc-600 mt-2 max-w-2xl">
-            Freshly cooked to order from our kitchen menu. Looking for Bento Cakes, Cake Sicles, Chocolate Truffle Cake, or Party Cakes?{' '}
+            Freshly cooked to order from our kitchen menu. Looking for Bento Cakes, Chocolate Truffle Bento Cake, or Chocolate Truffle Cake?{' '}
             <Link to="/cakes" className="font-semibold text-[#D97706] hover:underline">
               Visit our dedicated Cakes page.
             </Link>
@@ -163,7 +231,8 @@ export function MenuPage() {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search dishes..."
+              placeholder="Search dishes, biryani, pizza..."
+              aria-label="Search dishes, biryani, pizza..."
               className="w-full pl-10 pr-4 py-2.5 bg-white border border-zinc-300 rounded-lg text-sm focus:outline-none focus:border-[#E88D14]"
             />
           </div>
@@ -179,6 +248,8 @@ export function MenuPage() {
         </div>
       </div>
 
+      <OrderStepsBar currentStep={1} />
+
       {/* Category Filter Bar */}
       <div className="flex items-center gap-2 overflow-x-auto pb-2">
         {categories.map((cat) => (
@@ -186,13 +257,13 @@ export function MenuPage() {
             key={cat}
             type="button"
             onClick={() => handleSelectCategory(cat)}
-            className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 border ${
+            className={`px-4 py-2.5 text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 border ${
               selectedCategory === cat
                 ? 'bg-[#0A0A0B] text-white border-[#0A0A0B]'
-                : 'bg-white text-zinc-700 border-zinc-200 hover:border-zinc-400'
+                : 'bg-white text-zinc-800 border-zinc-200 hover:border-zinc-400'
             }`}
           >
-            {cat === 'Desserts' ? 'Dessert Corner (Desserts)' : cat}
+            {cat === 'All' ? 'All Items' : cat}
           </button>
         ))}
       </div>
@@ -314,7 +385,10 @@ export function MenuPage() {
                               {stockMeta.customerBadge}
                             </span>
                           </div>
-                          <h3 className="text-lg font-semibold text-zinc-900">{item.name}</h3>
+                          <h3 className="text-lg font-semibold text-zinc-900 flex items-center gap-2">
+                            {item.isVeg && <VegBadge size="md" />}
+                            <span>{item.name}</span>
+                          </h3>
                           {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                             <p className="inline-flex items-center gap-1 mt-1 text-xs font-semibold text-amber-800">
                               <Clock className="w-3.5 h-3.5 text-[#D97706]" />
@@ -365,9 +439,9 @@ export function MenuPage() {
                                 imageUrl: resolvedSrc,
                               })
                             }
-                            className="px-4 py-2 bg-[#0A0A0B] text-white text-xs font-semibold rounded-lg hover:bg-[#E88D14] hover:text-black transition-colors whitespace-nowrap"
+                            className="px-5 py-2.5 bg-[#0A0A0B] text-white text-sm font-bold rounded-lg hover:bg-[#E88D14] hover:text-black transition-colors whitespace-nowrap"
                           >
-                            Add to Cart
+                            ADD
                           </button>
                         ) : (
                           <div className="inline-flex items-center border border-zinc-300 rounded-lg bg-zinc-50">

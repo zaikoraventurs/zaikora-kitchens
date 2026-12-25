@@ -1,10 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  deleteDoc,
   doc,
-  serverTimestamp,
-  setDoc,
   updateDoc,
 } from 'firebase/firestore';
 import {
@@ -54,6 +51,10 @@ export function AccountPage() {
     isCustomerAuthenticated,
     customerProfile,
     addresses,
+    saveCustomerAddress,
+    updateCustomerAddress,
+    setDefaultCustomerAddress,
+    deleteCustomerAddress,
     deliveryLocations,
     deliverySettings,
     notifications,
@@ -64,6 +65,8 @@ export function AccountPage() {
     getApiAuthHeaders,
     logout,
   } = useApp();
+  const [addrErrorMsg, setAddrErrorMsg] = useState('');
+  const [settingDefaultId, setSettingDefaultId] = useState<string | null>(null);
 
   const [nameInput, setNameInput] = useState(customerProfile?.name || customerName || '');
   const [mobileDigitsInput, setMobileDigitsInput] = useState(
@@ -350,12 +353,10 @@ export function AccountPage() {
     e.preventDefault();
     if (!user || !addrApartment.trim()) return;
     setSavingAddr(true);
-    const id = `addr_${Date.now()}`;
+    setAddrErrorMsg('');
     const meta = resolveAddrLocationMeta(addrLocationId);
     try {
-      await setDoc(doc(db, 'customers', user.uid, 'addresses', id), {
-        id,
-        customerId: user.uid,
+      const res = await saveCustomerAddress({
         label: addrLabel.trim().slice(0, 40) || 'Home',
         recipientName: (customerProfile?.name || nameInput || 'Customer').slice(0, 100),
         phone: (verifiedPhone || customerProfile?.phone || '').slice(0, 20),
@@ -375,9 +376,11 @@ export function AccountPage() {
           : {}),
         preferredDeliveryMode: addrPreferredMode,
         isDefault: addresses.length === 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
+      if (!res.ok) {
+        setAddrErrorMsg(res.error || 'Could not save address.');
+        return;
+      }
       setShowAddressForm(false);
       setAddrTower('');
       setAddrFloor('');
@@ -385,8 +388,6 @@ export function AccountPage() {
       setAddrLandmark('');
       setAddrCompleteAddress('');
       setAddrInstructions('');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `customers/${user.uid}/addresses/${id}`);
     } finally {
       setSavingAddr(false);
     }
@@ -414,9 +415,10 @@ export function AccountPage() {
     e.preventDefault();
     if (!user || !editingAddr || !editApartment.trim()) return;
     setSavingEditAddr(true);
+    setAddrErrorMsg('');
     const meta = resolveAddrLocationMeta(editLocationId);
     try {
-      await updateDoc(doc(db, 'customers', user.uid, 'addresses', editingAddr.id), {
+      const res = await updateCustomerAddress(editingAddr.id, {
         label: editLabel.trim().slice(0, 40) || 'Home',
         recipientName: (customerProfile?.name || nameInput || 'Customer').slice(0, 100),
         phone: (verifiedPhone || customerProfile?.phone || '').slice(0, 20),
@@ -432,26 +434,37 @@ export function AccountPage() {
         deliveryInstructions: editInstructions.trim().slice(0, 240),
         preferredDeliveryMode: editPreferredMode,
         isDefault: Boolean(editingAddr.isDefault),
-        updatedAt: serverTimestamp(),
       });
+      if (!res.ok) {
+        setAddrErrorMsg(res.error || 'Could not update address.');
+        return;
+      }
       setEditingAddr(null);
-    } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.UPDATE,
-        `customers/${user.uid}/addresses/${editingAddr.id}`
-      );
     } finally {
       setSavingEditAddr(false);
     }
   };
 
+  const handleSetDefaultAddress = async (id: string) => {
+    if (!user) return;
+    setSettingDefaultId(id);
+    setAddrErrorMsg('');
+    try {
+      const res = await setDefaultCustomerAddress(id);
+      if (!res.ok) {
+        setAddrErrorMsg(res.error || 'Could not update default address.');
+      }
+    } finally {
+      setSettingDefaultId(null);
+    }
+  };
+
   const handleDeleteAddress = async (id: string) => {
     if (!user) return;
-    try {
-      await deleteDoc(doc(db, 'customers', user.uid, 'addresses', id));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `customers/${user.uid}/addresses/${id}`);
+    setAddrErrorMsg('');
+    const res = await deleteCustomerAddress(id);
+    if (!res.ok) {
+      setAddrErrorMsg(res.error || 'Could not delete address.');
     }
   };
 
@@ -798,7 +811,10 @@ export function AccountPage() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <MapPin className="w-4 h-4 text-[#D97706]" />
-                <h2 className="text-lg font-bold text-zinc-900">Saved Addresses</h2>
+                <div>
+                  <h2 className="text-lg font-bold text-zinc-900">Saved Addresses</h2>
+                  <p className="text-[11px] text-zinc-500">Synced securely across your devices</p>
+                </div>
               </div>
               <button
                 type="button"
@@ -810,6 +826,12 @@ export function AccountPage() {
               </button>
             </div>
 
+            {addrErrorMsg && (
+              <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {addrErrorMsg}
+              </p>
+            )}
+
             {showAddressForm && (
               <form
                 onSubmit={handleSaveAddress}
@@ -817,7 +839,25 @@ export function AccountPage() {
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-zinc-700 mb-1">Label</label>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                      Address Label
+                    </label>
+                    <div className="flex items-center gap-1.5 mb-1.5">
+                      {(['Home', 'Work', 'Other'] as const).map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setAddrLabel(preset)}
+                          className={`zk-addr-chip px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                            addrLabel === preset
+                              ? 'bg-[#171210] text-white border-[#171210]'
+                              : 'bg-white text-zinc-700 border-zinc-300 hover:border-zinc-500'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
                     <input
                       type="text"
                       maxLength={40}
@@ -977,11 +1017,16 @@ export function AccountPage() {
             )}
 
             {addresses.length === 0 ? (
-              <p className="text-xs text-zinc-500">No saved addresses yet.</p>
+              <p className="text-xs text-zinc-500">No saved addresses yet. Add one for faster checkout.</p>
             ) : (
               <div className="space-y-3">
                 {addresses.map((addr) => (
-                  <div key={addr.id} className="p-4 border border-zinc-200 rounded-xl">
+                  <div
+                    key={addr.id}
+                    className={`p-4 border rounded-xl ${
+                      addr.isDefault ? 'border-emerald-300 bg-emerald-50/20' : 'border-zinc-200'
+                    }`}
+                  >
                     {editingAddr?.id === addr.id ? (
                       <form onSubmit={handleSaveEditedAddress} className="space-y-3">
                         <p className="text-xs font-bold text-zinc-900">Edit Saved Address</p>
@@ -1146,16 +1191,23 @@ export function AccountPage() {
                     ) : (
                       <div className="flex items-start justify-between gap-3">
                         <div className="text-xs space-y-1">
-                          <p className="font-semibold text-zinc-900">
-                            {addr.label} ·{' '}
-                            {addr.deliveryLocationName ||
-                              (addr.community === 'brigade_eldorado'
-                                ? 'Brigade Eldorado'
-                                : 'Nearby Community')}
-                            {addr.preferredDeliveryMode
-                              ? ` (${formatDeliveryModeLabel(addr.preferredDeliveryMode)})`
-                              : ''}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-semibold text-zinc-900">
+                              {addr.label} ·{' '}
+                              {addr.deliveryLocationName ||
+                                (addr.community === 'brigade_eldorado'
+                                  ? 'Brigade Eldorado'
+                                  : 'Nearby Community')}
+                              {addr.preferredDeliveryMode
+                                ? ` (${formatDeliveryModeLabel(addr.preferredDeliveryMode)})`
+                                : ''}
+                            </p>
+                            {addr.isDefault && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                Default
+                              </span>
+                            )}
+                          </div>
                           <p className="text-zinc-600">
                             {addr.apartmentName}
                             {addr.blockOrTower ? `, ${addr.blockOrTower}` : ''}
@@ -1170,6 +1222,16 @@ export function AccountPage() {
                             <p className="text-[11px] text-amber-800">
                               Instructions: {addr.deliveryInstructions}
                             </p>
+                          )}
+                          {!addr.isDefault && (
+                            <button
+                              type="button"
+                              disabled={settingDefaultId === addr.id}
+                              onClick={() => handleSetDefaultAddress(addr.id)}
+                              className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#D97706] hover:text-[#b45309] underline"
+                            >
+                              {settingDefaultId === addr.id ? 'Updating...' : 'Set as Default'}
+                            </button>
                           )}
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -1186,7 +1248,7 @@ export function AccountPage() {
                             type="button"
                             onClick={() => handleDeleteAddress(addr.id)}
                             className="text-zinc-400 hover:text-red-600"
-                            aria-label="Delete address"
+                            aria-label="Delete"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
