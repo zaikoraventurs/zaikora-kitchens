@@ -616,10 +616,10 @@ export const DEFAULT_SETTINGS: RestaurantSettings = {
 
 export const DEFAULT_AUTOMATIC_OFFER: AutomaticOfferConfig = {
   id: 'festive_savings',
-  name: 'Christmas & Moonlight Special Offer',
+  name: 'Christmas & New Year Offer',
   enabled: true,
   startDate: '2026-12-23',
-  endDate: '2026-12-25',
+  endDate: '2027-01-01',
   allowCouponStacking: false,
   freeChargesEnabled: false,
   freeChargesThreshold: 1000,

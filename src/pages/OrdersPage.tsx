@@ -350,7 +350,7 @@ export function OrdersPage() {
                       )}
                       {(order.festiveDiscountAmount || 0) > 0 && (
                         <p className="text-[11px] font-semibold text-emerald-700">
-                          {order.festiveOfferName || 'Christmas & Moonlight Special Offer'} ({order.festiveDiscountPercent || 0}% OFF): −{formatRupees(order.festiveDiscountAmount || 0)}
+                          {order.festiveOfferName || 'Christmas & New Year Offer'} ({order.festiveDiscountPercent || 0}% OFF): −{formatRupees(order.festiveDiscountAmount || 0)}
                         </p>
                       )}
                       {order.hasPreOrderItems && order.preOrderDatesSummary && (
@@ -653,7 +653,7 @@ export function OrdersPage() {
                       )}
                       {(order.festiveDiscountAmount || 0) > 0 && (
                         <p className="text-[11px] font-semibold text-emerald-700">
-                          {order.festiveOfferName || 'Christmas & Moonlight Special Offer'} ({order.festiveDiscountPercent || 0}% OFF): −{formatRupees(order.festiveDiscountAmount || 0)}
+                          {order.festiveOfferName || 'Christmas & New Year Offer'} ({order.festiveDiscountPercent || 0}% OFF): −{formatRupees(order.festiveDiscountAmount || 0)}
                         </p>
                       )}
                       {order.hasPreOrderItems && order.preOrderDatesSummary && (

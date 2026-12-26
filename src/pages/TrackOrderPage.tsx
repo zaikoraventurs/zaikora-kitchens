@@ -750,7 +750,7 @@ export function TrackOrderPage() {
                 {(trackedOrder.festiveDiscountAmount || 0) > 0 && (
                   <div className="flex justify-between text-emerald-700 font-semibold">
                     <span>
-                      {trackedOrder.festiveOfferName || 'Christmas & Moonlight Special Offer'} ({trackedOrder.festiveDiscountPercent || 0}% OFF)
+                      {trackedOrder.festiveOfferName || 'Christmas & New Year Offer'} ({trackedOrder.festiveDiscountPercent || 0}% OFF)
                     </span>
                     <span className="font-mono tabular-nums">
                       −{formatRupees(trackedOrder.festiveDiscountAmount || 0)}
