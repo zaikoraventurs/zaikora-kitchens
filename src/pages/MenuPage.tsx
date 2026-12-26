@@ -4,6 +4,7 @@ import { Clock, Minus, Plus, Search, ShoppingBag } from 'lucide-react';
 import { FoodImage } from '../components/BrandLogo';
 import { ChocolateTruffleCakeCard } from '../components/ChocolateTruffleCakeCard';
 import { FestiveOfferBanner } from '../components/FestiveOfferBanner';
+import { FoodPortionCardControls } from '../components/FoodPortionCardControls';
 import { FssaiLicenceSection } from '../components/FssaiLicenceSection';
 import { OrderStepsBar } from '../components/OrderStepsBar';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
@@ -403,6 +404,11 @@ export function MenuPage() {
                         </div>
                       </div>
 
+                      {item.portionOptions && item.portionOptions.length > 0 ? (
+                        <div className="px-5 pb-5 pt-3 border-t border-zinc-100">
+                          <FoodPortionCardControls item={item} resolvedImageUrl={resolvedSrc} />
+                        </div>
+                      ) : (
                       <div className="px-5 pb-5 pt-3 border-t border-zinc-100 flex items-center justify-between gap-3">
                         <div>
                           <span className="text-lg font-bold font-mono tabular-nums text-zinc-900">
@@ -468,6 +474,7 @@ export function MenuPage() {
                           </div>
                         )}
                       </div>
+                      )}
                     </div>
                   );
                 })}

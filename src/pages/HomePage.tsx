@@ -9,6 +9,7 @@ import {
 } from '../components/BrandLogo';
 import { AdvertisingPartnersSection } from '../components/AdvertisingPartnersSection';
 import { FestiveOfferBanner } from '../components/FestiveOfferBanner';
+import { FoodPortionCardControls } from '../components/FoodPortionCardControls';
 import { FssaiLicenceSection } from '../components/FssaiLicenceSection';
 import { QualityPhilosophySection } from '../components/QualityPhilosophySection';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
@@ -19,6 +20,7 @@ import {
   BRAND_TAGLINE,
   CAKES_CELEBRATION_IMAGE_URL,
   HERO_IMAGE_URL,
+  POPULAR_FOOD_PRIORITY_IDS,
   getDishAuthenticDefaultImage,
 } from '../data/catalog';
 import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../lib/inventory';
@@ -51,16 +53,7 @@ export function HomePage() {
     }
   }, [heroMedia.mediaType, heroMedia.derivativeUrl, heroMedia.mediaUrl]);
 
-  const signatureIds = [
-    'chicken-biryani',
-    'chicken-tandoori-strips',
-    'paneer-butter-masala',
-    'chicken-pizza',
-    'loaded-chicken-fries',
-    'gajar-ka-halwa',
-  ];
-
-  const featuredDishes = signatureIds
+  const featuredDishes = POPULAR_FOOD_PRIORITY_IDS
     .map((id) => foodMenu.find((item) => item.id === id))
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
@@ -265,6 +258,11 @@ export function HomePage() {
                   </div>
                 </div>
 
+                {item.portionOptions && item.portionOptions.length > 0 ? (
+                  <div className="px-5 pb-5 pt-3 border-t border-zinc-100">
+                    <FoodPortionCardControls item={item} resolvedImageUrl={resolvedSrc} />
+                  </div>
+                ) : (
                 <div className="px-5 pb-5 pt-3 border-t border-zinc-100 flex items-center justify-between gap-4">
                   <div>
                     <span className="text-lg font-bold font-mono tabular-nums text-zinc-900">
@@ -329,6 +327,7 @@ export function HomePage() {
                     </div>
                   )}
                 </div>
+                )}
               </div>
             );
           })}

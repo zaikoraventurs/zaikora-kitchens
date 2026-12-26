@@ -486,9 +486,9 @@ export function MobileCheckoutView({
   };
 
   return (
-    <div className="md:hidden px-3.5 pt-4 pb-8 space-y-5">
-      <div className="border-b border-zinc-200 pb-3">
-        <h1 className="text-xl font-bold tracking-tight text-zinc-900">Checkout &amp; Payment</h1>
+    <div className="md:hidden px-3 pt-3 pb-6 space-y-3.5">
+      <div className="border-b border-zinc-200 pb-2">
+        <h1 className="text-lg font-bold tracking-tight text-zinc-900">Checkout &amp; Payment</h1>
         <p className="text-xs text-zinc-500 mt-0.5">
           Complete your delivery details and pay securely via Razorpay
         </p>
@@ -509,7 +509,7 @@ export function MobileCheckoutView({
           </Link>
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-3">
           {/* Step 1: Inline Customer Sign-In / Create Account OR Signed-In Customer Badge */}
           {!isCustomerAuthenticated ? (
             <section className="bg-white border border-zinc-200 rounded-xl p-4 space-y-3.5">
@@ -1079,121 +1079,73 @@ export function MobileCheckoutView({
                     )}
 
                     {(addresses.length === 0 || selectedAddressId === 'new') && (
-                      <div className="space-y-3 pt-1">
+                      <div className="space-y-2.5 pt-0.5">
                         <div>
-                          <label className="block text-xs font-semibold text-zinc-700 mb-1.5">
+                          <label
+                            htmlFor="mobile-delivery-location-select"
+                            className="block text-xs font-semibold text-zinc-700 mb-1"
+                          >
                             Select Serviceable Location *
                           </label>
-                          <div className="space-y-2">
+                          <select
+                            id="mobile-delivery-location-select"
+                            data-testid="mobile-delivery-location-dropdown"
+                            value={deliveryLocationId}
+                            onChange={(e) => onSelectDeliveryLocation(e.target.value)}
+                            className="w-full min-h-[42px] px-3 py-2 bg-white border border-zinc-300 rounded-lg text-base sm:text-sm font-medium text-zinc-900 focus:outline-none focus:border-[#E88D14]"
+                          >
                             {deliveryLocations.map((loc) => {
-                              const selected = deliveryLocationId === loc.id;
                               const unavailable = !loc.enabled || loc.temporarilySuspended;
+                              const chargeLabel = unavailable
+                                ? loc.temporarilySuspended
+                                  ? 'Suspended'
+                                  : 'Disabled'
+                                : loc.freeDelivery || loc.deliveryCharge === 0
+                                  ? 'FREE'
+                                  : formatRupees(loc.deliveryCharge);
                               return (
-                                <button
-                                  key={loc.id}
-                                  type="button"
-                                  onClick={() => onSelectDeliveryLocation(loc.id)}
-                                  className={`w-full p-2.5 rounded-xl border text-left transition-colors ${
-                                    selected
-                                      ? 'border-[#0A0A0B] bg-zinc-900 text-white'
-                                      : unavailable
-                                        ? 'border-zinc-200 bg-zinc-100 text-zinc-500'
-                                        : 'border-zinc-300 bg-white text-zinc-800'
-                                  }`}
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-xs font-bold">{loc.name}</span>
-                                    <span
-                                      className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                                        unavailable
-                                          ? 'bg-red-100 text-red-700'
-                                          : loc.freeDelivery || loc.deliveryCharge === 0
-                                            ? selected
-                                              ? 'bg-emerald-500 text-black'
-                                              : 'bg-emerald-50 text-emerald-700'
-                                            : selected
-                                              ? 'bg-[#E88D14] text-black'
-                                              : 'bg-amber-50 text-amber-800'
-                                      }`}
-                                    >
-                                      {unavailable
-                                        ? loc.temporarilySuspended
-                                          ? 'Suspended'
-                                          : 'Disabled'
-                                        : loc.freeDelivery || loc.deliveryCharge === 0
-                                          ? 'FREE'
-                                          : formatRupees(loc.deliveryCharge)}
-                                    </span>
-                                  </div>
-                                  <p
-                                    className={`text-[10px] mt-0.5 ${
-                                      selected ? 'text-zinc-300' : 'text-zinc-500'
-                                    }`}
-                                  >
-                                    {loc.estimatedDeliveryTime}
-                                    {loc.minOrderAmount > 0
-                                      ? ` · Min ${formatRupees(loc.minOrderAmount)}`
-                                      : ''}
-                                    {loc.allowDoorstep && loc.allowMainGate
-                                      ? ' · Doorstep / Gate'
-                                      : loc.allowDoorstep
-                                        ? ' · Doorstep'
-                                        : ' · Main Gate'}
-                                  </p>
-                                </button>
+                                <option key={loc.id} value={loc.id}>
+                                  {loc.name} — {chargeLabel}
+                                </option>
                               );
                             })}
-                            <button
-                              type="button"
-                              onClick={() => onSelectDeliveryLocation(OTHER_NEARBY_LOCATION_ID)}
-                              className={`w-full p-2.5 rounded-xl border text-left transition-colors ${
-                                deliveryLocationId === OTHER_NEARBY_LOCATION_ID
-                                  ? 'border-[#0A0A0B] bg-zinc-900 text-white'
-                                  : !deliverySettings.otherNearbyEnabled ||
-                                      deliverySettings.otherNearbySuspended
-                                    ? 'border-zinc-200 bg-zinc-100 text-zinc-500'
-                                    : 'border-zinc-300 bg-white text-zinc-800'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-bold">Other Nearby Location</span>
-                                <span
-                                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                                    !deliverySettings.otherNearbyEnabled ||
-                                    deliverySettings.otherNearbySuspended
-                                      ? 'bg-red-100 text-red-700'
-                                      : deliverySettings.otherNearbyFreeDelivery ||
-                                          deliverySettings.otherNearbyDeliveryCharge === 0
-                                        ? deliveryLocationId === OTHER_NEARBY_LOCATION_ID
-                                          ? 'bg-emerald-500 text-black'
-                                          : 'bg-emerald-50 text-emerald-700'
-                                        : deliveryLocationId === OTHER_NEARBY_LOCATION_ID
-                                          ? 'bg-[#E88D14] text-black'
-                                          : 'bg-amber-50 text-amber-800'
-                                  }`}
-                                >
-                                  {!deliverySettings.otherNearbyEnabled
-                                    ? 'Disabled'
-                                    : deliverySettings.otherNearbySuspended
-                                      ? 'Suspended'
-                                      : deliverySettings.otherNearbyFreeDelivery ||
-                                          deliverySettings.otherNearbyDeliveryCharge === 0
-                                        ? 'FREE'
-                                        : formatRupees(deliverySettings.otherNearbyDeliveryCharge)}
-                                </span>
-                              </div>
-                              <p
-                                className={`text-[10px] mt-0.5 ${
-                                  deliveryLocationId === OTHER_NEARBY_LOCATION_ID
-                                    ? 'text-zinc-300'
-                                    : 'text-zinc-500'
-                                }`}
-                              >
-                                {deliverySettings.otherNearbyLabel} ·{' '}
-                                {deliverySettings.otherNearbyEstimatedTime}
+                            <option value={OTHER_NEARBY_LOCATION_ID}>
+                              Other Nearby Location —{' '}
+                              {!deliverySettings.otherNearbyEnabled
+                                ? 'Disabled'
+                                : deliverySettings.otherNearbySuspended
+                                  ? 'Suspended'
+                                  : deliverySettings.otherNearbyFreeDelivery ||
+                                      deliverySettings.otherNearbyDeliveryCharge === 0
+                                    ? 'FREE'
+                                    : formatRupees(deliverySettings.otherNearbyDeliveryCharge)}
+                            </option>
+                          </select>
+                          {(() => {
+                            if (deliveryLocationId === OTHER_NEARBY_LOCATION_ID) {
+                              return (
+                                <p className="mt-1 text-[11px] text-zinc-500">
+                                  {deliverySettings.otherNearbyLabel} ·{' '}
+                                  {deliverySettings.otherNearbyEstimatedTime}
+                                </p>
+                              );
+                            }
+                            const activeLoc = deliveryLocations.find((l) => l.id === deliveryLocationId);
+                            if (!activeLoc) return null;
+                            return (
+                              <p className="mt-1 text-[11px] text-zinc-500">
+                                {activeLoc.estimatedDeliveryTime}
+                                {activeLoc.minOrderAmount > 0
+                                  ? ` · Min ${formatRupees(activeLoc.minOrderAmount)}`
+                                  : ''}
+                                {activeLoc.allowDoorstep && activeLoc.allowMainGate
+                                  ? ' · Doorstep / Gate'
+                                  : activeLoc.allowDoorstep
+                                    ? ' · Doorstep'
+                                    : ' · Main Gate'}
                               </p>
-                            </button>
-                          </div>
+                            );
+                          })()}
                         </div>
 
                         <div>
@@ -1550,12 +1502,12 @@ export function MobileCheckoutView({
               </section>
 
               {/* Step 4: Coupon Code */}
-              <section className="bg-white border border-zinc-200 rounded-xl p-4 space-y-2.5">
+              <section className="bg-white border border-zinc-200 rounded-xl p-3.5 space-y-2">
                 <div className="flex items-center gap-2">
                   <Tag className="w-4 h-4 text-[#D97706]" />
                   <h2 className="text-sm font-bold text-zinc-900">4. Apply Coupon Code</h2>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-col min-[380px]:flex-row gap-2">
                   <input
                     type="text"
                     disabled={!settings.isAcceptingOrders}
@@ -1568,13 +1520,13 @@ export function MobileCheckoutView({
                       }
                     }}
                     placeholder="Enter coupon code"
-                    className="flex-1 min-h-[44px] px-3 py-2 border border-zinc-300 rounded-lg text-base font-mono uppercase disabled:bg-zinc-100 disabled:opacity-60"
+                    className="w-full min-w-0 flex-1 min-h-[42px] px-3 py-2 border border-zinc-300 rounded-lg text-base font-mono uppercase disabled:bg-zinc-100 disabled:opacity-60"
                   />
                   <button
                     type="button"
                     disabled={!settings.isAcceptingOrders || checkingCoupon}
                     onClick={onApplyCoupon}
-                    className="min-h-[44px] px-4 bg-[#0A0A0B] text-white text-xs font-bold rounded-lg whitespace-nowrap disabled:opacity-50"
+                    className="w-full min-[380px]:w-auto min-h-[42px] px-5 bg-[#0A0A0B] text-white text-xs font-bold rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
                     {checkingCoupon ? 'Checking...' : 'Apply'}
                   </button>
@@ -1611,7 +1563,7 @@ export function MobileCheckoutView({
               />
 
               {/* Step 5 & 6: Order Summary & Razorpay Pay Button */}
-              <section className="bg-white border border-zinc-200 rounded-xl p-4 space-y-4">
+              <section className="bg-white border border-zinc-200 rounded-xl p-3.5 space-y-3">
                 <h2 className="text-sm font-bold text-zinc-900 border-b border-zinc-100 pb-2">
                   5. Order Summary &amp; Payment
                 </h2>

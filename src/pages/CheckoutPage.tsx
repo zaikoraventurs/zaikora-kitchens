@@ -1974,9 +1974,9 @@ export function CheckoutPage() {
         onRetryPayment={handleRetryPayment}
         onSubmitOrder={handlePlaceAndPay}
       />
-      <div className="hidden md:block max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-8">
-      <div className="flex items-center gap-4 pb-6 border-b border-zinc-200">
-        <BrandLogo className="h-14 w-auto rounded-lg" />
+      <div className="hidden md:block max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+      <div className="flex items-center gap-3.5 pb-4 border-b border-zinc-200">
+        <BrandLogo className="h-12 w-auto rounded-lg" />
         <div>
           <p className="text-xs font-medium tracking-widest text-[#D97706]">{BRAND_NAME}</p>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900">
@@ -2038,9 +2038,9 @@ export function CheckoutPage() {
           </Link>
         </div>
       ) : (
-        <form onSubmit={handlePlaceAndPay} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <form onSubmit={handlePlaceAndPay} className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Left Column: Cart Review, Delivery/Collection, Customer Info */}
-          <div className="lg:col-span-7 space-y-6">
+          <div className="lg:col-span-7 space-y-4">
             {checkoutError && (
               <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-800 space-y-3">
                 <div className="flex items-start gap-3">
@@ -2074,8 +2074,8 @@ export function CheckoutPage() {
             )}
 
             {/* Cart Items Quick Review */}
-            <section className="bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
-              <h2 className="text-lg font-bold text-zinc-900">1. Cart Review</h2>
+            <section className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-5 space-y-3">
+              <h2 className="text-base font-bold text-zinc-900">1. Cart Review</h2>
               <div className="divide-y divide-zinc-100">
                 {cart.map((item) => {
                   const isCake = item.productType === 'cake';
@@ -2352,145 +2352,76 @@ export function CheckoutPage() {
                   )}
 
                   {(addresses.length === 0 || selectedAddressId === 'new') && (
-                    <div className="space-y-4 pt-2">
+                    <div className="space-y-3 pt-1">
                       <div>
-                        <label className="block text-xs font-semibold text-zinc-700 mb-1.5">
+                        <label
+                          htmlFor="desktop-delivery-location-select"
+                          className="block text-xs font-semibold text-zinc-700 mb-1"
+                        >
                           Select Serviceable Delivery Location *
                         </label>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <select
+                          id="desktop-delivery-location-select"
+                          data-testid="delivery-location-dropdown"
+                          value={deliveryLocationId}
+                          onChange={(e) => selectDeliveryLocation(e.target.value)}
+                          className="w-full min-h-[42px] px-3 py-2 bg-white border border-zinc-300 rounded-lg text-sm font-medium text-zinc-900 focus:outline-none focus:border-[#E88D14]"
+                        >
                           {deliveryLocations.map((loc) => {
-                            const selected = deliveryLocationId === loc.id;
                             const unavailable = !loc.enabled || loc.temporarilySuspended;
+                            const chargeLabel = unavailable
+                              ? loc.temporarilySuspended
+                                ? 'Suspended'
+                                : 'Disabled'
+                              : loc.freeDelivery || loc.deliveryCharge === 0
+                                ? 'FREE'
+                                : formatRupees(loc.deliveryCharge);
                             return (
-                              <button
-                                key={loc.id}
-                                type="button"
-                                onClick={() => selectDeliveryLocation(loc.id)}
-                                className={`p-3 rounded-xl border text-left transition-colors ${
-                                  selected
-                                    ? 'border-[#0A0A0B] bg-zinc-900 text-white'
-                                    : unavailable
-                                      ? 'border-zinc-200 bg-zinc-100 text-zinc-500'
-                                      : 'border-zinc-300 bg-white text-zinc-800 hover:border-zinc-500'
-                                }`}
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <span className="text-xs font-bold leading-snug">{loc.name}</span>
-                                  <span
-                                    className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                                      unavailable
-                                        ? 'bg-red-100 text-red-700'
-                                        : loc.freeDelivery || loc.deliveryCharge === 0
-                                          ? selected
-                                            ? 'bg-emerald-500 text-black'
-                                            : 'bg-emerald-50 text-emerald-700'
-                                          : selected
-                                            ? 'bg-[#E88D14] text-black'
-                                            : 'bg-amber-50 text-amber-800'
-                                    }`}
-                                  >
-                                    {unavailable
-                                      ? loc.temporarilySuspended
-                                        ? 'Suspended'
-                                        : 'Disabled'
-                                      : loc.freeDelivery || loc.deliveryCharge === 0
-                                        ? 'FREE'
-                                        : formatRupees(loc.deliveryCharge)}
-                                  </span>
-                                </div>
-                                {loc.subtitle && (
-                                  <p
-                                    className={`text-[11px] mt-1 ${
-                                      selected ? 'text-zinc-300' : 'text-zinc-500'
-                                    }`}
-                                  >
-                                    {loc.subtitle}
-                                  </p>
-                                )}
-                                <p
-                                  className={`text-[10px] mt-1 ${
-                                    selected ? 'text-zinc-400' : 'text-zinc-500'
-                                  }`}
-                                >
-                                  {loc.estimatedDeliveryTime}
-                                  {loc.minOrderAmount > 0
-                                    ? ` · Min ${formatRupees(loc.minOrderAmount)}`
-                                    : ''}
-                                  {loc.allowDoorstep && loc.allowMainGate
-                                    ? ' · Doorstep / Gate'
-                                    : loc.allowDoorstep
-                                      ? ' · Doorstep'
-                                      : ' · Main Gate'}
-                                </p>
-                              </button>
+                              <option key={loc.id} value={loc.id}>
+                                {loc.name} — {chargeLabel}
+                              </option>
                             );
                           })}
-
-                          {/* Other Nearby Location Option */}
-                          <button
-                            type="button"
-                            onClick={() => selectDeliveryLocation(OTHER_NEARBY_LOCATION_ID)}
-                            className={`p-3 rounded-xl border text-left transition-colors ${
-                              deliveryLocationId === OTHER_NEARBY_LOCATION_ID
-                                ? 'border-[#0A0A0B] bg-zinc-900 text-white'
-                                : !deliverySettings.otherNearbyEnabled ||
-                                    deliverySettings.otherNearbySuspended
-                                  ? 'border-zinc-200 bg-zinc-100 text-zinc-500'
-                                  : 'border-zinc-300 bg-white text-zinc-800 hover:border-zinc-500'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="text-xs font-bold leading-snug">
-                                Other Nearby Location
-                              </span>
-                              <span
-                                className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                                  !deliverySettings.otherNearbyEnabled ||
-                                  deliverySettings.otherNearbySuspended
-                                    ? 'bg-red-100 text-red-700'
-                                    : deliverySettings.otherNearbyFreeDelivery ||
-                                        deliverySettings.otherNearbyDeliveryCharge === 0
-                                      ? deliveryLocationId === OTHER_NEARBY_LOCATION_ID
-                                        ? 'bg-emerald-500 text-black'
-                                        : 'bg-emerald-50 text-emerald-700'
-                                      : deliveryLocationId === OTHER_NEARBY_LOCATION_ID
-                                        ? 'bg-[#E88D14] text-black'
-                                        : 'bg-amber-50 text-amber-800'
-                                }`}
-                              >
-                                {!deliverySettings.otherNearbyEnabled
-                                  ? 'Disabled'
-                                  : deliverySettings.otherNearbySuspended
-                                    ? 'Suspended'
-                                    : deliverySettings.otherNearbyFreeDelivery ||
-                                        deliverySettings.otherNearbyDeliveryCharge === 0
-                                      ? 'FREE'
-                                      : formatRupees(deliverySettings.otherNearbyDeliveryCharge)}
-                              </span>
-                            </div>
-                            <p
-                              className={`text-[11px] mt-1 ${
-                                deliveryLocationId === OTHER_NEARBY_LOCATION_ID
-                                  ? 'text-zinc-300'
-                                  : 'text-zinc-500'
-                              }`}
-                            >
-                              {deliverySettings.otherNearbyLabel}
-                            </p>
-                            <p
-                              className={`text-[10px] mt-1 ${
-                                deliveryLocationId === OTHER_NEARBY_LOCATION_ID
-                                  ? 'text-zinc-400'
-                                  : 'text-zinc-500'
-                              }`}
-                            >
-                              {deliverySettings.otherNearbyEstimatedTime}
-                              {deliverySettings.otherNearbyMinOrderAmount > 0
-                                ? ` · Min ${formatRupees(deliverySettings.otherNearbyMinOrderAmount)}`
+                          <option value={OTHER_NEARBY_LOCATION_ID}>
+                            Other Nearby Location —{' '}
+                            {!deliverySettings.otherNearbyEnabled
+                              ? 'Disabled'
+                              : deliverySettings.otherNearbySuspended
+                                ? 'Suspended'
+                                : deliverySettings.otherNearbyFreeDelivery ||
+                                    deliverySettings.otherNearbyDeliveryCharge === 0
+                                  ? 'FREE'
+                                  : formatRupees(deliverySettings.otherNearbyDeliveryCharge)}
+                          </option>
+                        </select>
+                        {(() => {
+                          if (deliveryLocationId === OTHER_NEARBY_LOCATION_ID) {
+                            return (
+                              <p className="mt-1 text-[11px] text-zinc-500">
+                                {deliverySettings.otherNearbyLabel} ·{' '}
+                                {deliverySettings.otherNearbyEstimatedTime}
+                                {deliverySettings.otherNearbyMinOrderAmount > 0
+                                  ? ` · Min ${formatRupees(deliverySettings.otherNearbyMinOrderAmount)}`
+                                  : ''}
+                              </p>
+                            );
+                          }
+                          const activeLoc = deliveryLocations.find((l) => l.id === deliveryLocationId);
+                          if (!activeLoc) return null;
+                          return (
+                            <p className="mt-1 text-[11px] text-zinc-500">
+                              {activeLoc.estimatedDeliveryTime}
+                              {activeLoc.minOrderAmount > 0
+                                ? ` · Min ${formatRupees(activeLoc.minOrderAmount)}`
                                 : ''}
+                              {activeLoc.allowDoorstep && activeLoc.allowMainGate
+                                ? ' · Doorstep / Main Gate'
+                                : activeLoc.allowDoorstep
+                                  ? ' · Doorstep'
+                                  : ' · Main Gate'}
                             </p>
-                          </button>
-                        </div>
+                          );
+                        })()}
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2740,14 +2671,14 @@ export function CheckoutPage() {
           </div>
 
           {/* Right Column: Coupon, Preparation Time, Full Price Breakdown, Razorpay */}
-          <div className="lg:col-span-5 space-y-6">
+          <div className="lg:col-span-5 space-y-4">
             {/* Coupon Code */}
-            <section className="bg-white border border-zinc-200 rounded-xl p-6 space-y-3">
+            <section className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-5 space-y-2.5">
               <div className="flex items-center gap-2">
                 <Tag className="w-4 h-4 text-[#D97706]" />
-                <h2 className="text-base font-bold text-zinc-900">Apply Coupon Code</h2>
+                <h2 className="text-sm sm:text-base font-bold text-zinc-900">Apply Coupon Code</h2>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   disabled={!settings.isAcceptingOrders}
@@ -2760,13 +2691,13 @@ export function CheckoutPage() {
                     }
                   }}
                   placeholder="Enter coupon code"
-                  className="flex-1 px-3.5 py-2.5 border border-zinc-300 rounded-lg text-sm font-mono uppercase disabled:bg-zinc-100 disabled:opacity-60"
+                  className="w-full min-w-0 flex-1 px-3 py-2 border border-zinc-300 rounded-lg text-sm font-mono uppercase disabled:bg-zinc-100 disabled:opacity-60"
                 />
                 <button
                   type="button"
                   disabled={!settings.isAcceptingOrders || checkingCoupon}
                   onClick={handleApplyCoupon}
-                  className="px-4 py-2.5 bg-[#0A0A0B] text-white text-xs font-semibold rounded-lg hover:bg-[#E88D14] hover:text-black transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="w-full sm:w-auto px-5 py-2 bg-[#0A0A0B] text-white text-xs font-semibold rounded-lg hover:bg-[#E88D14] hover:text-black transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {checkingCoupon ? 'Checking...' : 'Apply'}
                 </button>
@@ -2817,12 +2748,12 @@ export function CheckoutPage() {
             />
 
             {/* Full Price Breakdown & Pay */}
-            <section className="bg-white border border-zinc-200 rounded-xl p-6 space-y-5">
-              <h2 className="text-lg font-bold text-zinc-900 border-b border-zinc-100 pb-3">
+            <section className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-5 space-y-4">
+              <h2 className="text-base font-bold text-zinc-900 border-b border-zinc-100 pb-2.5">
                 Price Breakdown
               </h2>
 
-              <div className="space-y-3 text-sm">
+              <div className="space-y-2.5 text-sm">
                 <div className="flex justify-between text-zinc-900 font-semibold">
                   <span>Item Subtotal ({breakdown.totalItemsCount} items)</span>
                   <span className="font-mono tabular-nums">

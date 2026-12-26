@@ -5,6 +5,7 @@ import type {
   CheckoutChargeRecord,
   FoodCategory,
   FoodMenuItem,
+  FoodPortionOption,
   OrderRecord,
   OrderStatus,
   RefundStatus,
@@ -24,6 +25,8 @@ export const PERI_PERI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_periperi_s
 export const CHICKEN_HARIYALI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_hariyali_strips_1797144926914.jpg';
 export const CHICKEN_SHAMI_KEBAB_IMAGE_URL = '/src/assets/images/chicken_shami_kebab_onion_only_1797421515698.jpg';
 export const CHICKEN_POPCORN_IMAGE_URL = '/src/assets/images/chicken_popcorn_no_mayo_1797421515715.jpg';
+export const BROASTED_CHICKEN_IMAGE_URL = '/src/assets/images/broasted_chicken_crispy_1798289564051.jpg';
+export const CHICKEN_KEBAB_IMAGE_URL = '/src/assets/images/chicken_kebab_platter_1798289563036.jpg';
 export const WHITE_RICE_IMAGE_URL = '/src/assets/images/plain_white_rice_1795667454574.jpg';
 export const CHICKEN_TANDOORI_MASALA_IMAGE_URL = '/src/assets/images/chicken_tandoori_masala_boneless_1798138379006.jpg';
 export const PANEER_BUTTER_MASALA_IMAGE_URL = '/src/assets/images/paneer_butter_masala_1798138378069.jpg';
@@ -92,6 +95,8 @@ const NO_THUMB_IMAGES = new Set([
   'paneer_butter_masala_1798138378069',
   'bento_cake_frosting_1798207154823',
   'chocolate_truffle_bento_cake_1798207152106',
+  'broasted_chicken_crispy_1798289564051',
+  'chicken_kebab_platter_1798289563036',
 ]);
 
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
@@ -128,6 +133,9 @@ export function getDishAuthenticDefaultImage(
   const lowerName = (name || '').toLowerCase();
 
   // Starters
+  if (lowerId === 'broasted-chicken' || lowerName.includes('broasted chicken')) {
+    return BROASTED_CHICKEN_IMAGE_URL;
+  }
   if (lowerId === 'chicken-tandoori-strips' || lowerName.includes('tandoori strip')) {
     return TANDOORI_STRIPS_IMAGE_URL;
   }
@@ -136,6 +144,12 @@ export function getDishAuthenticDefaultImage(
   }
   if (lowerId === 'chicken-shami-kebab' || lowerName.includes('shami kebab')) {
     return CHICKEN_SHAMI_KEBAB_IMAGE_URL;
+  }
+  if (
+    lowerId === 'chicken-kebab' ||
+    (lowerName.includes('chicken kebab') && !lowerName.includes('shami'))
+  ) {
+    return CHICKEN_KEBAB_IMAGE_URL;
   }
   if (lowerId === 'chicken-popcorn' || lowerName.includes('chicken popcorn')) {
     return CHICKEN_POPCORN_IMAGE_URL;
@@ -841,18 +855,58 @@ export function getCategoryImage(category: string): string {
   }
 }
 
-export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
-  // Starters
+export const BROASTED_CHICKEN_OPTIONS: FoodPortionOption[] = [
+  { id: '1pc', label: '1 Piece', shortLabel: '1 Piece', pieces: 1, price: 100 },
+  { id: '2pc', label: '2 Pieces Combo', shortLabel: '2 Pieces Combo', pieces: 2, price: 200 },
+  { id: '4pc', label: '4 Pieces Combo', shortLabel: '4 Pieces Combo', pieces: 4, price: 360 },
   {
-    id: 'chicken-tandoori-strips',
-    name: 'Chicken Tandoori Strips',
+    id: '10pc',
+    label: '10 Pieces Combo',
+    shortLabel: '10 Pieces Combo (₹85/pc)',
+    pieces: 10,
+    price: 850,
+  },
+];
+
+export const CHICKEN_KEBAB_OPTIONS: FoodPortionOption[] = [
+  { id: 'half', label: 'Half (5 Pieces)', shortLabel: 'Half · 5 Pieces', pieces: 5, price: 160 },
+  { id: 'full', label: 'Full (10 Pieces)', shortLabel: 'Full · 10 Pieces', pieces: 10, price: 320 },
+];
+
+export function getFoodPortionOptions(productId: string): FoodPortionOption[] | undefined {
+  if (productId === 'broasted-chicken') {
+    return BROASTED_CHICKEN_OPTIONS.map((o) => ({ ...o }));
+  }
+  if (productId === 'chicken-kebab') {
+    return CHICKEN_KEBAB_OPTIONS.map((o) => ({ ...o }));
+  }
+  return undefined;
+}
+
+export const POPULAR_FOOD_PRIORITY_IDS: readonly string[] = [
+  'chicken-biryani',
+  'broasted-chicken',
+  'chicken-popcorn',
+  'loaded-chicken-fries',
+  'chicken-pizza',
+  'paneer-butter-masala',
+];
+
+export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
+  // Starters (exact display order)
+  {
+    id: 'broasted-chicken',
+    name: 'Broasted Chicken',
     category: 'Starters',
-    quantityLabel: '6 pieces',
-    originalPrice: 240,
+    quantityLabel: '1 Piece',
+    originalPrice: 100,
+    portionOptions: BROASTED_CHICKEN_OPTIONS,
     prepTimeMinutes: 25,
-    description: 'Tender chicken strips marinated in traditional tandoori spices and seared golden.',
-    imageUrl: TANDOORI_STRIPS_IMAGE_URL,
+    description:
+      'Golden-brown crispy broasted chicken with juicy seasoned meat inside. Choose 1 piece or value combos (10 pieces at ₹85/piece).',
+    imageUrl: BROASTED_CHICKEN_IMAGE_URL,
     available: true,
+    isVeg: false,
     sortOrder: 1,
   },
   {
@@ -868,6 +922,31 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     sortOrder: 2,
   },
   {
+    id: 'chicken-popcorn',
+    name: 'Chicken Popcorn',
+    category: 'Starters',
+    quantityLabel: '12–13 medium pieces',
+    originalPrice: 100,
+    prepTimeMinutes: 20,
+    description:
+      'Crispy golden fried medium-sized boneless chicken bites seasoned with house spices. Hearty medium pieces — 12 to 13 pieces per plate.',
+    imageUrl: CHICKEN_POPCORN_IMAGE_URL,
+    available: true,
+    sortOrder: 3,
+  },
+  {
+    id: 'chicken-tandoori-strips',
+    name: 'Chicken Tandoori Strips',
+    category: 'Starters',
+    quantityLabel: '6 pieces',
+    originalPrice: 240,
+    prepTimeMinutes: 25,
+    description: 'Tender chicken strips marinated in traditional tandoori spices and seared golden.',
+    imageUrl: TANDOORI_STRIPS_IMAGE_URL,
+    available: true,
+    sortOrder: 4,
+  },
+  {
     id: 'chicken-hariyali-strips',
     name: 'Chicken Hariyali Strips',
     category: 'Starters',
@@ -877,7 +956,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     description: 'Tender chicken strips marinated in fresh mint, coriander, and green chilli hariyali spices, seared golden with smoky char marks.',
     imageUrl: CHICKEN_HARIYALI_STRIPS_IMAGE_URL,
     available: true,
-    sortOrder: 3,
+    sortOrder: 5,
   },
   {
     id: 'chicken-shami-kebab',
@@ -890,20 +969,22 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
       'Tender pan-seared minced chicken and spiced lentil kebabs, crisp on the outside and juicy inside. One plate includes 2 pieces.',
     imageUrl: CHICKEN_SHAMI_KEBAB_IMAGE_URL,
     available: true,
-    sortOrder: 3.1,
+    sortOrder: 6,
   },
   {
-    id: 'chicken-popcorn',
-    name: 'Chicken Popcorn',
+    id: 'chicken-kebab',
+    name: 'Chicken Kebab',
     category: 'Starters',
-    quantityLabel: '12–13 medium pieces',
-    originalPrice: 100,
-    prepTimeMinutes: 20,
+    quantityLabel: 'Half (5 Pieces)',
+    originalPrice: 160,
+    portionOptions: CHICKEN_KEBAB_OPTIONS,
+    prepTimeMinutes: 25,
     description:
-      'Crispy golden fried medium-sized boneless chicken bites seasoned with house spices. Hearty medium pieces — 12 to 13 pieces per plate.',
-    imageUrl: CHICKEN_POPCORN_IMAGE_URL,
+      'Freshly prepared spiced chicken kebabs served with mint chutney and onions. Available in Half (5 pieces) and Full (10 pieces).',
+    imageUrl: CHICKEN_KEBAB_IMAGE_URL,
     available: true,
-    sortOrder: 3.2,
+    isVeg: false,
+    sortOrder: 7,
   },
 
   // Main Course – Lunch & Dinner

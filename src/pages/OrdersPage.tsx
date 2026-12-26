@@ -6,6 +6,7 @@ import { BrandLogo } from '../components/BrandLogo';
 import { useApp } from '../context/AppContext';
 import {
   BRAND_NAME,
+  getFoodPortionOptions,
   isDiscontinuedFoodItem,
   isOrderCompletedOrClosed,
 } from '../data/catalog';
@@ -108,6 +109,30 @@ export function OrdersPage() {
           const liveFood = foodMenu.find((f) => f.id === oldItem.productId);
           if (!liveFood || !isItemOrderable(liveFood, { isCake: false })) {
             unavailableNames.push(oldItem.name);
+            continue;
+          }
+          const portionOptions = liveFood.portionOptions || getFoodPortionOptions(liveFood.id);
+          if (portionOptions && portionOptions.length > 0) {
+            const targetLabel = (oldItem.selectedWeightLabel || oldItem.quantityLabel || '')
+              .trim()
+              .toLowerCase();
+            const matchedOpt =
+              portionOptions.find((o) => o.label.trim().toLowerCase() === targetLabel) ||
+              portionOptions[0];
+            addToCart({
+              cartKey: `food:${liveFood.id}:${matchedOpt.id}`,
+              productId: liveFood.id,
+              productType: 'food',
+              name: liveFood.name,
+              quantityLabel: matchedOpt.label,
+              selectedWeightLabel: matchedOpt.label,
+              originalPrice: matchedOpt.price,
+              eligibleForAutoDiscount: true,
+              prepTimeMinutes: liveFood.prepTimeMinutes,
+              imageUrl: liveFood.imageUrl,
+              quantity: qty,
+            });
+            addedNames.push(`${liveFood.name} (${matchedOpt.label})`);
             continue;
           }
           addToCart({

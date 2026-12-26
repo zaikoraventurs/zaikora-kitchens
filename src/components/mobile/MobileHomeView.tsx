@@ -4,6 +4,7 @@ import { ArrowRight, Cake, Clock, MapPin, Minus, Plus, Search, X } from 'lucide-
 import { AdvertisingPartnersSection } from '../AdvertisingPartnersSection';
 import { FoodImage, SiteMediaDisplay } from '../BrandLogo';
 import { FestiveOfferBanner } from '../FestiveOfferBanner';
+import { FoodPortionCardControls } from '../FoodPortionCardControls';
 import { FssaiLicenceSection } from '../FssaiLicenceSection';
 import { QualityPhilosophySection } from '../QualityPhilosophySection';
 import { StockNoticeBanner } from '../StockNoticeBanner';
@@ -13,6 +14,7 @@ import {
   BRAND_TAGLINE,
   CAKES_CELEBRATION_IMAGE_URL,
   HERO_IMAGE_URL,
+  POPULAR_FOOD_PRIORITY_IDS,
   getDishAuthenticDefaultImage,
 } from '../../data/catalog';
 import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../../lib/inventory';
@@ -101,18 +103,9 @@ export function MobileHomeView() {
   );
   const promoMedia = siteMedia['promo_banner'];
 
-  const signatureIds = [
-    'chicken-biryani',
-    'chicken-tandoori-strips',
-    'paneer-butter-masala',
-    'chicken-pizza',
-    'loaded-chicken-fries',
-    'gajar-ka-halwa',
-  ];
-
   const featuredDishes = useMemo(
     () =>
-      signatureIds
+      POPULAR_FOOD_PRIORITY_IDS
         .map((id) => foodMenu.find((item) => item.id === id))
         .filter((item): item is NonNullable<typeof item> => Boolean(item)),
     [foodMenu]
@@ -256,10 +249,21 @@ export function MobileHomeView() {
                             {stockMeta.customerBadge}
                           </p>
                         )}
+                        {item.portionOptions && item.portionOptions.length > 0 ? (
+                          <div className="mt-1.5">
+                            <FoodPortionCardControls
+                              item={item}
+                              resolvedImageUrl={resolvedSrc}
+                              compact
+                            />
+                          </div>
+                        ) : (
                         <p className="text-sm font-bold font-mono tabular-nums text-zinc-900 mt-0.5">
                           {formatRupees(item.originalPrice)}
                         </p>
+                        )}
                       </div>
+                      {!(item.portionOptions && item.portionOptions.length > 0) && (
                       <div className="shrink-0">
                         {!canOrder ? (
                           <span
@@ -318,6 +322,7 @@ export function MobileHomeView() {
                           </div>
                         )}
                       </div>
+                      )}
                     </div>
                   );
                 })}
@@ -436,18 +441,18 @@ export function MobileHomeView() {
 
       {/* F. Popular Food Section */}
       <section aria-label="Popular food dishes" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <p className="text-[11px] font-semibold tracking-wider text-[#D97706]">
               SIGNATURE SELECTIONS
             </p>
-            <h2 className="text-lg font-bold text-zinc-900">Popular Dishes</h2>
+            <h2 className="text-base font-bold text-zinc-900">Popular from the Food Menu</h2>
           </div>
           <Link
             to="/menu"
-            className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-900 min-h-[36px]"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-900 min-h-[36px] whitespace-nowrap shrink-0"
           >
-            <span>Full Menu ({foodMenu.length})</span>
+            <span>View Full Menu</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
@@ -470,119 +475,130 @@ export function MobileHomeView() {
             return (
               <div
                 key={item.id}
-                className="bg-white border border-zinc-200 rounded-xl p-3 flex items-center gap-3"
+                className="bg-white border border-zinc-200 rounded-xl p-3 space-y-2.5"
               >
-                <div className="w-24 h-24 rounded-lg overflow-hidden bg-zinc-100 shrink-0">
-                  <FoodImage
-                    src={resolvedSrc}
-                    derivativeSrc={resolvedDerivative}
-                    fallbackSrc={
-                      getDishAuthenticDefaultImage(item.id, item.name, item.category) ||
-                      catFallback.src
-                    }
-                    alt={item.name}
-                    priority={idx < 2 ? 'high' : 'normal'}
-                    loading={idx < 2 ? 'eager' : 'lazy'}
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-                <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
-                  <div>
-                    <p className="text-[11px] text-zinc-500 truncate">
-                      {item.category} · {item.quantityLabel}
-                    </p>
-                    <h3 className="text-sm font-bold text-zinc-900 truncate mt-0.5">
-                      {item.name}
-                    </h3>
-                    {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
-                      <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
-                        <Clock className="w-3 h-3 text-[#D97706]" />
-                        <span>Prep: {formatPrepTimeLabel(item.prepTimeMinutes)}</span>
-                      </p>
-                    )}
-                    {stockMeta.code !== 'AVAILABLE' && (
-                      <p
-                        className={`text-[11px] font-bold mt-0.5 truncate ${
-                          stockMeta.code === 'SOLD_OUT'
-                            ? 'text-red-600'
-                            : stockMeta.code === 'LOW_STOCK'
-                            ? 'text-amber-700'
-                            : 'text-zinc-500'
-                        }`}
-                      >
-                        {stockMeta.customerWarning || stockMeta.customerBadge}
-                      </p>
-                    )}
-                    {item.description && (
-                      <p className="text-xs text-zinc-600 line-clamp-1 mt-0.5">
-                        {item.description}
-                      </p>
-                    )}
+                <div className="flex items-center gap-3">
+                  <div className="w-24 h-24 rounded-lg overflow-hidden bg-zinc-100 shrink-0">
+                    <FoodImage
+                      src={resolvedSrc}
+                      derivativeSrc={resolvedDerivative}
+                      fallbackSrc={
+                        getDishAuthenticDefaultImage(item.id, item.name, item.category) ||
+                        catFallback.src
+                      }
+                      alt={item.name}
+                      priority={idx < 2 ? 'high' : 'normal'}
+                      loading={idx < 2 ? 'eager' : 'lazy'}
+                      className="w-full h-full object-contain"
+                    />
                   </div>
+                  <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] text-zinc-500 truncate">
+                        {item.category} · {item.portionOptions?.length ? `${item.portionOptions.length} options` : item.quantityLabel}
+                      </p>
+                      <h3 className="text-sm font-bold text-zinc-900 truncate mt-0.5">
+                        {item.name}
+                      </h3>
+                      {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
+                        <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
+                          <Clock className="w-3 h-3 text-[#D97706]" />
+                          <span>Prep: {formatPrepTimeLabel(item.prepTimeMinutes)}</span>
+                        </p>
+                      )}
+                      {stockMeta.code !== 'AVAILABLE' && (
+                        <p
+                          className={`text-[11px] font-bold mt-0.5 truncate ${
+                            stockMeta.code === 'SOLD_OUT'
+                              ? 'text-red-600'
+                              : stockMeta.code === 'LOW_STOCK'
+                              ? 'text-amber-700'
+                              : 'text-zinc-500'
+                          }`}
+                        >
+                          {stockMeta.customerWarning || stockMeta.customerBadge}
+                        </p>
+                      )}
+                      {item.description && (
+                        <p className="text-xs text-zinc-600 line-clamp-2 mt-0.5">
+                          {item.description}
+                        </p>
+                      )}
+                    </div>
 
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold font-mono tabular-nums text-zinc-900">
-                      {formatRupees(item.originalPrice)}
-                    </span>
-
-                    {!canOrder ? (
-                      <span
-                        className={`text-[11px] font-bold ${
-                          !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
-                            ? 'text-red-600'
-                            : 'text-zinc-400'
-                        }`}
-                      >
-                        {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
+                    {!(item.portionOptions && item.portionOptions.length > 0) && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold font-mono tabular-nums text-zinc-900">
+                        {formatRupees(item.originalPrice)}
                       </span>
-                    ) : qty === 0 ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          addToCart({
-                            cartKey: `food:${item.id}`,
-                            productId: item.id,
-                            productType: 'food',
-                            name: item.name,
-                            quantityLabel: item.quantityLabel,
-                            ...(typeof item.prepTimeMinutes === 'number'
-                              ? { prepTimeMinutes: item.prepTimeMinutes }
-                              : {}),
-                            originalPrice: item.originalPrice,
-                            eligibleForAutoDiscount: true,
-                            imageUrl: resolvedSrc,
-                          })
-                        }
-                        className="min-h-[38px] px-4 bg-[#0A0A0B] text-white text-xs font-bold rounded-lg active:bg-[#E88D14] active:text-black transition-colors"
-                      >
-                        ADD
-                      </button>
-                    ) : (
-                      <div className="inline-flex items-center border border-zinc-300 rounded-lg bg-zinc-50">
-                        <button
-                          type="button"
-                          onClick={() => updateCartQuantity(`food:${item.id}`, qty - 1)}
-                          aria-label={`Decrease quantity of ${item.name}`}
-                          className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800"
+
+                      {!canOrder ? (
+                        <span
+                          className={`text-[11px] font-bold ${
+                            !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
+                              ? 'text-red-600'
+                              : 'text-zinc-400'
+                          }`}
                         >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="px-2 text-xs font-mono tabular-nums font-bold">
-                          {qty}
+                          {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
                         </span>
+                      ) : qty === 0 ? (
                         <button
                           type="button"
-                          disabled={qty >= remainingAddable}
-                          onClick={() => updateCartQuantity(`food:${item.id}`, qty + 1)}
-                          aria-label={`Increase quantity of ${item.name}`}
-                          className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800 disabled:opacity-35"
+                          onClick={() =>
+                            addToCart({
+                              cartKey: `food:${item.id}`,
+                              productId: item.id,
+                              productType: 'food',
+                              name: item.name,
+                              quantityLabel: item.quantityLabel,
+                              ...(typeof item.prepTimeMinutes === 'number'
+                                ? { prepTimeMinutes: item.prepTimeMinutes }
+                                : {}),
+                              originalPrice: item.originalPrice,
+                              eligibleForAutoDiscount: true,
+                              imageUrl: resolvedSrc,
+                            })
+                          }
+                          className="min-h-[38px] px-4 bg-[#0A0A0B] text-white text-xs font-bold rounded-lg active:bg-[#E88D14] active:text-black transition-colors"
                         >
-                          <Plus className="w-3.5 h-3.5" />
+                          ADD
                         </button>
-                      </div>
+                      ) : (
+                        <div className="inline-flex items-center border border-zinc-300 rounded-lg bg-zinc-50">
+                          <button
+                            type="button"
+                            onClick={() => updateCartQuantity(`food:${item.id}`, qty - 1)}
+                            aria-label={`Decrease quantity of ${item.name}`}
+                            className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="px-2 text-xs font-mono tabular-nums font-bold">
+                            {qty}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={qty >= remainingAddable}
+                            onClick={() => updateCartQuantity(`food:${item.id}`, qty + 1)}
+                            aria-label={`Increase quantity of ${item.name}`}
+                            className="min-w-[36px] min-h-[36px] flex items-center justify-center text-zinc-800 disabled:opacity-35"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     )}
                   </div>
                 </div>
+                {item.portionOptions && item.portionOptions.length > 0 && (
+                  <FoodPortionCardControls
+                    item={item}
+                    resolvedImageUrl={resolvedSrc}
+                    compact
+                  />
+                )}
               </div>
             );
           })}

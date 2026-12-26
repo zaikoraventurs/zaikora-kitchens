@@ -10,6 +10,7 @@ import {
   DEFAULT_HANDLING_CHARGE,
   INITIAL_CAKE_MENU,
   INITIAL_FOOD_MENU,
+  getFoodPortionOptions,
   isDiscontinuedCakeItem,
   isDiscontinuedFoodItem,
   normalizeAutomaticOffer,
@@ -1030,6 +1031,8 @@ export function computeCheckoutFingerprint(params: {
     productType: string;
     quantity: number;
     selectedFlavour?: string;
+    selectedWeightLabel?: string;
+    quantityLabel?: string;
     selectedWeightGrams?: number;
     scheduledDeliveryDate?: string;
   }>;
@@ -1040,6 +1043,7 @@ export function computeCheckoutFingerprint(params: {
       type: it.productType,
       qty: Math.round(it.quantity),
       flavour: (it.selectedFlavour || '').trim().toLowerCase(),
+      label: (it.selectedWeightLabel || it.quantityLabel || '').trim().toLowerCase(),
       weightGrams:
         typeof it.selectedWeightGrams === 'number' && Number.isFinite(it.selectedWeightGrams)
           ? Math.round(it.selectedWeightGrams)
@@ -1047,8 +1051,8 @@ export function computeCheckoutFingerprint(params: {
       deliveryDate: (it.scheduledDeliveryDate || '').trim(),
     }))
     .sort((a, b) =>
-      `${a.type}:${a.id}:${a.weightGrams}:${a.deliveryDate}:${a.flavour}`.localeCompare(
-        `${b.type}:${b.id}:${b.weightGrams}:${b.deliveryDate}:${b.flavour}`
+      `${a.type}:${a.id}:${a.weightGrams}:${a.label}:${a.deliveryDate}:${a.flavour}`.localeCompare(
+        `${b.type}:${b.id}:${b.weightGrams}:${b.label}:${b.deliveryDate}:${b.flavour}`
       )
     );
 
@@ -2398,6 +2402,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
     productType: string;
     quantity: number;
     selectedFlavour?: string;
+    quantityLabel?: string;
     selectedWeightLabel?: string;
     selectedWeightGrams?: number;
     scheduledDeliveryDate?: string;
@@ -2570,6 +2575,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
     soldOut: boolean;
     prepTimeMinutes?: number;
     weightOptions?: CakeWeightOption[];
+    portionOptions?: ReturnType<typeof getFoodPortionOptions>;
     isPreOrderOnly?: boolean;
     minAdvanceDays?: number;
   };
@@ -2589,6 +2595,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
       stockUnit: norm.stockUnit,
       soldOut: norm.soldOut,
       prepTimeMinutes: f.prepTimeMinutes,
+      portionOptions: getFoodPortionOptions(f.id),
       isPreOrderOnly: Boolean(f.isPreOrderOnly),
       minAdvanceDays: f.minAdvanceDays,
     });
@@ -2634,6 +2641,7 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
             typeof f.prepTimeMinutes === 'number' && f.prepTimeMinutes >= 1
               ? Math.round(f.prepTimeMinutes)
               : base?.prepTimeMinutes,
+          portionOptions: getFoodPortionOptions(f.id) || base?.portionOptions,
           isPreOrderOnly:
             typeof f.isPreOrderOnly === 'boolean' ? f.isPreOrderOnly : base?.isPreOrderOnly,
           minAdvanceDays:
@@ -2845,6 +2853,27 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
       resolvedQuantityLabel = matchedWeight.label;
       resolvedWeightLabel = matchedWeight.label;
       resolvedWeightGrams = matchedWeight.grams;
+    } else if (catalogItem.portionOptions && catalogItem.portionOptions.length > 0) {
+      const reqPortionLabel = (
+        (typeof item.selectedWeightLabel === 'string' && item.selectedWeightLabel) ||
+        (typeof item.quantityLabel === 'string' && item.quantityLabel) ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
+      const matchedPortion = catalogItem.portionOptions.find(
+        (opt) => opt.label.trim().toLowerCase() === reqPortionLabel
+      );
+      if (!matchedPortion) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Please select a valid portion or combo option for "${catalogItem.name}".`,
+        };
+      }
+      officialUnitPrice = matchedPortion.price;
+      resolvedQuantityLabel = matchedPortion.label;
+      resolvedWeightLabel = matchedPortion.label;
     }
 
     let resolvedDeliveryDate: string | undefined;
@@ -3315,6 +3344,7 @@ export async function verifyAndComputeOrderAmountFromFirestore(params: {
     productType: item.productType === 'cake' ? 'cake' : 'food',
     quantity: typeof item.quantity === 'number' ? Math.round(item.quantity) : 0,
     selectedFlavour: typeof item.selectedFlavour === 'string' ? item.selectedFlavour : undefined,
+    quantityLabel: typeof item.quantityLabel === 'string' ? item.quantityLabel : undefined,
     selectedWeightLabel:
       typeof item.selectedWeightLabel === 'string' ? item.selectedWeightLabel : undefined,
     selectedWeightGrams:
@@ -3407,6 +3437,7 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
     productId: string;
     productType: string;
     quantity: number;
+    quantityLabel?: string;
     selectedWeightLabel?: string;
     selectedWeightGrams?: number;
     scheduledDeliveryDate?: string;
@@ -3431,6 +3462,7 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
     stockUnit: string;
     soldOut: boolean;
     weightOptions?: CakeWeightOption[];
+    portionOptions?: ReturnType<typeof getFoodPortionOptions>;
     isPreOrderOnly?: boolean;
     minAdvanceDays?: number;
   };
@@ -3446,6 +3478,7 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
       stockQuantity: norm.stockQuantity,
       stockUnit: norm.stockUnit,
       soldOut: norm.soldOut,
+      portionOptions: getFoodPortionOptions(f.id),
       isPreOrderOnly: Boolean(f.isPreOrderOnly),
       minAdvanceDays: f.minAdvanceDays,
     });
@@ -3472,6 +3505,7 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
           stockQuantity: norm.stockQuantity,
           stockUnit: norm.stockUnit,
           soldOut: norm.soldOut,
+          portionOptions: getFoodPortionOptions(f.id) || base?.portionOptions,
           isPreOrderOnly:
             typeof f.isPreOrderOnly === 'boolean' ? f.isPreOrderOnly : base?.isPreOrderOnly,
           minAdvanceDays:
@@ -3584,6 +3618,24 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
           ok: false,
           status: 400,
           error: `Please select a valid weight option for "${meta.name}".`,
+        };
+      }
+    } else if (meta.portionOptions && meta.portionOptions.length > 0) {
+      const reqPortionLabel = (
+        (typeof item.selectedWeightLabel === 'string' && item.selectedWeightLabel) ||
+        (typeof item.quantityLabel === 'string' && item.quantityLabel) ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
+      const matched = meta.portionOptions.find(
+        (opt) => opt.label.trim().toLowerCase() === reqPortionLabel
+      );
+      if (!matched) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Please select a valid portion or combo option for "${meta.name}".`,
         };
       }
     }

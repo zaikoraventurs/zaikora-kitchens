@@ -21,6 +21,7 @@ import {
   INITIAL_FOOD_MENU,
   buildFallbackCheckoutCharges,
   getCategoryImage,
+  getFoodPortionOptions,
   isDiscontinuedCakeItem,
   isDiscontinuedFoodItem,
   normalizeAutomaticOffer,
@@ -1131,18 +1132,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const foodMenu = useMemo(() => {
     const deletedSet = new Set(settings.deletedFoodIds || []);
     const menuOrderOverrides = new Map<string, number>([
-      ['chicken-tandoori-strips', 1],
+      ['broasted-chicken', 1],
       ['chicken-peri-peri-strips', 2],
-      ['chicken-hariyali-strips', 2.5],
-      ['chicken-shami-kebab', 2.7],
-      ['chicken-popcorn', 2.8],
-      ['chicken-biryani', 3],
-      ['chicken-tikka-biryani', 3.5],
-      ['veg-biryani', 3.7],
-      ['chicken-tandoori-masala', 4],
-      ['paneer-butter-masala', 4.2],
-      ['chapati', 5],
-      ['white-rice-main', 6],
+      ['chicken-popcorn', 3],
+      ['chicken-tandoori-strips', 4],
+      ['chicken-hariyali-strips', 5],
+      ['chicken-shami-kebab', 6],
+      ['chicken-kebab', 7],
+      ['chicken-biryani', 10],
+      ['chicken-tikka-biryani', 11],
+      ['veg-biryani', 12],
+      ['chicken-tandoori-masala', 13],
+      ['paneer-butter-masala', 14],
+      ['chapati', 15],
+      ['white-rice-main', 16],
     ]);
     const getSortKey = (item: FoodMenuItem) =>
       menuOrderOverrides.get(item.id) ?? item.sortOrder;
@@ -1173,6 +1176,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ...(item.isVeg === undefined && canonical.isVeg !== undefined
             ? { isVeg: canonical.isVeg }
             : {}),
+        };
+      }
+      const canonicalPortions = getFoodPortionOptions(item.id);
+      if (canonicalPortions && canonicalPortions.length > 0) {
+        item = {
+          ...item,
+          portionOptions: canonicalPortions,
         };
       }
       if (

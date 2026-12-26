@@ -37,6 +37,14 @@ export interface CakeWeightOption {
   multiplier: number;
 }
 
+export interface FoodPortionOption {
+  id: string;
+  label: string;
+  shortLabel: string;
+  pieces: number;
+  price: number;
+}
+
 export interface FoodMenuItem {
   id: string;
   name: string;
@@ -44,6 +52,7 @@ export interface FoodMenuItem {
   categories?: string[];
   quantityLabel: string;
   originalPrice: number;
+  portionOptions?: FoodPortionOption[];
   prepTimeMinutes?: number;
   isPreOrderOnly?: boolean;
   minAdvanceDays?: number;

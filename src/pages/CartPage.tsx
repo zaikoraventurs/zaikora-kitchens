@@ -198,16 +198,16 @@ export function CartPage() {
             )}
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <Link
             to="/menu"
-            className="px-4 py-2 text-sm font-medium text-zinc-700 border border-zinc-300 rounded-lg hover:border-zinc-500"
+            className="px-4 py-2 text-sm font-medium text-zinc-700 border border-zinc-300 rounded-lg hover:border-zinc-500 whitespace-nowrap"
           >
             Add Food Items
           </Link>
           <Link
             to="/cakes"
-            className="px-4 py-2 text-sm font-medium text-zinc-700 border border-zinc-300 rounded-lg hover:border-zinc-500"
+            className="px-4 py-2 text-sm font-medium text-zinc-700 border border-zinc-300 rounded-lg hover:border-zinc-500 whitespace-nowrap"
           >
             Add Cakes
           </Link>
@@ -442,7 +442,7 @@ export function CartPage() {
                 <Tag className="w-4 h-4 text-[#D97706]" />
                 <h2 className="text-sm font-bold text-zinc-900">Have a Coupon Code?</h2>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   disabled={isRestaurantClosed}
@@ -456,13 +456,13 @@ export function CartPage() {
                   }}
                   placeholder="Type coupon code"
                   aria-label="Coupon code"
-                  className="flex-1 px-3 py-2 border border-zinc-300 rounded-lg text-sm font-mono uppercase focus:outline-none focus:border-[#E88D14] disabled:bg-zinc-100 disabled:opacity-60"
+                  className="w-full min-w-0 flex-1 px-3 py-2 border border-zinc-300 rounded-lg text-sm font-mono uppercase focus:outline-none focus:border-[#E88D14] disabled:bg-zinc-100 disabled:opacity-60"
                 />
                 <button
                   type="button"
                   disabled={isRestaurantClosed || checkingCoupon}
                   onClick={handleApplyCoupon}
-                  className="px-4 py-2 bg-[#0A0A0B] text-white text-xs font-semibold rounded-lg hover:bg-[#E88D14] hover:text-black transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="w-full sm:w-auto px-5 py-2 bg-[#0A0A0B] text-white text-xs font-semibold rounded-lg hover:bg-[#E88D14] hover:text-black transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {checkingCoupon ? 'Checking...' : 'Apply'}
                 </button>
