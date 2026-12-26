@@ -26,7 +26,7 @@ export const CHICKEN_HARIYALI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_har
 export const CHICKEN_SHAMI_KEBAB_IMAGE_URL = '/src/assets/images/chicken_shami_kebab_onion_only_1797421515698.jpg';
 export const CHICKEN_POPCORN_IMAGE_URL = '/src/assets/images/chicken_popcorn_no_mayo_1797421515715.jpg';
 export const BROASTED_CHICKEN_IMAGE_URL = '/src/assets/images/broasted_chicken_crispy_1798289564051.jpg';
-export const CHICKEN_KEBAB_IMAGE_URL = '/src/assets/images/chicken_kebab_platter_1798289563036.jpg';
+export const CHICKEN_KEBAB_IMAGE_URL = '/src/assets/images/bangalore_chicken_kebab_1798290601931.jpg';
 export const WHITE_RICE_IMAGE_URL = '/src/assets/images/plain_white_rice_1795667454574.jpg';
 export const CHICKEN_TANDOORI_MASALA_IMAGE_URL = '/src/assets/images/chicken_tandoori_masala_boneless_1798138379006.jpg';
 export const PANEER_BUTTER_MASALA_IMAGE_URL = '/src/assets/images/paneer_butter_masala_1798138378069.jpg';
@@ -77,6 +77,7 @@ const LEGACY_SEED_IMAGE_URLS = new Set([
   LOADED_FRIES_IMAGE_URL,
   GAJAR_HALWA_IMAGE_URL,
   CAKES_CELEBRATION_IMAGE_URL,
+  '/src/assets/images/chicken_kebab_platter_1798289563036.jpg',
 ]);
 
 const NO_THUMB_IMAGES = new Set([
@@ -96,7 +97,7 @@ const NO_THUMB_IMAGES = new Set([
   'bento_cake_frosting_1798207154823',
   'chocolate_truffle_bento_cake_1798207152106',
   'broasted_chicken_crispy_1798289564051',
-  'chicken_kebab_platter_1798289563036',
+  'bangalore_chicken_kebab_1798290601931',
 ]);
 
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
@@ -980,7 +981,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     portionOptions: CHICKEN_KEBAB_OPTIONS,
     prepTimeMinutes: 25,
     description:
-      'Freshly prepared spiced chicken kebabs served with mint chutney and onions. Available in Half (5 pieces) and Full (10 pieces).',
+      'Bangalore-style crispy oil-fried spiced chicken kebab served with mint chutney, onions, and lemon. Available in Half (5 pieces) and Full (10 pieces).',
     imageUrl: CHICKEN_KEBAB_IMAGE_URL,
     available: true,
     isVeg: false,
