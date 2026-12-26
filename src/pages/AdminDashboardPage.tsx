@@ -1613,6 +1613,12 @@ export function AdminDashboardPage() {
 
   const handleToggleFoodAvailability = async (item: FoodMenuItem) => {
     setFoodListError('');
+    if (Boolean(item.pricePending) && !(Number(item.originalPrice) > 0)) {
+      const msg = `Confirm a price for "${item.name}" using Edit before enabling ordering.`;
+      setFoodListError(msg);
+      showNotice(msg);
+      return;
+    }
     setBusyFoodId(item.id);
     const isCurrentlyOrderable = item.available !== false && item.soldOut !== true && !(item.stockMode === 'limited' && (item.stockQuantity ?? 0) <= 0);
     const nextAvailable = !isCurrentlyOrderable;
@@ -4387,9 +4393,23 @@ export function AdminDashboardPage() {
                             <span className="text-xs font-normal text-zinc-500">
                               ({item.quantityLabel})
                             </span>
+                            {item.isNewArrival && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                New Arrival
+                              </span>
+                            )}
+                            {Boolean(item.pricePending) && !(Number(item.originalPrice) > 0) && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-red-50 text-red-700 border border-red-200">
+                                Price Pending
+                              </span>
+                            )}
                           </p>
                           <p className="text-xs text-zinc-500">
-                            {getProductCategories(item).join(' · ')} · Original ₹{item.originalPrice} ·{' '}
+                            {getProductCategories(item).join(' · ')} ·{' '}
+                            {Boolean(item.pricePending) && !(Number(item.originalPrice) > 0)
+                              ? 'Price to be confirmed'
+                              : `Original ₹${item.originalPrice}`}{' '}
+                            ·{' '}
                             <span className="font-semibold text-zinc-800">
                               Prep: {formatPrepTimeLabel(currentPrep)}
                             </span>

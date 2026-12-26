@@ -1133,12 +1133,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const deletedSet = new Set(settings.deletedFoodIds || []);
     const menuOrderOverrides = new Map<string, number>([
       ['broasted-chicken', 1],
-      ['chicken-peri-peri-strips', 2],
-      ['chicken-popcorn', 3],
-      ['chicken-tandoori-strips', 4],
-      ['chicken-hariyali-strips', 5],
-      ['chicken-shami-kebab', 6],
-      ['chicken-kebab', 7],
+      ['full-tandoori-chicken-combo', 2],
+      ['chicken-kebab', 3],
+      ['chicken-peri-peri-strips', 4],
+      ['chicken-popcorn', 5],
+      ['chicken-tandoori-strips', 6],
+      ['chicken-hariyali-strips', 7],
+      ['chicken-shami-kebab', 8],
       ['chicken-biryani', 10],
       ['chicken-tikka-biryani', 11],
       ['veg-biryani', 12],
@@ -1165,6 +1166,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       let item = rawItem;
       const canonical = INITIAL_FOOD_MENU.find((c) => c.id === item.id);
       if (canonical) {
+        const hasConfirmedPrice = Number(item.originalPrice) > 0;
+        const isPendingPrice = Boolean(canonical.pricePending) && !hasConfirmedPrice;
         item = {
           ...item,
           ...(item.categories === undefined && canonical.categories
@@ -1176,6 +1179,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ...(item.isVeg === undefined && canonical.isVeg !== undefined
             ? { isVeg: canonical.isVeg }
             : {}),
+          ...(canonical.isNewArrival ? { isNewArrival: true } : {}),
+          ...(isPendingPrice ? { pricePending: true, available: false } : { pricePending: false }),
         };
       }
       const canonicalPortions = getFoodPortionOptions(item.id);

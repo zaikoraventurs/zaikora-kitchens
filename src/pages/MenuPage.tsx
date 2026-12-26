@@ -6,6 +6,7 @@ import { ChocolateTruffleCakeCard } from '../components/ChocolateTruffleCakeCard
 import { FestiveOfferBanner } from '../components/FestiveOfferBanner';
 import { FoodPortionCardControls } from '../components/FoodPortionCardControls';
 import { FssaiLicenceSection } from '../components/FssaiLicenceSection';
+import { NewArrivalBadge } from '../components/NewArrivalBadge';
 import { OrderStepsBar } from '../components/OrderStepsBar';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
 import { VegBadge } from '../components/VegBadge';
@@ -17,7 +18,11 @@ import {
   getProductCategories,
   productBelongsToCategory,
 } from '../data/catalog';
-import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../lib/inventory';
+import {
+  getInventoryStatusMeta,
+  getRemainingAddableQuantity,
+  isPricePendingItem,
+} from '../lib/inventory';
 import { formatPrepTimeLabel } from '../lib/prepTime';
 import { formatRupees } from '../lib/pricing';
 import type { CakeMenuItem, FoodMenuItem } from '../types';
@@ -324,13 +329,14 @@ export function MenuPage() {
                   const item = entry.item;
                   const qty = getCartQty(item.id);
                   const stockMeta = getInventoryStatusMeta(item);
+                  const pricePending = isPricePendingItem(item);
                   const remainingAddable = getRemainingAddableQuantity(
                     cart,
                     item,
                     'food',
                     `food:${item.id}`
                   );
-                  const canOrder = stockMeta.orderable && settings.isAcceptingOrders;
+                  const canOrder = stockMeta.orderable && !pricePending && settings.isAcceptingOrders;
                   const catFallback = resolveCategoryImage(item.category);
                   const resolvedSrc = item.imageUrl || catFallback.src;
                   const resolvedDerivative =
@@ -355,6 +361,9 @@ export function MenuPage() {
                             loading={isPriority ? 'eager' : 'lazy'}
                             className="w-full h-full object-contain"
                           />
+                          {item.isNewArrival && (
+                            <NewArrivalBadge className="absolute top-2.5 right-2.5 shadow-xs" />
+                          )}
                           {stockMeta.code !== 'AVAILABLE' && (
                             <span
                               className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-md text-[11px] font-bold shadow-xs ${
@@ -412,20 +421,27 @@ export function MenuPage() {
                       <div className="px-5 pb-5 pt-3 border-t border-zinc-100 flex items-center justify-between gap-3">
                         <div>
                           <span className="text-lg font-bold font-mono tabular-nums text-zinc-900">
-                            {formatRupees(item.originalPrice)}
+                            {pricePending ? 'Price TBA' : formatRupees(item.originalPrice)}
                           </span>
-                          <p className="text-xs text-zinc-500">{item.quantityLabel}</p>
+                          <p className="text-xs text-zinc-500">
+                            {pricePending ? 'To be confirmed by owner' : item.quantityLabel}
+                          </p>
                         </div>
 
                         {!canOrder ? (
                           <span
                             className={`text-xs font-bold whitespace-nowrap ${
-                              !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
+                              !pricePending &&
+                              (!settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT')
                                 ? 'text-red-600'
                                 : 'text-zinc-500'
                             }`}
                           >
-                            {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
+                            {pricePending
+                              ? 'Ordering Soon'
+                              : !settings.isAcceptingOrders
+                              ? 'Closed'
+                              : stockMeta.customerBadge}
                           </span>
                         ) : qty === 0 ? (
                           <button

@@ -2583,13 +2583,14 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
   const foodPriceMap = new Map<string, CatalogInventoryMeta>();
   for (const f of INITIAL_FOOD_MENU) {
     const norm = normalizeInventoryFields(f);
+    const isPendingPrice = Boolean(f.pricePending) && !(f.originalPrice > 0);
     foodPriceMap.set(f.id, {
       price: f.originalPrice,
       name: f.name,
       quantityLabel: f.quantityLabel,
       eligibleForAutoDiscount: true,
-      available: norm.available,
-      orderableOnline: true,
+      available: isPendingPrice ? false : norm.available,
+      orderableOnline: !isPendingPrice && f.originalPrice > 0,
       stockMode: norm.stockMode,
       stockQuantity: norm.stockQuantity,
       stockUnit: norm.stockUnit,
@@ -2623,16 +2624,17 @@ export async function computeTrustedOrderPricingFromFirestore(params: {
           lowStockThreshold: typeof f.lowStockThreshold === 'number' ? f.lowStockThreshold : undefined,
           soldOut: typeof f.soldOut === 'boolean' ? f.soldOut : undefined,
         });
+        const resolvedPrice = Math.round(f.originalPrice);
         foodPriceMap.set(f.id, {
-          price: Math.round(f.originalPrice),
+          price: resolvedPrice,
           name: typeof f.name === 'string' && f.name ? f.name : base?.name || f.id,
           quantityLabel:
             typeof f.quantityLabel === 'string' && f.quantityLabel
               ? f.quantityLabel
               : base?.quantityLabel || '1 serving',
           eligibleForAutoDiscount: true,
-          available: norm.available,
-          orderableOnline: true,
+          available: resolvedPrice > 0 ? norm.available : false,
+          orderableOnline: resolvedPrice > 0,
           stockMode: norm.stockMode,
           stockQuantity: norm.stockQuantity,
           stockUnit: norm.stockUnit,
@@ -3470,10 +3472,11 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
   const foodMap = new Map<string, PrecheckMeta>();
   for (const f of INITIAL_FOOD_MENU) {
     const norm = normalizeInventoryFields(f);
+    const isPendingPrice = Boolean(f.pricePending) && !(f.originalPrice > 0);
     foodMap.set(f.id, {
       name: f.name,
-      available: norm.available,
-      orderableOnline: true,
+      available: isPendingPrice ? false : norm.available,
+      orderableOnline: !isPendingPrice && f.originalPrice > 0,
       stockMode: norm.stockMode,
       stockQuantity: norm.stockQuantity,
       stockUnit: norm.stockUnit,
@@ -3497,10 +3500,16 @@ export async function precheckOrderItemsInventoryFromFirestore(params: {
             typeof f.lowStockThreshold === 'number' ? f.lowStockThreshold : undefined,
           soldOut: typeof f.soldOut === 'boolean' ? f.soldOut : undefined,
         });
+        const firestorePrice =
+          typeof f.originalPrice === 'number' ? Math.round(f.originalPrice) : undefined;
+        const canOrderOnline =
+          firestorePrice !== undefined
+            ? firestorePrice > 0
+            : base?.orderableOnline ?? true;
         foodMap.set(f.id, {
           name: typeof f.name === 'string' && f.name ? f.name : base?.name || f.id,
-          available: norm.available,
-          orderableOnline: true,
+          available: canOrderOnline ? norm.available : false,
+          orderableOnline: canOrderOnline,
           stockMode: norm.stockMode,
           stockQuantity: norm.stockQuantity,
           stockUnit: norm.stockUnit,

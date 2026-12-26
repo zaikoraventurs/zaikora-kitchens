@@ -11,6 +11,7 @@ import { AdvertisingPartnersSection } from '../components/AdvertisingPartnersSec
 import { FestiveOfferBanner } from '../components/FestiveOfferBanner';
 import { FoodPortionCardControls } from '../components/FoodPortionCardControls';
 import { FssaiLicenceSection } from '../components/FssaiLicenceSection';
+import { NewArrivalBadge } from '../components/NewArrivalBadge';
 import { QualityPhilosophySection } from '../components/QualityPhilosophySection';
 import { StockNoticeBanner } from '../components/StockNoticeBanner';
 import { MobileHomeView } from '../components/mobile/MobileHomeView';
@@ -23,7 +24,11 @@ import {
   POPULAR_FOOD_PRIORITY_IDS,
   getDishAuthenticDefaultImage,
 } from '../data/catalog';
-import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../lib/inventory';
+import {
+  getInventoryStatusMeta,
+  getRemainingAddableQuantity,
+  isPricePendingItem,
+} from '../lib/inventory';
 import { formatPrepTimeLabel } from '../lib/prepTime';
 import { formatRupees } from '../lib/pricing';
 
@@ -225,6 +230,9 @@ export function HomePage() {
                       loading={idx < 3 ? 'eager' : 'lazy'}
                       className="w-full h-full object-contain"
                     />
+                    {item.isNewArrival && (
+                      <NewArrivalBadge className="absolute top-2.5 right-2.5 shadow-xs" />
+                    )}
                     {stockMeta.code !== 'AVAILABLE' && (
                       <span
                         className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-md text-[11px] font-bold shadow-xs ${
@@ -266,19 +274,24 @@ export function HomePage() {
                 <div className="px-5 pb-5 pt-3 border-t border-zinc-100 flex items-center justify-between gap-4">
                   <div>
                     <span className="text-lg font-bold font-mono tabular-nums text-zinc-900">
-                      {formatRupees(item.originalPrice)}
+                      {isPricePendingItem(item) ? 'Price TBA' : formatRupees(item.originalPrice)}
                     </span>
                   </div>
 
-                  {!canOrder ? (
+                  {!canOrder || isPricePendingItem(item) ? (
                     <span
                       className={`text-xs font-bold ${
-                        !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
+                        !isPricePendingItem(item) &&
+                        (!settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT')
                           ? 'text-red-600'
                           : 'text-zinc-500'
                       }`}
                     >
-                      {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
+                      {isPricePendingItem(item)
+                        ? 'Ordering Soon'
+                        : !settings.isAcceptingOrders
+                        ? 'Closed'
+                        : stockMeta.customerBadge}
                     </span>
                   ) : qty === 0 ? (
                     <button

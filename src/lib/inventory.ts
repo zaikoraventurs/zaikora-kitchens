@@ -43,6 +43,8 @@ type InventoryCandidate = Partial<
     | 'category'
     | 'cakeType'
     | 'quantityLabel'
+    | 'originalPrice'
+    | 'pricePending'
     | 'available'
     | 'stockMode'
     | 'stockQuantity'
@@ -139,10 +141,15 @@ export function isItemLowStock(
   );
 }
 
+export function isPricePendingItem(item: InventoryCandidate): boolean {
+  return Boolean(item.pricePending) && !(Number(item.originalPrice) > 0);
+}
+
 export function isItemOrderable(
   item: InventoryCandidate,
   options?: { isCake?: boolean }
 ): boolean {
+  if (isPricePendingItem(item)) return false;
   const n = normalizeInventoryFields(item, options);
   return n.available && !n.soldOut && (n.stockMode === 'unlimited' || n.stockQuantity > 0);
 }
@@ -151,6 +158,7 @@ export function getMaxOrderableForProduct(
   item: InventoryCandidate,
   options?: { isCake?: boolean }
 ): number {
+  if (isPricePendingItem(item)) return 0;
   const n = normalizeInventoryFields(item, options);
   if (!n.available || n.soldOut) return 0;
   if (n.stockMode === 'unlimited') return Number.POSITIVE_INFINITY;
@@ -192,6 +200,7 @@ export function canAddAnotherUnitToCart(
   desiredLineQty: number,
   currentCartKey?: string
 ): boolean {
+  if (isPricePendingItem(item)) return false;
   const n = normalizeInventoryFields(item, { isCake: productType === 'cake' });
   if (!n.available || n.soldOut) return false;
   if (n.stockMode === 'unlimited') return desiredLineQty > 0;
@@ -204,6 +213,17 @@ export function getInventoryStatusMeta(
   options?: { isCake?: boolean }
 ): InventoryStatusMeta {
   const n = normalizeInventoryFields(item, options);
+
+  if (isPricePendingItem(item)) {
+    return {
+      code: 'UNAVAILABLE',
+      orderable: false,
+      customerBadge: 'Price TBA',
+      customerWarning: 'Price Coming Soon',
+      adminBadge: 'PRICE PENDING',
+      remainingLabel: 'Awaiting price confirmation',
+    };
+  }
 
   if (n.soldOut) {
     return {

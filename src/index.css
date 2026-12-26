@@ -759,3 +759,9 @@ html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .zk-addr-c
 html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .zk-addr-chip:hover {
   border-color: #7ce2ff;
 }
+html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .zk-new-arrival-badge {
+  background-color: rgba(11, 34, 62, 0.92);
+  color: #7ce2ff;
+  border-color: rgba(124, 226, 255, 0.65);
+  box-shadow: 0 2px 8px rgba(0, 12, 28, 0.45);
+}

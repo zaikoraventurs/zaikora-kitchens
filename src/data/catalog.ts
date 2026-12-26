@@ -25,7 +25,8 @@ export const PERI_PERI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_periperi_s
 export const CHICKEN_HARIYALI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_hariyali_strips_1797144926914.jpg';
 export const CHICKEN_SHAMI_KEBAB_IMAGE_URL = '/src/assets/images/chicken_shami_kebab_onion_only_1797421515698.jpg';
 export const CHICKEN_POPCORN_IMAGE_URL = '/src/assets/images/chicken_popcorn_no_mayo_1797421515715.jpg';
-export const BROASTED_CHICKEN_IMAGE_URL = '/src/assets/images/broasted_chicken_crispy_1798289564051.jpg';
+export const BROASTED_CHICKEN_IMAGE_URL = '/src/assets/images/broasted_chicken_mayo_1798291277220.jpg';
+export const FULL_TANDOORI_CHICKEN_COMBO_IMAGE_URL = '/src/assets/images/tandoori_8pcs_combo_final_1798291605609.jpg';
 export const CHICKEN_KEBAB_IMAGE_URL = '/src/assets/images/bangalore_chicken_kebab_1798290601931.jpg';
 export const WHITE_RICE_IMAGE_URL = '/src/assets/images/plain_white_rice_1795667454574.jpg';
 export const CHICKEN_TANDOORI_MASALA_IMAGE_URL = '/src/assets/images/chicken_tandoori_masala_boneless_1798138379006.jpg';
@@ -78,6 +79,9 @@ const LEGACY_SEED_IMAGE_URLS = new Set([
   GAJAR_HALWA_IMAGE_URL,
   CAKES_CELEBRATION_IMAGE_URL,
   '/src/assets/images/chicken_kebab_platter_1798289563036.jpg',
+  '/src/assets/images/broasted_chicken_crispy_1798289564051.jpg',
+  '/src/assets/images/full_tandoori_chicken_combo_1798291277430.jpg',
+  '/src/assets/images/full_tandoori_four_khubz_1798291294622.jpg',
 ]);
 
 const NO_THUMB_IMAGES = new Set([
@@ -96,7 +100,8 @@ const NO_THUMB_IMAGES = new Set([
   'paneer_butter_masala_1798138378069',
   'bento_cake_frosting_1798207154823',
   'chocolate_truffle_bento_cake_1798207152106',
-  'broasted_chicken_crispy_1798289564051',
+  'broasted_chicken_mayo_1798291277220',
+  'tandoori_8pcs_combo_final_1798291605609',
   'bangalore_chicken_kebab_1798290601931',
 ]);
 
@@ -136,6 +141,12 @@ export function getDishAuthenticDefaultImage(
   // Starters
   if (lowerId === 'broasted-chicken' || lowerName.includes('broasted chicken')) {
     return BROASTED_CHICKEN_IMAGE_URL;
+  }
+  if (
+    lowerId === 'full-tandoori-chicken-combo' ||
+    lowerName.includes('full tandoori chicken')
+  ) {
+    return FULL_TANDOORI_CHICKEN_COMBO_IMAGE_URL;
   }
   if (lowerId === 'chicken-tandoori-strips' || lowerName.includes('tandoori strip')) {
     return TANDOORI_STRIPS_IMAGE_URL;
@@ -893,6 +904,12 @@ export const POPULAR_FOOD_PRIORITY_IDS: readonly string[] = [
   'paneer-butter-masala',
 ];
 
+export const NEW_ARRIVAL_FOOD_IDS = new Set<string>([
+  'broasted-chicken',
+  'full-tandoori-chicken-combo',
+  'chicken-kebab',
+]);
+
 export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
   // Starters (exact display order)
   {
@@ -902,13 +919,45 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     quantityLabel: '1 Piece',
     originalPrice: 100,
     portionOptions: BROASTED_CHICKEN_OPTIONS,
-    prepTimeMinutes: 25,
+    isNewArrival: true,
+    prepTimeMinutes: 60,
     description:
-      'Golden-brown crispy broasted chicken with juicy seasoned meat inside. Choose 1 piece or value combos (10 pieces at ₹85/piece).',
+      'Golden-brown crispy broasted chicken with juicy seasoned meat inside. Served with Mayonnaise. Choose 1 piece or value combos (10 pieces at ₹85/piece).',
     imageUrl: BROASTED_CHICKEN_IMAGE_URL,
     available: true,
     isVeg: false,
     sortOrder: 1,
+  },
+  {
+    id: 'full-tandoori-chicken-combo',
+    name: 'Full Tandoori Chicken Combo',
+    category: 'Starters',
+    quantityLabel: '1 Full (8 pcs) + 4 Khubz + Green Chutney',
+    originalPrice: 500,
+    isNewArrival: true,
+    prepTimeMinutes: 60,
+    description:
+      'A whole tandoori chicken (cut into 8 pieces) marinated in aromatic spices and roasted to perfection, served with four soft khubz and flavorful green chutney.',
+    imageUrl: FULL_TANDOORI_CHICKEN_COMBO_IMAGE_URL,
+    available: true,
+    isVeg: false,
+    sortOrder: 2,
+  },
+  {
+    id: 'chicken-kebab',
+    name: 'Chicken Kebab',
+    category: 'Starters',
+    quantityLabel: 'Half (5 Pieces)',
+    originalPrice: 160,
+    portionOptions: CHICKEN_KEBAB_OPTIONS,
+    isNewArrival: true,
+    prepTimeMinutes: 60,
+    description:
+      'Bangalore-style crispy oil-fried spiced chicken kebab served with mint chutney, onions, and lemon. Available in Half (5 pieces) and Full (10 pieces).',
+    imageUrl: CHICKEN_KEBAB_IMAGE_URL,
+    available: true,
+    isVeg: false,
+    sortOrder: 3,
   },
   {
     id: 'chicken-peri-peri-strips',
@@ -920,7 +969,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     description: 'Crispy spiced chicken strips dusted with house peri peri seasoning.',
     imageUrl: PERI_PERI_STRIPS_IMAGE_URL,
     available: true,
-    sortOrder: 2,
+    sortOrder: 4,
   },
   {
     id: 'chicken-popcorn',
@@ -933,7 +982,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
       'Crispy golden fried medium-sized boneless chicken bites seasoned with house spices. Hearty medium pieces — 12 to 13 pieces per plate.',
     imageUrl: CHICKEN_POPCORN_IMAGE_URL,
     available: true,
-    sortOrder: 3,
+    sortOrder: 5,
   },
   {
     id: 'chicken-tandoori-strips',
@@ -945,7 +994,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     description: 'Tender chicken strips marinated in traditional tandoori spices and seared golden.',
     imageUrl: TANDOORI_STRIPS_IMAGE_URL,
     available: true,
-    sortOrder: 4,
+    sortOrder: 6,
   },
   {
     id: 'chicken-hariyali-strips',
@@ -957,7 +1006,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     description: 'Tender chicken strips marinated in fresh mint, coriander, and green chilli hariyali spices, seared golden with smoky char marks.',
     imageUrl: CHICKEN_HARIYALI_STRIPS_IMAGE_URL,
     available: true,
-    sortOrder: 5,
+    sortOrder: 7,
   },
   {
     id: 'chicken-shami-kebab',
@@ -970,22 +1019,7 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
       'Tender pan-seared minced chicken and spiced lentil kebabs, crisp on the outside and juicy inside. One plate includes 2 pieces.',
     imageUrl: CHICKEN_SHAMI_KEBAB_IMAGE_URL,
     available: true,
-    sortOrder: 6,
-  },
-  {
-    id: 'chicken-kebab',
-    name: 'Chicken Kebab',
-    category: 'Starters',
-    quantityLabel: 'Half (5 Pieces)',
-    originalPrice: 160,
-    portionOptions: CHICKEN_KEBAB_OPTIONS,
-    prepTimeMinutes: 25,
-    description:
-      'Bangalore-style crispy oil-fried spiced chicken kebab served with mint chutney, onions, and lemon. Available in Half (5 pieces) and Full (10 pieces).',
-    imageUrl: CHICKEN_KEBAB_IMAGE_URL,
-    available: true,
-    isVeg: false,
-    sortOrder: 7,
+    sortOrder: 8,
   },
 
   // Main Course – Lunch & Dinner

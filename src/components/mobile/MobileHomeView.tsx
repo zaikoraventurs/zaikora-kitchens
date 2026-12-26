@@ -6,6 +6,7 @@ import { FoodImage, SiteMediaDisplay } from '../BrandLogo';
 import { FestiveOfferBanner } from '../FestiveOfferBanner';
 import { FoodPortionCardControls } from '../FoodPortionCardControls';
 import { FssaiLicenceSection } from '../FssaiLicenceSection';
+import { NewArrivalBadge } from '../NewArrivalBadge';
 import { QualityPhilosophySection } from '../QualityPhilosophySection';
 import { StockNoticeBanner } from '../StockNoticeBanner';
 import { useApp } from '../../context/AppContext';
@@ -17,7 +18,11 @@ import {
   POPULAR_FOOD_PRIORITY_IDS,
   getDishAuthenticDefaultImage,
 } from '../../data/catalog';
-import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../../lib/inventory';
+import {
+  getInventoryStatusMeta,
+  getRemainingAddableQuantity,
+  isPricePendingItem,
+} from '../../lib/inventory';
 import { formatPrepTimeLabel } from '../../lib/prepTime';
 import { formatRupees } from '../../lib/pricing';
 
@@ -229,7 +234,10 @@ export function MobileHomeView() {
                         />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold text-zinc-900 truncate">{item.name}</p>
+                        <p className="text-sm font-semibold text-zinc-900 flex flex-wrap items-center gap-1.5">
+                          <span className="truncate">{item.name}</span>
+                          {item.isNewArrival && <NewArrivalBadge compact />}
+                        </p>
                         <p className="text-xs text-zinc-500 truncate">
                           {item.category} · {item.quantityLabel}
                           {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0
@@ -259,7 +267,9 @@ export function MobileHomeView() {
                           </div>
                         ) : (
                         <p className="text-sm font-bold font-mono tabular-nums text-zinc-900 mt-0.5">
-                          {formatRupees(item.originalPrice)}
+                          {isPricePendingItem(item)
+                            ? 'Price TBA'
+                            : formatRupees(item.originalPrice)}
                         </p>
                         )}
                       </div>
@@ -497,8 +507,9 @@ export function MobileHomeView() {
                       <p className="text-[11px] text-zinc-500 truncate">
                         {item.category} · {item.portionOptions?.length ? `${item.portionOptions.length} options` : item.quantityLabel}
                       </p>
-                      <h3 className="text-sm font-bold text-zinc-900 truncate mt-0.5">
-                        {item.name}
+                      <h3 className="text-sm font-bold text-zinc-900 mt-0.5 flex flex-wrap items-center gap-1.5">
+                        <span className="truncate">{item.name}</span>
+                        {item.isNewArrival && <NewArrivalBadge compact />}
                       </h3>
                       {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                         <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
@@ -529,18 +540,23 @@ export function MobileHomeView() {
                     {!(item.portionOptions && item.portionOptions.length > 0) && (
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-bold font-mono tabular-nums text-zinc-900">
-                        {formatRupees(item.originalPrice)}
+                        {isPricePendingItem(item) ? 'Price TBA' : formatRupees(item.originalPrice)}
                       </span>
 
-                      {!canOrder ? (
+                      {!canOrder || isPricePendingItem(item) ? (
                         <span
                           className={`text-[11px] font-bold ${
-                            !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
+                            !isPricePendingItem(item) &&
+                            (!settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT')
                               ? 'text-red-600'
                               : 'text-zinc-400'
                           }`}
                         >
-                          {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
+                          {isPricePendingItem(item)
+                            ? 'Ordering Soon'
+                            : !settings.isAcceptingOrders
+                            ? 'Closed'
+                            : stockMeta.customerBadge}
                         </span>
                       ) : qty === 0 ? (
                         <button

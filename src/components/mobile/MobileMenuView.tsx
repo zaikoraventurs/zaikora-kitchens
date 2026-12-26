@@ -6,12 +6,17 @@ import { ChocolateTruffleCakeCard } from '../ChocolateTruffleCakeCard';
 import { FestiveOfferBanner } from '../FestiveOfferBanner';
 import { FoodPortionCardControls } from '../FoodPortionCardControls';
 import { FssaiLicenceSection } from '../FssaiLicenceSection';
+import { NewArrivalBadge } from '../NewArrivalBadge';
 import { OrderStepsBar } from '../OrderStepsBar';
 import { StockNoticeBanner } from '../StockNoticeBanner';
 import { VegBadge } from '../VegBadge';
 import { useApp } from '../../context/AppContext';
 import { getDishAuthenticDefaultImage } from '../../data/catalog';
-import { getInventoryStatusMeta, getRemainingAddableQuantity } from '../../lib/inventory';
+import {
+  getInventoryStatusMeta,
+  getRemainingAddableQuantity,
+  isPricePendingItem,
+} from '../../lib/inventory';
 import { formatPrepTimeLabel } from '../../lib/prepTime';
 import { formatRupees } from '../../lib/pricing';
 import type { MenuDisplayEntry } from '../../pages/MenuPage';
@@ -205,9 +210,10 @@ export function MobileMenuView({
                                   </span>
                                 )}
                               </div>
-                              <h3 className="text-sm font-bold text-zinc-900 mt-0.5 leading-snug flex items-center gap-1.5">
+                              <h3 className="text-sm font-bold text-zinc-900 mt-0.5 leading-snug flex flex-wrap items-center gap-1.5">
                                 {item.isVeg && <VegBadge size="sm" />}
-                                <span className="truncate">{item.name}</span>
+                                <span className="min-w-0 truncate">{item.name}</span>
+                                {item.isNewArrival && <NewArrivalBadge compact />}
                               </h3>
                               {typeof item.prepTimeMinutes === 'number' && item.prepTimeMinutes > 0 && (
                                 <p className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-amber-800">
@@ -225,18 +231,25 @@ export function MobileMenuView({
                             {!(item.portionOptions && item.portionOptions.length > 0) && (
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-sm font-bold font-mono tabular-nums text-zinc-900">
-                                {formatRupees(item.originalPrice)}
+                                {isPricePendingItem(item)
+                                  ? 'Price TBA'
+                                  : formatRupees(item.originalPrice)}
                               </span>
 
-                              {!canOrder ? (
+                              {!canOrder || isPricePendingItem(item) ? (
                                 <span
                                   className={`text-[11px] font-bold ${
-                                    !settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT'
+                                    !isPricePendingItem(item) &&
+                                    (!settings.isAcceptingOrders || stockMeta.code === 'SOLD_OUT')
                                       ? 'text-red-600'
                                       : 'text-zinc-400'
                                   }`}
                                 >
-                                  {!settings.isAcceptingOrders ? 'Closed' : stockMeta.customerBadge}
+                                  {isPricePendingItem(item)
+                                    ? 'Ordering Soon'
+                                    : !settings.isAcceptingOrders
+                                    ? 'Closed'
+                                    : stockMeta.customerBadge}
                                 </span>
                               ) : qty === 0 ? (
                                 <button

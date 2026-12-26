@@ -53,6 +53,8 @@ export interface FoodMenuItem {
   quantityLabel: string;
   originalPrice: number;
   portionOptions?: FoodPortionOption[];
+  isNewArrival?: boolean;
+  pricePending?: boolean;
   prepTimeMinutes?: number;
   isPreOrderOnly?: boolean;
   minAdvanceDays?: number;
