@@ -1144,9 +1144,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ['chicken-tikka-biryani', 11],
       ['veg-biryani', 12],
       ['chicken-tandoori-masala', 13],
-      ['paneer-butter-masala', 14],
-      ['chapati', 15],
-      ['white-rice-main', 16],
+      ['butter-chicken-masala', 14],
+      ['paneer-butter-masala', 15],
+      ['chapati', 16],
+      ['zaikora-special-parotta', 17],
+      ['white-rice-main', 18],
     ]);
     const getSortKey = (item: FoodMenuItem) =>
       menuOrderOverrides.get(item.id) ?? item.sortOrder;

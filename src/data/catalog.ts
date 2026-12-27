@@ -30,8 +30,10 @@ export const FULL_TANDOORI_CHICKEN_COMBO_IMAGE_URL = '/src/assets/images/tandoor
 export const CHICKEN_KEBAB_IMAGE_URL = '/src/assets/images/bangalore_chicken_kebab_1798290601931.jpg';
 export const WHITE_RICE_IMAGE_URL = '/src/assets/images/plain_white_rice_1795667454574.jpg';
 export const CHICKEN_TANDOORI_MASALA_IMAGE_URL = '/src/assets/images/chicken_tandoori_masala_boneless_1798138379006.jpg';
+export const BUTTER_CHICKEN_MASALA_IMAGE_URL = '/src/assets/images/butter_chicken_masala_3pcs_1798348499001.jpg';
 export const PANEER_BUTTER_MASALA_IMAGE_URL = '/src/assets/images/paneer_butter_masala_1798138378069.jpg';
 export const CHAPATI_IMAGE_URL = '/src/assets/images/plain_wheat_chapati_1795667456286.jpg';
+export const ZAIKORA_SPECIAL_PAROTTA_IMAGE_URL = '/src/assets/images/zaikora_parotta_exact_square_1798348521879.jpg';
 export const RICE_ROTI_IMAGE_URL = '/src/assets/images/rice_roti_akki_roti_1797318533761.jpg';
 export const PLAIN_RICE_ROTI_IMAGE_URL = '/src/assets/images/plain_white_rice_roti_1797318689968.jpg';
 export const SEAFOOD_COASTAL_IMAGE_URL = '/src/assets/images/food_seafood_coastal_1795258915801.jpg';
@@ -103,6 +105,8 @@ const NO_THUMB_IMAGES = new Set([
   'broasted_chicken_mayo_1798291277220',
   'tandoori_8pcs_combo_final_1798291605609',
   'bangalore_chicken_kebab_1798290601931',
+  'butter_chicken_masala_3pcs_1798348499001',
+  'zaikora_parotta_exact_square_1798348521879',
 ]);
 
 export function getLocalThumbUrl(rawUrl?: string): string | undefined {
@@ -186,8 +190,14 @@ export function getDishAuthenticDefaultImage(
   if (lowerId === 'chicken-tandoori-masala' || lowerName.includes('tandoori masala')) {
     return CHICKEN_TANDOORI_MASALA_IMAGE_URL;
   }
+  if (lowerId === 'butter-chicken-masala' || lowerName.includes('butter chicken')) {
+    return BUTTER_CHICKEN_MASALA_IMAGE_URL;
+  }
   if (lowerId === 'paneer-butter-masala' || lowerName.includes('paneer butter masala')) {
     return PANEER_BUTTER_MASALA_IMAGE_URL;
+  }
+  if (lowerId === 'zaikora-special-parotta' || lowerName.includes('parotta')) {
+    return ZAIKORA_SPECIAL_PAROTTA_IMAGE_URL;
   }
   if (lowerId === 'chapati' || lowerName.includes('chapati')) {
     return CHAPATI_IMAGE_URL;
@@ -908,6 +918,8 @@ export const NEW_ARRIVAL_FOOD_IDS = new Set<string>([
   'broasted-chicken',
   'full-tandoori-chicken-combo',
   'chicken-kebab',
+  'butter-chicken-masala',
+  'zaikora-special-parotta',
 ]);
 
 export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
@@ -1074,6 +1086,21 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     sortOrder: 5,
   },
   {
+    id: 'butter-chicken-masala',
+    name: 'Butter Chicken Masala',
+    category: 'Main Course – Lunch & Dinner',
+    quantityLabel: '3 medium pieces with gravy',
+    originalPrice: 220,
+    isNewArrival: true,
+    prepTimeMinutes: 35,
+    isVeg: false,
+    description:
+      'Tender chicken cooked in a rich, creamy and buttery tomato gravy, delicately seasoned with aromatic spices. Served with three medium-sized chicken pieces.',
+    imageUrl: BUTTER_CHICKEN_MASALA_IMAGE_URL,
+    available: true,
+    sortOrder: 5.1,
+  },
+  {
     id: 'paneer-butter-masala',
     name: 'Paneer Butter Masala',
     category: 'Main Course – Lunch & Dinner',
@@ -1099,6 +1126,22 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     imageUrl: CHAPATI_IMAGE_URL,
     available: true,
     sortOrder: 6,
+  },
+  {
+    id: 'zaikora-special-parotta',
+    name: 'Zaikora Special Parotta',
+    category: 'Main Course – Lunch & Dinner',
+    categories: ['Main Course – Lunch & Dinner', 'Vegetarian'],
+    quantityLabel: '1 Piece',
+    originalPrice: 25,
+    isNewArrival: true,
+    prepTimeMinutes: 20,
+    isVeg: true,
+    description:
+      'Introducing our signature square-shaped parotta, inspired by traditional Kerala-style parotta. Made with maida, featuring irresistibly soft, buttery and flaky layers. Freshly prepared and served hot, making it the perfect accompaniment to our delicious curries.',
+    imageUrl: ZAIKORA_SPECIAL_PAROTTA_IMAGE_URL,
+    available: true,
+    sortOrder: 6.1,
   },
   {
     id: 'white-rice-main',
