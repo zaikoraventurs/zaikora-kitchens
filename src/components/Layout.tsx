@@ -4,6 +4,7 @@ import { Menu, ShoppingBag, User, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { BRAND_NAME, BRAND_TAGLINE } from '../data/catalog';
 import { BrandLogo } from './BrandLogo';
+import type { SeasonalThemeMode } from '../lib/seasonalWinter';
 import { RestaurantClosedBanner } from './RestaurantClosedBanner';
 import { SeasonalSnowfall } from './SeasonalSnowfall';
 import {
@@ -20,19 +21,31 @@ export function LoadingScreen({
   progressPercent = 55,
   fadingOut = false,
   winterActive = false,
+  seasonalTheme,
 }: {
   progressPercent?: number;
   fadingOut?: boolean;
   winterActive?: boolean;
+  seasonalTheme?: SeasonalThemeMode;
 }) {
+  const mode: SeasonalThemeMode = seasonalTheme ?? (winterActive ? 'winter' : 'none');
+  const isNewYear = mode === 'new-year';
+  const isWinter = mode === 'winter';
+
   return (
     <div
       data-testid="plain-loading-screen"
-      className={`zk-winter-loading-screen fixed inset-0 z-50 min-h-screen bg-[#0A0A0B] text-white flex flex-col items-center justify-center p-6 transition-opacity duration-300 ${
+      className={`${
+        isNewYear
+          ? 'zk-ny-loading-screen z-[55] bg-transparent'
+          : isWinter
+          ? 'zk-winter-loading-screen z-50 bg-[#0A0A0B]'
+          : 'z-50 bg-[#0A0A0B]'
+      } fixed inset-0 min-h-screen text-white flex flex-col items-center justify-center p-6 transition-opacity duration-300 ${
         fadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
-      {winterActive && (
+      {isWinter && (
         <>
           <SeasonalWinterScenery variant="loading" />
           <SeasonalSnowfall zClass="z-[4]" densityScale={1.35} />
@@ -41,22 +54,54 @@ export function LoadingScreen({
       )}
       <div
         className={
-          winterActive
+          isNewYear
+            ? 'zk-ny-loading-card relative z-10 flex flex-col items-center justify-center px-10 py-11 sm:px-14 sm:py-12 rounded-[24px]'
+            : isWinter
             ? 'zk-winter-loading-card relative z-10 flex flex-col items-center justify-center px-10 py-11 sm:px-14 sm:py-12 rounded-[24px]'
             : 'relative z-10 flex flex-col items-center justify-center'
         }
       >
-        {winterActive && <WinterLoadingCardDecor />}
-        <div className="zk-winter-logo-ring relative z-10 mb-6 flex items-center justify-center">
+        {isWinter && <WinterLoadingCardDecor />}
+        {isNewYear && (
+          <p
+            data-testid="ny-loading-greeting"
+            className="zk-ny-gold-text relative z-10 mb-4 text-xs sm:text-sm font-semibold tracking-[0.22em] uppercase text-center"
+          >
+            Happy New Year 2027
+          </p>
+        )}
+        <div
+          className={`${
+            isNewYear ? 'zk-ny-logo-ring' : isWinter ? 'zk-winter-logo-ring' : ''
+          } relative z-10 mb-6 flex items-center justify-center`}
+        >
           <BrandLogo className="h-28 w-auto" />
         </div>
-        <div className="zk-winter-progress-track relative z-10 w-40 h-1 bg-zinc-800 rounded-full overflow-hidden">
+        <div
+          className={`${
+            isNewYear
+              ? 'zk-ny-progress-track'
+              : isWinter
+              ? 'zk-winter-progress-track'
+              : ''
+          } relative z-10 w-40 h-1 bg-zinc-800 rounded-full overflow-hidden`}
+        >
           <div
-            className="zk-winter-progress-bar h-full bg-[#E88D14] rounded-full transition-all duration-300"
+            className={`${
+              isNewYear
+                ? 'zk-ny-progress-bar'
+                : isWinter
+                ? 'zk-winter-progress-bar'
+                : ''
+            } h-full bg-[#E88D14] rounded-full transition-all duration-300`}
             style={{ width: `${Math.max(15, Math.min(100, progressPercent))}%` }}
           />
         </div>
-        <p className="zk-winter-tagline relative z-10 mt-4 text-xs tracking-widest text-zinc-400">
+        <p
+          className={`${
+            isNewYear ? 'zk-ny-tagline' : isWinter ? 'zk-winter-tagline' : ''
+          } relative z-10 mt-4 text-xs tracking-widest text-zinc-400`}
+        >
           {BRAND_TAGLINE}
         </p>
       </div>
@@ -67,9 +112,11 @@ export function LoadingScreen({
 export function Layout({
   children,
   winterActive = false,
+  seasonalTheme,
 }: {
   children: React.ReactNode;
   winterActive?: boolean;
+  seasonalTheme?: SeasonalThemeMode;
 }) {
   const {
     totalCartItems,
@@ -81,6 +128,8 @@ export function Layout({
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const isAdminRoute = pathname.startsWith('/admin');
+  const mode: SeasonalThemeMode = seasonalTheme ?? (winterActive ? 'winter' : 'none');
+  const isWinter = mode === 'winter';
   const footerTapCountRef = useRef(0);
   const footerTapTimerRef = useRef<number | null>(null);
 
@@ -120,8 +169,8 @@ export function Layout({
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-[#111113] relative">
-      {/* Photorealistic seasonal winter scenery & animated snowfall (customer routes only) */}
-      {winterActive && !isAdminRoute && (
+      {/* Winter scenery & snowfall (New Year 2027 layers are mounted once continuously in AppRoutes) */}
+      {isWinter && !isAdminRoute && (
         <>
           <SeasonalWinterScenery variant="page" />
           <SeasonalSnowfall zClass="z-[25]" densityScale={1} />
@@ -244,8 +293,8 @@ export function Layout({
         {children}
       </main>
 
-      {/* Footer Snow Accumulation Cap (placed outside footer stacking context for seamless screen blending) */}
-      {winterActive && !isAdminRoute && (
+      {/* Footer Snow Accumulation Cap (winter theme only; removed on New Year & after expiry) */}
+      {isWinter && !isAdminRoute && (
         <div className="relative h-0 overflow-visible pointer-events-none select-none z-[22]">
           <WinterFooterSnowCap />
         </div>

@@ -47,6 +47,7 @@ import {
   hasSpiceEligibleItems,
 } from '../lib/cookingPreferences';
 import { auth, db } from '../lib/firebase';
+import { triggerOrderConfirmedFirework } from '../lib/fireworkEvents';
 import {
   buildDeliveryAddressSummary,
   evaluateDeliverySelection,
@@ -1737,6 +1738,7 @@ export function CheckoutPage() {
             clearStoredCheckoutIdempotencyKey();
             clearCart();
             releaseSubmitting();
+            triggerOrderConfirmedFirework(orderId);
             navigate(`/track/${orderId}`);
           } catch {
             setPaymentWarning({

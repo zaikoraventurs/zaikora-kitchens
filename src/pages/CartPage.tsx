@@ -14,6 +14,7 @@ import {
   getDishAuthenticDefaultImage,
 } from '../data/catalog';
 import { db } from '../lib/firebase';
+import { triggerCartOpenFirework } from '../lib/fireworkEvents';
 import {
   getCartQuantityForProduct,
   getInventoryStatusMeta,
@@ -57,6 +58,10 @@ export function CartPage() {
   const [couponMessage, setCouponMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
+
+  useEffect(() => {
+    triggerCartOpenFirework();
+  }, []);
 
   useEffect(() => {
     if (cart.length > 0) {

@@ -30,6 +30,7 @@ import {
   resolveFoodItemImage,
 } from '../data/catalog';
 import { auth, db, handleFirestoreError, OperationType, testConnection } from '../lib/firebase';
+import { triggerAddToCartFirework } from '../lib/fireworkEvents';
 import {
   clampCartToInventory,
   getRemainingAddableQuantity,
@@ -1398,6 +1399,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         return [...prev, { ...item, quantity: allowedAdd }];
       });
+      triggerAddToCartFirework();
       return;
     }
 
@@ -1413,6 +1415,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       return [...prev, { ...item, quantity: qtyToAdd }];
     });
+    triggerAddToCartFirework();
   };
 
   const updateCartQuantity = (cartKey: string, quantity: number) => {

@@ -24,7 +24,8 @@ import {
   isPricePendingItem,
 } from '../../lib/inventory';
 import { formatPrepTimeLabel } from '../../lib/prepTime';
-import { formatRupees } from '../../lib/pricing';
+import { formatRupees, isOfferActiveInIST } from '../../lib/pricing';
+import { useSeasonalTheme } from '../../lib/seasonalWinter';
 
 const MOBILE_CATEGORY_DEFS: Array<{
   label: string;
@@ -102,6 +103,9 @@ export function MobileHomeView() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const heroMedia = resolveSectionMedia('homepage_hero', HERO_IMAGE_URL);
+  const seasonalTheme = useSeasonalTheme();
+  const isNewYear = seasonalTheme === 'new-year';
+  const showNewYearOfferLine = isNewYear && isOfferActiveInIST(automaticOffer);
   const cakesBannerMedia = resolveSectionMedia(
     'homepage_cakes_banner',
     CAKES_CELEBRATION_IMAGE_URL
@@ -343,6 +347,21 @@ export function MobileHomeView() {
       </section>
 
       {/* D. Compact Hero Banner with Primary "ORDER NOW" CTA */}
+      {isNewYear && (
+        <div
+          data-testid="ny-mobile-homepage-greeting"
+          className="px-1 text-center space-y-0.5"
+        >
+          <p className="zk-ny-gold-text text-[11px] font-bold tracking-[0.22em] uppercase">
+            HAPPY NEW YEAR 2027
+          </p>
+          {showNewYearOfferLine && (
+            <p className="text-[11px] font-semibold tracking-wide text-sky-200">
+              CELEBRATE 2027 WITH 10% OFF!
+            </p>
+          )}
+        </div>
+      )}
       <section className="relative bg-[#0A0A0B] text-white rounded-2xl overflow-hidden border border-zinc-800">
         {heroMedia.mediaType === 'video' ? (
           <>

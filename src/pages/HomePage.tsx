@@ -30,7 +30,8 @@ import {
   isPricePendingItem,
 } from '../lib/inventory';
 import { formatPrepTimeLabel } from '../lib/prepTime';
-import { formatRupees } from '../lib/pricing';
+import { formatRupees, isOfferActiveInIST } from '../lib/pricing';
+import { useSeasonalTheme } from '../lib/seasonalWinter';
 
 export function HomePage() {
   const {
@@ -46,6 +47,9 @@ export function HomePage() {
   } = useApp();
 
   const heroMedia = resolveSectionMedia('homepage_hero', HERO_IMAGE_URL);
+  const seasonalTheme = useSeasonalTheme();
+  const isNewYear = seasonalTheme === 'new-year';
+  const showNewYearOfferLine = isNewYear && isOfferActiveInIST(automaticOffer);
   const cakesBannerMedia = resolveSectionMedia(
     'homepage_cakes_banner',
     CAKES_CELEBRATION_IMAGE_URL
@@ -79,6 +83,21 @@ export function HomePage() {
               </div>
 
               <div className="space-y-4">
+                {isNewYear && (
+                  <div
+                    data-testid="ny-homepage-greeting"
+                    className="space-y-1"
+                  >
+                    <p className="zk-ny-gold-text text-xs font-bold tracking-[0.22em] uppercase">
+                      HAPPY NEW YEAR 2027
+                    </p>
+                    {showNewYearOfferLine && (
+                      <p className="text-xs font-semibold tracking-wider text-sky-200">
+                        CELEBRATE 2027 WITH 10% OFF!
+                      </p>
+                    )}
+                  </div>
+                )}
                 <p className="text-xs font-medium tracking-widest text-[#E88D14]">
                   {BRAND_TAGLINE}
                 </p>

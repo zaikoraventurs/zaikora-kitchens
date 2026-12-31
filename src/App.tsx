@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout, LoadingScreen } from './components/Layout';
+import { NewYearCelebrationToasts } from './components/NewYearCelebrationToasts';
+import { NewYearFireworks } from './components/NewYearFireworks';
+import { NewYearScenery } from './components/NewYearScenery';
 import { ScrollToTop } from './components/ScrollToTop';
+import { SeasonalSnowfall } from './components/SeasonalSnowfall';
 import { WatermarkShield } from './components/WatermarkShield';
 import { AppProvider, useApp } from './context/AppContext';
-import { useSeasonalWinterTheme } from './lib/seasonalWinter';
+import { type SeasonalThemeMode, useSeasonalTheme } from './lib/seasonalWinter';
 import { AccountPage } from './pages/AccountPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { CakesPage } from './pages/CakesPage';
@@ -23,9 +27,14 @@ import { SecurityCentrePage } from './pages/SecurityCentrePage';
 import { TermsAndConditionsPage } from './pages/TermsAndConditionsPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
 
-function AppRoutes({ winterActive }: { winterActive: boolean }) {
+function AppRoutes({ seasonalTheme }: { seasonalTheme: SeasonalThemeMode }) {
   const { initialLoading, authReady } = useApp();
+  const { pathname } = useLocation();
   const [welcomeDismissed, setWelcomeDismissed] = useState(false);
+
+  const isAdminRoute = pathname.startsWith('/admin');
+  const isQuietRoute = pathname.startsWith('/checkout') || pathname.startsWith('/cart');
+  const showNewYearLayers = seasonalTheme === 'new-year' && !isAdminRoute;
 
   useEffect(() => {
     if (initialLoading) {
@@ -40,18 +49,32 @@ function AppRoutes({ winterActive }: { winterActive: boolean }) {
   }, [initialLoading]);
 
   const progressPercent = initialLoading ? (authReady ? 78 : 44) : 100;
+  // During the welcome screen, sit above z-50 backdrop and strictly below the z-[55] loading card.
+  // Once dismissed, stay strictly above NewYearScenery (z-0) and behind <main>/<header>/<footer> (z-20/40).
+  const fireworksZClass = !welcomeDismissed ? 'z-[51]' : 'z-[12]';
 
   return (
     <>
+      {showNewYearLayers && (
+        <>
+          <NewYearScenery variant={!welcomeDismissed ? 'loading' : 'page'} />
+          <SeasonalSnowfall
+            zClass={!welcomeDismissed ? 'z-[50]' : 'z-[11]'}
+            densityScale={!welcomeDismissed ? 0.45 : isQuietRoute ? 0.22 : 0.38}
+          />
+          <NewYearFireworks subtle={isQuietRoute} zClass={fireworksZClass} />
+          <NewYearCelebrationToasts />
+        </>
+      )}
       {!welcomeDismissed && (
         <LoadingScreen
           progressPercent={progressPercent}
           fadingOut={!initialLoading}
-          winterActive={winterActive}
+          seasonalTheme={seasonalTheme}
         />
       )}
       {!initialLoading && (
-        <Layout winterActive={winterActive}>
+        <Layout seasonalTheme={seasonalTheme}>
           <Routes>
             <Route path="/" element={<HomePage />} />
             <Route path="/menu" element={<MenuPage />} />
@@ -81,7 +104,7 @@ function AppRoutes({ winterActive }: { winterActive: boolean }) {
 }
 
 export default function App() {
-  const winterActive = useSeasonalWinterTheme();
+  const seasonalTheme = useSeasonalTheme();
 
   useEffect(() => {
     document.documentElement.lang = 'en';
@@ -99,7 +122,7 @@ export default function App() {
       <AppProvider>
         <BrowserRouter>
           <ScrollToTop />
-          <AppRoutes winterActive={winterActive} />
+          <AppRoutes seasonalTheme={seasonalTheme} />
         </BrowserRouter>
       </AppProvider>
     </ErrorBoundary>

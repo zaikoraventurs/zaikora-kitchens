@@ -54,7 +54,8 @@ html > iframe[src*="netlify" i] {
 }
 
 /* ============================================================================
-   Temporary Seasonal Winter Theme Layer (auto-expires 16 Jan 2027 00:00 IST)
+   Temporary Seasonal Winter Theme Layer (transitions to New Year 2027 at 31 Dec 2026 18:00 IST;
+   both seasonal themes auto-expire permanently at 5 Jan 2027 00:00 IST)
    Strictly scoped under html[data-seasonal-winter="true"].
    Removing the attribute instantaneously restores the original black/orange theme.
    ============================================================================ */
@@ -764,4 +765,699 @@ html[data-seasonal-winter="true"] main:not([data-winter-skip="true"]) .zk-new-ar
   color: #7ce2ff;
   border-color: rgba(124, 226, 255, 0.65);
   box-shadow: 0 2px 8px rgba(0, 12, 28, 0.45);
+}
+
+/* ============================================================================
+   Temporary Seasonal New Year 2027 Theme Layer
+   Active: IMMEDIATELY -> 4 Jan 2027 23:59:59 IST
+   Auto-expires permanently: 5 Jan 2027 00:00:00 IST
+   Strictly scoped under html[data-seasonal-new-year="true"].
+   Removing the attribute instantaneously restores the original black/orange theme.
+   ============================================================================ */
+
+html[data-seasonal-new-year="true"] {
+  --zk-ny-bg-deep: #020916;
+  --zk-ny-bg-mid: #06142a;
+  --zk-ny-surface: rgba(5, 16, 36, 0.7);
+  --zk-ny-surface-strong: rgba(4, 14, 30, 0.86);
+  --zk-ny-surface-soft: rgba(9, 25, 50, 0.56);
+  --zk-ny-input-bg: rgba(3, 11, 24, 0.88);
+  --zk-ny-border: rgba(124, 226, 255, 0.24);
+  --zk-ny-border-gold: rgba(232, 200, 122, 0.34);
+  --zk-ny-ice: #7ce2ff;
+  --zk-ny-ice-bright: #9beaff;
+  --zk-ny-ink-on-ice: #031324;
+  --zk-ny-gold: #e8c87a;
+  --zk-ny-gold-soft: #f5dca0;
+  --zk-ny-text: #f6f9ff;
+  --zk-ny-text-muted: #bfd3e8;
+  --zk-ny-text-subtle: #92adc8;
+  color-scheme: dark;
+  background-color: var(--zk-ny-bg-deep);
+}
+
+html[data-seasonal-new-year="true"] body {
+  background:
+    linear-gradient(180deg, #011126 0%, #011b39 18%, #02264c 48%, #04264b 78%, #0f345c 100%);
+  background-attachment: fixed;
+  overflow-x: clip;
+  color: var(--zk-ny-text);
+}
+
+/* Keep scroll-root shell transparent so fixed NewYearScenery backdrop shines cleanly */
+html[data-seasonal-new-year="true"] .min-h-screen.bg-\[\#FAFAFA\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]),
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#FAFAFA\] {
+  background-color: transparent;
+  color: var(--zk-ny-text);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#FAFAFA\]\/95 {
+  background-color: rgba(3, 12, 28, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-color: rgba(124, 226, 255, 0.24);
+}
+
+/* Strictly isolate Admin Panel from inherited dark color-scheme and light text */
+html[data-seasonal-new-year="true"] main[data-winter-skip="true"] {
+  color-scheme: light;
+  color: #111113;
+  background-color: #FAFAFA;
+}
+
+html[data-seasonal-new-year="true"] main[data-winter-skip="true"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html[data-seasonal-new-year="true"] main[data-winter-skip="true"] select,
+html[data-seasonal-new-year="true"] main[data-winter-skip="true"] textarea {
+  color-scheme: light;
+  color: #111113;
+  background-color: #ffffff;
+}
+
+html[data-seasonal-new-year="true"] main[data-winter-skip="true"] input::placeholder,
+html[data-seasonal-new-year="true"] main[data-winter-skip="true"] textarea::placeholder {
+  color: #71717a;
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) {
+  position: relative;
+}
+
+/* --- New Year 2027 Champagne-Gold Typography Accent (Restrained) --- */
+html[data-seasonal-new-year="true"] .zk-ny-gold-text {
+  background: linear-gradient(90deg, #e2be6b 0%, #faebc0 50%, #e6c57a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 6px rgba(2, 8, 22, 0.65));
+}
+
+/* --- Welcome / Loading Screen --- */
+@keyframes zk-ny-ring-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1px rgba(245, 220, 160, 0.52),
+      0 0 18px rgba(232, 200, 122, 0.22),
+      0 0 36px rgba(124, 226, 255, 0.14),
+      inset 0 0 14px rgba(232, 200, 122, 0.12);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1.5px rgba(250, 235, 192, 0.72),
+      0 0 24px rgba(232, 200, 122, 0.32),
+      0 0 46px rgba(124, 226, 255, 0.18),
+      inset 0 0 18px rgba(232, 200, 122, 0.16);
+  }
+}
+
+html[data-seasonal-new-year="true"] .zk-ny-loading-screen {
+  background: transparent;
+  overflow: hidden;
+}
+
+html[data-seasonal-new-year="true"] .zk-ny-loading-card {
+  width: min(92vw, 470px);
+  background:
+    radial-gradient(280px 200px at 50% 24%, rgba(232, 200, 122, 0.12), transparent 72%),
+    linear-gradient(160deg, rgba(6, 20, 44, 0.58) 0%, rgba(3, 12, 28, 0.72) 100%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(232, 200, 122, 0.42);
+  box-shadow:
+    0 24px 64px rgba(1, 5, 16, 0.6),
+    0 0 26px rgba(232, 200, 122, 0.12),
+    inset 0 1px 0 rgba(250, 235, 192, 0.28);
+}
+
+html[data-seasonal-new-year="true"] .zk-ny-logo-ring {
+  padding: 14px;
+  border-radius: 9999px;
+  border: 1.5px solid rgba(232, 200, 122, 0.68);
+  background: radial-gradient(circle at 50% 45%, rgba(9, 26, 52, 0.92), rgba(3, 11, 24, 0.96));
+  animation: zk-ny-ring-pulse 4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-seasonal-new-year="true"] .zk-ny-logo-ring {
+    animation: none;
+  }
+}
+
+html[data-seasonal-new-year="true"] .zk-ny-logo-ring img {
+  border-radius: 9999px;
+  filter: drop-shadow(0 0 10px rgba(232, 200, 122, 0.16));
+}
+
+html[data-seasonal-new-year="true"] .zk-ny-progress-track {
+  height: 6px;
+  width: 196px;
+  background-color: rgba(4, 15, 34, 0.88);
+  border: 1px solid rgba(232, 200, 122, 0.36);
+  box-shadow: 0 0 10px rgba(232, 200, 122, 0.14);
+}
+
+html[data-seasonal-new-year="true"] .zk-ny-progress-bar {
+  background: linear-gradient(90deg, #68d3fa 0%, #e8c87a 62%, #faebc0 100%);
+  box-shadow: 0 0 10px rgba(232, 200, 122, 0.55);
+}
+
+html[data-seasonal-new-year="true"] .zk-ny-tagline {
+  color: #edf4ff;
+  text-shadow: 0 1px 10px rgba(2, 8, 22, 0.55);
+}
+
+/* --- Subtle circular halo around original brand logo everywhere --- */
+html[data-seasonal-new-year="true"] img[src*="zarik_3ef177e8"] {
+  border-radius: 9999px;
+  box-shadow:
+    0 0 0 1px rgba(232, 200, 122, 0.38),
+    0 0 14px rgba(124, 226, 255, 0.16);
+}
+
+/* --- Header, Mobile Header, Bottom Navigation & Footer --- */
+html[data-seasonal-new-year="true"] header {
+  background: linear-gradient(180deg, rgba(2, 10, 24, 0.9) 0%, rgba(6, 20, 42, 0.82) 100%);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-color: rgba(124, 226, 255, 0.28);
+  box-shadow:
+    0 6px 26px rgba(1, 6, 18, 0.56),
+    inset 0 1px 0 rgba(250, 235, 192, 0.14);
+}
+
+html[data-seasonal-new-year="true"] nav[aria-label="Mobile bottom navigation"] {
+  background: rgba(3, 12, 28, 0.92);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-color: rgba(124, 226, 255, 0.22);
+  box-shadow: 0 -4px 22px rgba(1, 6, 18, 0.54);
+}
+
+html[data-seasonal-new-year="true"] footer {
+  background:
+    radial-gradient(720px 260px at 50% 0%, rgba(232, 200, 122, 0.06), transparent 72%),
+    linear-gradient(180deg, rgba(5, 16, 36, 0.88) 0%, rgba(2, 8, 20, 0.96) 100%);
+  border-top: 1px solid rgba(124, 226, 255, 0.22);
+  box-shadow: 0 -1px 22px rgba(2, 10, 26, 0.36);
+}
+
+@media (min-width: 768px) {
+  html[data-seasonal-new-year="true"] footer {
+    padding-bottom: 56px;
+  }
+}
+
+html[data-seasonal-new-year="true"] footer .border-zinc-800\/80,
+html[data-seasonal-new-year="true"] footer .border-zinc-800 {
+  border-color: rgba(124, 226, 255, 0.18);
+}
+
+html[data-seasonal-new-year="true"] footer .text-zinc-400,
+html[data-seasonal-new-year="true"] footer .text-zinc-500 {
+  color: var(--zk-ny-text-muted);
+}
+
+html[data-seasonal-new-year="true"] footer .text-zinc-300 {
+  color: #e2eeff;
+}
+
+/* Header & nav link accents — preserve existing cyan-blue brand accent */
+html[data-seasonal-new-year="true"] header .text-\[\#E88D14\],
+html[data-seasonal-new-year="true"] nav[aria-label="Mobile bottom navigation"] .text-\[\#E88D14\],
+html[data-seasonal-new-year="true"] footer .text-\[\#E88D14\] {
+  color: var(--zk-ny-ice);
+}
+
+html[data-seasonal-new-year="true"] header .border-\[\#E88D14\] {
+  border-color: var(--zk-ny-ice);
+  box-shadow: 0 3px 10px -4px rgba(124, 226, 255, 0.78);
+}
+
+html[data-seasonal-new-year="true"] header a.bg-\[\#E88D14\],
+html[data-seasonal-new-year="true"] nav[aria-label="Mobile bottom navigation"] .bg-\[\#E88D14\],
+html[data-seasonal-new-year="true"] footer .bg-\[\#E88D14\] {
+  background: linear-gradient(135deg, #8ee8ff 0%, #68d3fa 100%);
+  color: var(--zk-ny-ink-on-ice);
+  box-shadow: 0 0 16px rgba(124, 226, 255, 0.3);
+}
+
+html[data-seasonal-new-year="true"] header a.bg-\[\#E88D14\]:hover {
+  background: linear-gradient(135deg, #aaf0ff 0%, #7ce2ff 100%);
+}
+
+html[data-seasonal-new-year="true"] header .text-zinc-300,
+html[data-seasonal-new-year="true"] header .text-zinc-200 {
+  color: #e2eeff;
+}
+
+html[data-seasonal-new-year="true"] footer a:hover {
+  color: var(--zk-ny-ice-bright);
+}
+
+/* --- Primary Button / Accent Remap (Retain Cyan-Blue Buttons) --- */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#E88D14\],
+html[data-seasonal-new-year="true"] .fixed:not(header):not(nav) .bg-\[\#E88D14\] {
+  background: linear-gradient(135deg, #8ee8ff 0%, #68d3fa 100%);
+  color: var(--zk-ny-ink-on-ice);
+  box-shadow: 0 0 16px rgba(124, 226, 255, 0.24);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#E88D14\] .text-white,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#E88D14\].text-white,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#E88D14\] .text-black,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#E88D14\].text-black {
+  color: var(--zk-ny-ink-on-ice);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .hover\:bg-\[\#f39c25\]:hover,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .active\:bg-\[\#f39c25\]:active,
+html[data-seasonal-new-year="true"] header .active\:bg-\[\#f39c25\]:active {
+  background: linear-gradient(135deg, #adf1ff 0%, #7ce2ff 100%);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-\[\#E88D14\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-\[\#D97706\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-\[\#B45309\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-\[\#92400E\] {
+  color: var(--zk-ny-ice);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-\[\#E88D14\] {
+  border-color: var(--zk-ny-ice);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .hover\:border-\[\#E88D14\]:hover {
+  border-color: var(--zk-ny-ice-bright);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .hover\:text-\[\#E88D14\]:hover,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .hover\:text-\[\#D97706\]:hover {
+  color: var(--zk-ny-ice-bright);
+}
+
+/* --- Dark Brand Sections (Hero, Banners, Secondary Buttons) --- */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#0A0A0B\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#141416\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-zinc-950 {
+  background-color: rgba(4, 15, 34, 0.86);
+  border-color: rgba(124, 226, 255, 0.28);
+  color: var(--zk-ny-text);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) section.bg-\[\#0A0A0B\] {
+  background:
+    linear-gradient(180deg, rgba(1, 12, 30, 0.24) 0%, rgba(2, 16, 38, 0.32) 100%);
+  border-bottom: 1px solid rgba(232, 200, 122, 0.22);
+  box-shadow: 0 4px 24px rgba(1, 6, 18, 0.22);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-zinc-900,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-zinc-900\/90,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-zinc-800 {
+  background-color: rgba(7, 22, 46, 0.82);
+  border-color: rgba(124, 226, 255, 0.24);
+  color: var(--zk-ny-text);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) button.bg-\[\#0A0A0B\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) a.bg-\[\#0A0A0B\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) button.bg-zinc-900,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) a.bg-zinc-900 {
+  background-color: rgba(6, 22, 46, 0.88);
+  border: 1px solid rgba(124, 226, 255, 0.36);
+  color: var(--zk-ny-text);
+  box-shadow: 0 0 12px rgba(124, 226, 255, 0.08);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) button.bg-\[\#0A0A0B\]:hover,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) a.bg-\[\#0A0A0B\]:hover,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) button.bg-zinc-900:hover,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) a.bg-zinc-900:hover {
+  background-color: rgba(12, 34, 68, 0.94);
+  border-color: var(--zk-ny-ice);
+}
+
+/* --- Midnight Frosted Glass Cards & Light Surfaces --- */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-white:not(:has(> img[alt="FSSAI Logo"])):not([data-preserve-light="true"]),
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#FFFBF5\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#FAF4EC\] {
+  background:
+    linear-gradient(165deg, rgba(8, 22, 46, 0.72) 0%, rgba(4, 14, 32, 0.76) 100%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-color: rgba(124, 226, 255, 0.24);
+  box-shadow:
+    0 10px 28px rgba(1, 6, 18, 0.42),
+    inset 0 1px 0 rgba(250, 235, 192, 0.12);
+  color: var(--zk-ny-text);
+}
+
+/* Subtle champagne-gold edge highlight on main hero image frame */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) section.bg-\[\#0A0A0B\] .rounded-xl.overflow-hidden.border {
+  border-color: rgba(232, 200, 122, 0.36);
+  box-shadow:
+    0 16px 42px rgba(1, 6, 18, 0.54),
+    0 0 22px rgba(232, 200, 122, 0.1);
+}
+
+/* Avoid excessive blur stacking on nested white containers */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-white .bg-white:not(:has(> img[alt="FSSAI Logo"])):not([data-preserve-light="true"]) {
+  background: rgba(9, 25, 50, 0.62);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+/* Keep FSSAI logo tile crisp white so official emblem stays sharp */
+html[data-seasonal-new-year="true"] [data-preserve-light="true"],
+html[data-seasonal-new-year="true"] .bg-white:has(> img[alt="FSSAI Logo"]) {
+  background-color: #ffffff;
+  border-color: rgba(124, 226, 255, 0.38);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-zinc-50,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-zinc-50\/70,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-zinc-100,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-zinc-200,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-stone-200\/80 {
+  background-color: rgba(8, 24, 48, 0.62);
+  border-color: rgba(124, 226, 255, 0.2);
+  color: var(--zk-ny-text);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .hover\:bg-zinc-50:hover,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .hover\:bg-zinc-100:hover,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .hover\:bg-zinc-200:hover {
+  background-color: rgba(14, 38, 72, 0.78);
+}
+
+/* --- Borders --- */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-zinc-100,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-zinc-200,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-zinc-300,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-zinc-800,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-zinc-700,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-\[\#DEC9AF\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-\[\#EADBC8\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-\[\#F1E6D6\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-\[\#C8A889\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-\[\#0A0A0B\] {
+  border-color: var(--zk-ny-border);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .divide-zinc-100 > :not(:last-child),
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .divide-zinc-200 > :not(:last-child) {
+  border-color: rgba(124, 226, 255, 0.16);
+}
+
+/* --- Typography Legibility --- */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-zinc-900:not(.bg-\[\#E88D14\]):not(.bg-\[\#E88D14\] *),
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-zinc-950:not(.bg-\[\#E88D14\]):not(.bg-\[\#E88D14\] *),
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-stone-900,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-black:not(.bg-\[\#E88D14\]):not(.bg-\[\#E88D14\] *),
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-\[\#111113\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-\[\#2D1A12\] {
+  color: var(--zk-ny-text);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-zinc-800,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-zinc-700,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-\[\#5C4435\] {
+  color: #e0ecf8;
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-zinc-600,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-zinc-500,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-zinc-400,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-stone-500,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-\[\#7A6151\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-\[\#6F4E37\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-\[\#8B5E3C\] {
+  color: var(--zk-ny-text-muted);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-stone-300 {
+  color: rgba(191, 211, 232, 0.45);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .hover\:text-black:hover,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .hover\:text-zinc-900:hover {
+  color: var(--zk-ny-ice-bright);
+}
+
+/* --- Semantic Alerts & Festive Offer Progress Bar --- */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-amber-50,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-amber-50\/40,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-amber-50\/50,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-amber-50\/70,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-amber-100 {
+  background-color: rgba(14, 34, 62, 0.72);
+  border-color: rgba(232, 200, 122, 0.34);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .from-amber-50\/90 {
+  background-image: linear-gradient(
+    135deg,
+    rgba(8, 24, 50, 0.84) 0%,
+    rgba(5, 18, 40, 0.82) 55%,
+    rgba(6, 36, 46, 0.78) 100%
+  );
+  border-color: rgba(232, 200, 122, 0.32);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-amber-950,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-amber-900,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-amber-800,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-amber-700 {
+  color: var(--zk-ny-gold-soft);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-amber-200,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-amber-200\/80,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-amber-300 {
+  border-color: rgba(232, 200, 122, 0.34);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-emerald-50,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-emerald-50\/75,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-emerald-100 {
+  background-color: rgba(6, 52, 46, 0.64);
+  border-color: rgba(52, 211, 153, 0.38);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-emerald-950,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-emerald-900,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-emerald-800,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-emerald-700 {
+  color: #6ee7b7;
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-emerald-200,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-emerald-300 {
+  border-color: rgba(52, 211, 153, 0.42);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-red-50,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-red-50\/40,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-red-100 {
+  background-color: rgba(72, 18, 28, 0.68);
+  border-color: rgba(248, 113, 113, 0.42);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-red-950,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-red-900,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-red-800,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-red-700,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .text-red-600 {
+  color: #fca5a5;
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-red-200,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-red-300,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .border-red-400 {
+  border-color: rgba(248, 113, 113, 0.48);
+}
+
+/* --- Form Controls --- */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) select,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) textarea {
+  background-color: var(--zk-ny-input-bg);
+  color: var(--zk-ny-text);
+  border-color: rgba(124, 226, 255, 0.28);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) input::placeholder,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) textarea::placeholder {
+  color: var(--zk-ny-text-subtle);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) input:focus,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) select:focus,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) textarea:focus {
+  border-color: var(--zk-ny-ice);
+  box-shadow: 0 0 0 2px rgba(124, 226, 255, 0.2);
+  outline: none;
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) input[type="checkbox"],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) input[type="radio"] {
+  accent-color: #7ce2ff;
+}
+
+/* Dark chocolate cake card & banners harmonized with midnight theme */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#46291D\],
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .bg-\[\#2D1A12\] {
+  background-color: rgba(10, 26, 52, 0.84);
+  border-color: rgba(232, 200, 122, 0.28);
+  color: var(--zk-ny-text);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .from-\[\#2D1A12\] {
+  background-image: linear-gradient(
+    90deg,
+    rgba(5, 17, 38, 0.92) 0%,
+    rgba(10, 31, 61, 0.88) 50%,
+    rgba(5, 17, 38, 0.92) 100%
+  );
+  border-color: rgba(232, 200, 122, 0.34);
+  box-shadow: 0 8px 26px rgba(1, 8, 22, 0.42), inset 0 1px 0 rgba(250, 235, 192, 0.12);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .from-\[\#2D1A12\] .text-amber-300,
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .from-\[\#2D1A12\] .text-amber-100\/80 {
+  color: var(--zk-ny-gold-soft);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .from-\[\#2D1A12\] .bg-amber-400\/20 {
+  background-color: rgba(232, 200, 122, 0.14);
+  --tw-ring-color: rgba(232, 200, 122, 0.32);
+}
+
+/* Crisp mobile/desktop inactive category filter buttons */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) button.bg-white {
+  background-color: rgba(7, 22, 46, 0.84);
+  border-color: rgba(124, 226, 255, 0.24);
+  color: #e2eeff;
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) button.bg-white:hover {
+  background-color: rgba(12, 34, 68, 0.92);
+  border-color: rgba(124, 226, 255, 0.46);
+}
+
+/* Sticky cart bar harmonized with midnight theme */
+html[data-seasonal-new-year="true"] .fixed.bottom-16,
+html[data-seasonal-new-year="true"] .fixed.bottom-\[60px\] {
+  background-color: rgba(4, 15, 34, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-color: rgba(124, 226, 255, 0.28);
+}
+
+/* --- Cooking Preferences, Auth, Checkout Steps, Address Chips & New Arrival Badge --- */
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-cooking-prefs {
+  background: linear-gradient(155deg, rgba(6, 20, 44, 0.78) 0%, rgba(4, 14, 32, 0.82) 100%);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-color: rgba(124, 226, 255, 0.28);
+  box-shadow:
+    0 10px 28px rgba(1, 6, 18, 0.42),
+    inset 0 1px 0 rgba(250, 235, 192, 0.14);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-spice-option {
+  background-color: rgba(7, 22, 46, 0.7);
+  border-color: rgba(124, 226, 255, 0.24);
+  color: var(--zk-ny-text);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-spice-option:hover {
+  background-color: rgba(12, 34, 68, 0.84);
+  border-color: rgba(155, 234, 255, 0.48);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-spice-option-selected {
+  background: linear-gradient(135deg, rgba(20, 68, 118, 0.8) 0%, rgba(10, 34, 70, 0.86) 100%);
+  border-color: var(--zk-ny-ice-bright);
+  box-shadow: 0 0 14px rgba(124, 226, 255, 0.2);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-auth-shell {
+  background: transparent;
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-auth-card {
+  background:
+    radial-gradient(260px 150px at 50% 0%, rgba(232, 200, 122, 0.08), transparent 72%),
+    rgba(5, 16, 36, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(124, 226, 255, 0.3);
+  box-shadow:
+    0 22px 58px rgba(1, 5, 16, 0.6),
+    inset 0 1px 0 rgba(250, 235, 192, 0.2);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-auth-header {
+  background:
+    radial-gradient(340px 120px at 50% 0%, rgba(232, 200, 122, 0.14), transparent 70%),
+    linear-gradient(180deg, rgba(3, 13, 30, 0.88) 0%, rgba(6, 20, 42, 0.72) 100%);
+  border-color: rgba(124, 226, 255, 0.24);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-auth-tabs {
+  background-color: rgba(3, 12, 28, 0.82);
+  border-color: rgba(124, 226, 255, 0.24);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-auth-tab-active {
+  background: linear-gradient(135deg, #8ee8ff 0%, #68d3fa 100%);
+  color: var(--zk-ny-ink-on-ice);
+  box-shadow: 0 0 14px rgba(124, 226, 255, 0.28);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-auth-input-wrap {
+  background-color: var(--zk-ny-input-bg);
+  border-color: rgba(124, 226, 255, 0.28);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-auth-input-wrap:focus-within {
+  border-color: var(--zk-ny-ice-bright);
+  box-shadow: 0 0 0 2px rgba(124, 226, 255, 0.2);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-auth-input-wrap input {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-auth-input-prefix {
+  background-color: rgba(10, 26, 52, 0.9);
+  border-color: rgba(124, 226, 255, 0.24);
+  color: #e2eeff;
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-steps-bar {
+  background: linear-gradient(135deg, rgba(5, 18, 40, 0.84) 0%, rgba(9, 26, 52, 0.8) 100%);
+  border-color: rgba(124, 226, 255, 0.26);
+  box-shadow: 0 6px 24px rgba(0, 8, 24, 0.4), inset 0 1px 0 rgba(250, 235, 192, 0.12);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-addr-chip {
+  background-color: rgba(6, 20, 42, 0.84);
+  border-color: rgba(124, 226, 255, 0.26);
+  color: #e2eeff;
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-addr-chip:hover {
+  border-color: var(--zk-ny-ice);
+}
+
+html[data-seasonal-new-year="true"] main:not([data-winter-skip="true"]) .zk-new-arrival-badge {
+  background-color: rgba(5, 17, 38, 0.94);
+  color: var(--zk-ny-gold-soft);
+  border-color: rgba(232, 200, 122, 0.52);
+  box-shadow: 0 2px 8px rgba(0, 8, 24, 0.48);
 }
