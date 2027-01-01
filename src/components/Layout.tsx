@@ -17,6 +17,25 @@ import { MobileBottomNav } from './mobile/MobileBottomNav';
 import { MobileHeader } from './mobile/MobileHeader';
 import { MobileStickyCartBar } from './mobile/MobileStickyCartBar';
 
+const COPYRIGHT_START_YEAR = 2026;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function getCurrentYearIST(): number {
+  try {
+    const formatted = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+    }).format(new Date());
+    const parsed = Number.parseInt(formatted, 10);
+    if (Number.isFinite(parsed) && parsed >= COPYRIGHT_START_YEAR) {
+      return parsed;
+    }
+  } catch {
+    // Fallback to device clock below
+  }
+  return new Date().getFullYear();
+}
+
 export function LoadingScreen({
   progressPercent = 55,
   fadingOut = false,
@@ -159,6 +178,36 @@ export function Layout({
   };
 
   const unreadCount = notifications.filter((n) => !n.read).length;
+
+  const [copyrightYear, setCopyrightYear] = useState<number>(() => getCurrentYearIST());
+
+  useEffect(() => {
+    let timeoutId: number | null = null;
+    const syncYear = () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      const year = getCurrentYearIST();
+      setCopyrightYear(year);
+      const nextJan1IstMs = Date.parse(`${year + 1}-01-01T00:00:00+05:30`);
+      const remaining = nextJan1IstMs - Date.now();
+      if (Number.isFinite(remaining) && remaining > 0) {
+        timeoutId = window.setTimeout(syncYear, Math.min(remaining + 100, MAX_TIMEOUT_MS));
+      }
+    };
+    syncYear();
+    const onVisibilityOrFocus = () => {
+      if (!document.hidden) syncYear();
+    };
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    window.addEventListener('focus', onVisibilityOrFocus);
+    return () => {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+    };
+  }, []);
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `whitespace-nowrap shrink-0 text-sm font-medium transition-colors pb-1 border-b-2 ${
@@ -357,7 +406,7 @@ export function Layout({
 
         <div className="border-t border-zinc-800/80 py-5 px-4 sm:px-6">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-zinc-500">
-            <span>© 2026-2027 {BRAND_NAME}. All rights reserved.</span>
+            <span>©{copyrightYear} {BRAND_NAME}. All rights reserved.</span>
             <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
               <Link to="/terms" className="hover:text-[#E88D14] transition-colors">
                 Terms &amp; Conditions

@@ -1226,6 +1226,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               }
             : {}),
         };
+      } else if (item.id === 'chicken-popcorn') {
+        const hasStaleQty =
+          !item.quantityLabel || /medium/i.test(item.quantityLabel);
+        const hasStaleDesc =
+          !item.description ||
+          /medium/i.test(item.description) ||
+          /per plate/i.test(item.description);
+        item = {
+          ...item,
+          ...(hasStaleQty ? { quantityLabel: canonical?.quantityLabel || '12–13 pieces' } : {}),
+          ...(hasStaleDesc
+            ? {
+                description:
+                  canonical?.description ||
+                  'Crispy golden fried small, regular popcorn-sized boneless chicken bites seasoned with house spices. Intact, bite-sized pieces — 12 to 13 pieces per bowl.',
+              }
+            : {}),
+        };
       }
       return resolveFoodItemImage(item);
     });

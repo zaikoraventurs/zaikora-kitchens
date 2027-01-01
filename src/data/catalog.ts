@@ -24,7 +24,7 @@ export const TANDOORI_STRIPS_IMAGE_URL = '/src/assets/images/food_tandoori_strip
 export const PERI_PERI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_periperi_strips_1795667455294.jpg';
 export const CHICKEN_HARIYALI_STRIPS_IMAGE_URL = '/src/assets/images/chicken_hariyali_strips_1797144926914.jpg';
 export const CHICKEN_SHAMI_KEBAB_IMAGE_URL = '/src/assets/images/chicken_shami_kebab_onion_only_1797421515698.jpg';
-export const CHICKEN_POPCORN_IMAGE_URL = '/src/assets/images/chicken_popcorn_no_mayo_1797421515715.jpg';
+export const CHICKEN_POPCORN_IMAGE_URL = '/src/assets/images/chicken_popcorn_bowl_exact13_1798827171240.jpg';
 export const BROASTED_CHICKEN_IMAGE_URL = '/src/assets/images/broasted_chicken_mayo_1798291277220.jpg';
 export const FULL_TANDOORI_CHICKEN_COMBO_IMAGE_URL = '/src/assets/images/tandoori_8pcs_combo_final_1798291605609.jpg';
 export const CHICKEN_KEBAB_IMAGE_URL = '/src/assets/images/bangalore_chicken_kebab_1798290601931.jpg';
@@ -84,6 +84,9 @@ const LEGACY_SEED_IMAGE_URLS = new Set([
   '/src/assets/images/broasted_chicken_crispy_1798289564051.jpg',
   '/src/assets/images/full_tandoori_chicken_combo_1798291277430.jpg',
   '/src/assets/images/full_tandoori_four_khubz_1798291294622.jpg',
+  '/src/assets/images/chicken_popcorn_no_mayo_1797421515715.jpg',
+  '/src/assets/images/chicken_popcorn_13pcs_1798826987931.jpg',
+  '/src/assets/images/chicken_popcorn_bowl_13pcs_1798827110351.jpg',
 ]);
 
 const NO_THUMB_IMAGES = new Set([
@@ -98,6 +101,9 @@ const NO_THUMB_IMAGES = new Set([
   'veg_biryani_no_paneer_1797403267638',
   'chicken_shami_kebab_onion_only_1797421515698',
   'chicken_popcorn_no_mayo_1797421515715',
+  'chicken_popcorn_13pcs_1798826987931',
+  'chicken_popcorn_bowl_13pcs_1798827110351',
+  'chicken_popcorn_bowl_exact13_1798827171240',
   'chicken_tandoori_masala_boneless_1798138379006',
   'paneer_butter_masala_1798138378069',
   'bento_cake_frosting_1798207154823',
@@ -987,11 +993,11 @@ export const INITIAL_FOOD_MENU: FoodMenuItem[] = [
     id: 'chicken-popcorn',
     name: 'Chicken Popcorn',
     category: 'Starters',
-    quantityLabel: '12–13 medium pieces',
+    quantityLabel: '12–13 pieces',
     originalPrice: 100,
     prepTimeMinutes: 20,
     description:
-      'Crispy golden fried medium-sized boneless chicken bites seasoned with house spices. Hearty medium pieces — 12 to 13 pieces per plate.',
+      'Crispy golden fried small, regular popcorn-sized boneless chicken bites seasoned with house spices. Intact, bite-sized pieces — 12 to 13 pieces per bowl.',
     imageUrl: CHICKEN_POPCORN_IMAGE_URL,
     available: true,
     sortOrder: 5,
